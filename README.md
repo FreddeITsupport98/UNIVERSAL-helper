@@ -35,7 +35,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 
 - Getting started
   - Reporting issues
-  - Feature highlights (v93–v101)
+  - Feature highlights (v93–v102)
   - The goal
   - Key features
   - How it works (architecture)
@@ -56,7 +56,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 ### Quick links (clickable)
 
 - [Reporting issues](#reporting-issues-top)
-- [Feature highlights (v93–v101)](#feature-highlights)
+- [Feature highlights (v93–v102)](#feature-highlights)
 - [The goal](#goal)
 - [Key features](#key-features)
 - [How it works (architecture)](#architecture)
@@ -83,7 +83,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 -----
 
 <a id="feature-highlights"></a>
-## 🌟 Feature Highlights (v93–v101)
+## 🌟 Feature Highlights (v93–v102)
 
 The newest engine capabilities at a glance — moved here from the front page so the intro stays scannable. The full feature catalog lives in [Key features](#key-features) below.
 
@@ -94,8 +94,9 @@ The newest engine capabilities at a glance — moved here from the front page so
 - **Tumbleweed `zypper up` block (v97):** the `zypper-with-ps` wrapper refuses `zypper up` / `zypper update` on rolling openSUSE (Tumbleweed/Slowroll) — a partial upgrade can split dependency chains across snapshot chains and leave the system in a mixed state; use `zypper dup` (the officially supported command) instead. The CLI block message, an install-time log note, and a WebUI explainer card all say why.
 - **Reboot detection fixed (v98):** all three reboot checks (the zypper-with-ps wrapper, the dashboard "Reboot Required" status, and the dashboard API) now call the real zypper built-in `zypper needs-rebooting` (exit 102 = reboot suggested) instead of the nonexistent `needs-reboot` subcommand, and fall back to comparing the running kernel against the newest installed kernel (rpm file-list based, usrmerge-aware) — the old checks reported a false "no reboot" on the wrapper/API and a false "reboot required" on the dashboard status on Tumbleweed.
 - **Locale-proof update detection (v99):** on non-English systems (e.g. sv_SE.UTF-8) the root-driven zypper runs printed localized output ("109 paket att uppdatera") while every helper parser looked for English ("N packages to upgrade") — so the notifier said "already up to date" while 109 updates were pending. Every machine-parsed zypper call now runs with `LC_ALL=C` (downloader refresh/preview/download, notifier fresh-previews, Rocket/WebUI jobs, run-install's `zypper ps`); your interactive terminal runs keep your language.
-- **Snapper config enumeration fixed (v101):** on localized systems (sv_SE.UTF-8) `snapper list-configs` prints a Swedish table header ("Konfiguration | …"), and the English-only header skip let that header cell leak through as a **phantom config** — the WebUI Snapper cleanup then ran `snapper -c Konfiguration cleanup …` three times, failing every run with "Konfigurationen Konfiguration hittades inte.". The enumeration now runs under `LC_ALL=C`, skips the localized header spellings too, and validates every name against `/etc/snapper/configs/<name>` (a real config always has that file) — plus an independent existence check in the cleanup flow itself and the same fix in the notifier's snapshot check (which also read the wrong table column).
 - **Notification package preview (v100):** the Updates-Ready notification now lists the first few pending package names ("Including: ImageMagick, Mesa-dri, and 106 more") — the downloader's preview runs `dup --dry-run --details` and the extractor understands both of zypper's table layouts (the wide-terminal pipe table AND the vertical 5-lines-per-record layout zypper uses for non-terminal redirects).
+- **Snapper config enumeration fixed (v101):** on localized systems (sv_SE.UTF-8) `snapper list-configs` prints a Swedish table header ("Konfiguration | …"), and the English-only header skip let that header cell leak through as a **phantom config** — the WebUI Snapper cleanup then ran `snapper -c Konfiguration cleanup …` three times, failing every run with "Konfigurationen Konfiguration hittades inte.". The enumeration now runs under `LC_ALL=C`, skips the localized header spellings too, and validates every name against `/etc/snapper/configs/<name>` (a real config always has that file) — plus an independent existence check in the cleanup flow itself and the same fix in the notifier's snapshot check (which also read the wrong table column).
+- **Cache-friendly umask for helper-run PM commands (v102):** libzypp writes its repo metadata caches (`/var/cache/zypp/{raw,solv}/<repo>`) with the invoking process's umask, so the helper's root runs (verify-timer refreshes, repo-key-doctor verification, media-repos, dependency installs) under its restrictive `umask 077` made every cache they rebuilt **root-only** — and opi's local search (which deliberately runs zypper as user `nobody` to dodge rpmdb locks) then skips those repos with "No permission to write repository cache". Every cache-writing zypper/dnf command the helper runs is now wrapped with a umask-022 subshell (`znh_run_umask022`), and the downloader script pins umask 022 — caches stay world-readable while logs/configs keep the restrictive 077.
 
 -----
 
