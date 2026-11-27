@@ -35,7 +35,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 
 - Getting started
   - Reporting issues
-  - Feature highlights (v93–v102)
+  - Feature highlights (v93–v103)
   - The goal
   - Key features
   - How it works (architecture)
@@ -56,7 +56,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 ### Quick links (clickable)
 
 - [Reporting issues](#reporting-issues-top)
-- [Feature highlights (v93–v102)](#feature-highlights)
+- [Feature highlights (v93–v103)](#feature-highlights)
 - [The goal](#goal)
 - [Key features](#key-features)
 - [How it works (architecture)](#architecture)
@@ -83,7 +83,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 -----
 
 <a id="feature-highlights"></a>
-## 🌟 Feature Highlights (v93–v102)
+## 🌟 Feature Highlights (v93–v103)
 
 The newest engine capabilities at a glance — moved here from the front page so the intro stays scannable. The full feature catalog lives in [Key features](#key-features) below.
 
@@ -97,6 +97,7 @@ The newest engine capabilities at a glance — moved here from the front page so
 - **Notification package preview (v100):** the Updates-Ready notification now lists the first few pending package names ("Including: ImageMagick, Mesa-dri, and 106 more") — the downloader's preview runs `dup --dry-run --details` and the extractor understands both of zypper's table layouts (the wide-terminal pipe table AND the vertical 5-lines-per-record layout zypper uses for non-terminal redirects).
 - **Snapper config enumeration fixed (v101):** on localized systems (sv_SE.UTF-8) `snapper list-configs` prints a Swedish table header ("Konfiguration | …"), and the English-only header skip let that header cell leak through as a **phantom config** — the WebUI Snapper cleanup then ran `snapper -c Konfiguration cleanup …` three times, failing every run with "Konfigurationen Konfiguration hittades inte.". The enumeration now runs under `LC_ALL=C`, skips the localized header spellings too, and validates every name against `/etc/snapper/configs/<name>` (a real config always has that file) — plus an independent existence check in the cleanup flow itself and the same fix in the notifier's snapshot check (which also read the wrong table column).
 - **Cache-friendly umask for helper-run PM commands (v102):** libzypp writes its repo metadata caches (`/var/cache/zypp/{raw,solv}/<repo>`) with the invoking process's umask, so the helper's root runs (verify-timer refreshes, repo-key-doctor verification, media-repos, dependency installs) under its restrictive `umask 077` made every cache they rebuilt **root-only** — and opi's local search (which deliberately runs zypper as user `nobody` to dodge rpmdb locks) then skips those repos with "No permission to write repository cache". Every cache-writing zypper/dnf command the helper runs is now wrapped with a umask-022 subshell (`znh_run_umask022`), and the downloader script pins umask 022 — caches stay world-readable while logs/configs keep the restrictive 077.
+- **Snapper number-cleanup preview fixed (v103):** the cleanup preview's `[number]` block claimed deletions snapper never makes — it just counted `cleanup=number` snapshots and subtracted the NUMBER_LIMIT max (on this box: "oldest 5 may be removed" while snapper deletes nothing). The real algorithm — verified against the snapper 0.13.1 sources — counts every pre and post snapshot **individually** against NUMBER_LIMIT (a pair is NOT one unit), keeps `important=yes` snapshots through a separate NUMBER_LIMIT_IMPORTANT allowance, protects candidates via NUMBER_MIN_AGE, and only ever deletes pre/post pairs **together** (a pair straddling the limit boundary is kept whole). The preview now models all of that end-to-end from snapper's CSV: pair-aware candidate lines (`#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]`), per-stage counts (beyond-limit / min-age-protected / pair-protected / final), and NOTE lines explaining the semantics — so the preview finally matches what `snapper cleanup number` actually deletes.
 
 -----
 
