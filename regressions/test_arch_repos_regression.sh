@@ -24,6 +24,9 @@ Regression guard for the Arch unofficial repository manager (--arch-repos):
     expansion rows (g14/ogc, condor/CondorCore, dkp-libs/dkp-linux,
     justpkg, AniNIX, archstrike + the archived URL-less rows)
   - subcommands list/status/enable/disable/disable-all/health(--auto-disable)/history
+    + the v105 ZERO-SigLevel mode (nosig-all/nosig-off: global Never trio,
+    #ZNHNOSIG markers, NOSIGALL/NOSIGOFF phrases, WebUI red button + banner,
+    API allowlist entries, uninstaller auto-restore)
   - --dry-run + --json listing + test override hooks
   - CLI wiring (early allowlist + dispatcher + help text) + uninstaller note
   - WebUI wiring (badge + status-data fields + JS maps + drawer card) and
@@ -166,6 +169,35 @@ require_contains "${source_text}" "'ogc|signed|https://pacman.opengamingcollecti
 require_contains "${source_text}" 'v104 EXPANSION POLICY' "Missing the v104 catalog expansion-policy comment (live-wiki-removed entries stay carried, wiki-verified + live-probed)"
 require_contains "${source_text}" 'znh_arch_repos_expand_url "${_arpu_url}" "${_arpu_name}"' "Missing the v104 probe-urls template expansion (the old literal \$arch/\$repo probe path false-flagged [URL DEAD])"
 require_not_contains "${source_text}" '_arpu_list+=("${_arpu_name}|${_arpu_url}")' "v104 drift guard: the old unexpanded probe-list append must be gone"
+
+# --- 5g) v105: ZERO-SigLevel mode (nosig-all / nosig-off) + safety nets ---
+require_contains "${source_text}" 'nosig-all|insecure-all|nosig-off|secure-restore)' "Missing the v105 nosig subcommand parser case"
+require_contains "${source_text}" '--nosig-accepted)' "Missing the v105 --nosig-accepted flag case"
+require_contains "${source_text}" 'enable-all|setup-all|disable|disable-all|health|nosig-all|insecure-all|nosig-off|secure-restore)' "Missing the v105 nosig subcommands in the non-Arch APPLY gate (v72 case)"
+require_contains "${source_text}" 'znh_arch_repos_siglevel_mode() {' "Missing the v105 siglevel_mode probe"
+require_contains "${source_text}" 'znh_arch_repos_nosig_apply_config() {' "Missing the v105 ZERO-SigLevel apply rewriter"
+require_contains "${source_text}" 'znh_arch_repos_nosig_restore_config() {' "Missing the v105 SigLevel restore rewriter"
+require_contains "${source_text}" '#ZNHNOSIG ' "Missing the v105 #ZNHNOSIG restore marker in the rewriters"
+require_contains "${source_text}" '#ZNHNOSIG-ADDED' "Missing the v105 #ZNHNOSIG-ADDED companion marker"
+require_contains "${source_text}" 'SigLevel = Never' "Missing the v105 global Never write"
+require_contains "${source_text}" 'LocalFileSigLevel = Never' "Missing the v105 LocalFileSigLevel = Never write (pacman -U installs unchecked too)"
+require_contains "${source_text}" 'RemoteFileSigLevel = Never' "Missing the v105 RemoteFileSigLevel = Never write"
+require_contains "${source_text}" 'SigLevel = Required DatabaseOptional' "Missing the v105 stock-default guarantee on restore"
+require_contains "${source_text}" 'Type NOSIGALL to accept the SECURITY RISK' "Missing the v105 NOSIGALL interactive confirmation"
+require_contains "${source_text}" 'non-interactive nosig-all requires --assume-yes AND --nosig-accepted' "Missing the v105 non-interactive nosig-all failcheck"
+require_contains "${source_text}" 'Type NOSIGOFF to restore safe signature checking' "Missing the v105 NOSIGOFF interactive confirmation"
+require_contains "${source_text}" 'S\tsiglevel_mode\t%s\n' "Missing the v105 siglevel_mode field in list --json"
+require_contains "${source_text}" '"siglevel_mode": meta.get("siglevel_mode", "default")' "Missing the v105 siglevel_mode in the list --json python output"
+require_contains "${source_text}" 'data-qa="arch-repos-nosig-all"' "Missing the v105 red WebUI button"
+require_contains "${source_text}" 'id="arch-repos-nosig-banner"' "Missing the v105 WebUI mode banner"
+require_contains "${source_text}" 'arch-repos-nosig-off-btn' "Missing the v105 banner restore button wiring"
+require_contains "${source_text}" 'String(d.siglevel_mode' "Missing the v105 JS banner render from siglevel_mode"
+require_contains "${source_text}" 'out["arch-repos-nosig-all"] = {' "Missing the v105 API allowlist entry (nosig-all)"
+require_contains "${source_text}" 'out["arch-repos-nosig-off"] = {' "Missing the v105 API allowlist entry (nosig-off)"
+require_contains "${source_text}" '"phrase": "NOSIGALL"' "Missing the v105 NOSIGALL confirm phrase in the API"
+require_contains "${source_text}" '"phrase": "NOSIGOFF"' "Missing the v105 NOSIGOFF confirm phrase in the API"
+require_contains "${source_text}" 'The arch-repos ZERO-SigLevel mode is active — restoring safe pacman signature checking' "Missing the v105 uninstaller auto-restore"
+require_contains "${source_text}" 'the ZERO-SigLevel mode (v105) is ACTIVE: sections written by this normal enable-all' "Missing the v105 enable-all warns-when-active guard"
 
 # --- 6) FC4: ALHP microarchitecture level check (exact psABI flag sets) ---
 require_contains "${source_text}" 'FAILCHECK (ALHP CPU level): this CPU supports x86-64-v${_ar_cpu}' "Missing the ALHP CPU-level failcheck"

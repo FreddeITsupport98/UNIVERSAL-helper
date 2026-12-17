@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-#       VERSION 104 - Enterprise Edition: ARCH REPOS WIKI CATALOG EXPANSION (the user's ask: 'expand on arch repo in uni script via webbui' — the WebUI drawer renders the catalog from the localhost API, so the 20 new rows land in the WebUI automatically; every new URL/Key-ID was VERIFIED before shipping: the live wiki page was fetched + re-parsed 2026-12-17 and every new host was PROBED with real db-file GETs, never guessed). THE 20 NEW ROWS (the 19-row user batch + the one live-wiki entry the catalog was missing): (1) AniNIX (open-source cybersecurity research, maat.aninix.net — the whole AniNIX stack answers 503 right now, noted in the row; the FC9 validation rolls the enable back cleanly until the host returns), (2) archstrike (security/pentest — mirror.archstrike.org unreachable from the probe host while archstrike.org itself is up; the note points at their Mirrorlist Generator for a live mirror), (3) g14 (ASUS ROG/TUF laptop support — g14.db live-probed HTTP 200; the note records that the wiki REPLACED its section with ogc on 2026-08-25 and points at the ogc row), (4) condor (CondorCore/Wazuh-SIEM: the wiki-era aur.centauricorex.net/$arch layout 404s — the row uses the upstream strap.sh's REAL [condor] section at https://aur.centauricorex.net/$repo/$arch (condor.db + the second condor-enterprice db both probed 200) and the condor-keyring PACKAGE (strap.sh trust key E5616555DD4EDAAE, wiki-era Key-ID 3CA0B9DF1BE7CE09) — the v80/v83 KEYRING-PACKAGE chicken-and-egg flow is extended to condor-keyring in all FOUR case lists (znh_arch_repos_import_key, the pre-loop sync skip, the in-loop already-enabled key heal, the _area_kg_pkg write-first flag); the row is named 'condor' because the pacman section name IS the db filename — a [condorcore] section would request condorcore.db (404, verified live) and fail FC9 forever), (5)+(6) dkp-libs + dkp-linux (the wiki devkitpro section now ships exactly these two concrete sections — both dbs probed 200 via the Cloudflare redirect to pkg.devkitpro.org, key F7FD5492264BB9D0 from the live wiki; the devkitpro row note now points at them AND carries the wiki's 'synchronizing this repository may lead to ban' warning), (7) justpkg (dvzrv's CURRENT repo — the one live-wiki entry (added there 2026-11-27) the catalog was missing; the key ships in the official archlinux keyring, nothing to import), and thirteen URL-less archived rows — archzfs-kernels, ashleyis, catalyst, catalyst-hd234k, city, coderkun-aur-audio (note carries the v85 unobtainable-key warning from its parent repo), disastrousaur, dvzrv (note points at justpkg), ear, eatabrick, eschwartz, fusion809, gryffyn — all 'see the wiki page' rows whose notes say they are OFF the live wiki page and where to find the URL. ROW UPGRADES: ogc now carries the live-verified Server (pacman.opengamingcollective.org, ogc.db probed 200) + Key-ID F79100EF8C802DAB81C323BB8EEA5962FE510E19 from the live wiki (it is the g14 successor — ASUS Linux + Open Gaming Collective); the catalog header comment documents the v104 EXPANSION POLICY (entries the live wiki has removed stay carried, wiki-verified from the revision that listed them + live-probed, every note says so). BONUS BUG FOUND + FIXED DURING THE WORK: --probe-urls NEVER expanded the $repo/$arch template variables — every templated catalog URL (alerque, arch4edu, archlinuxcn, chaotic-aur, condor, ...) was probed with a LITERAL '$arch'/'$repo' path (e.g. arch.alerque.com/$arch/alerque.db) and false-flagged [URL DEAD]; the probe list is now built through znh_arch_repos_expand_url exactly like the status reachability check. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed catalog harness verified every row parses (5 fields, unique names, hex keys exactly 8/16/40 chars, stored URLs https-only, alphabetical order preserved) + the probe expansion; regressions + smoke tests skipped per the rule.) — v103 SNAPPER NUMBER-CLEANUP PREVIEW FIX (the v101-session observation + the user-approved follow-up ('ok do it'): the Snapper cleanup preview's [number] block counted cleanup=number rows and subtracted the NUMBER_LIMIT max — on this box it claimed 'oldest 5 may be removed' from 16 snapshots while the REAL snapper algorithm deletes NOTHING, because the pair #158/#159 straddles the boundary (post #159 survives via the 5th NUMBER_LIMIT_IMPORTANT slot and snapper never splits a pre/post pair). SEMANTICS VERIFIED FROM SOURCE, not guessed (snapper 0.13.1, the installed version — client/cleanup.cc, NumberCleaner::calculate_candidates + the Cleaner filter chain): (1) keep-counting is PER-SNAPSHOT — every pre and post consumes one NUMBER_LIMIT slot (a pair is NOT one unit), newest first; (2) important=yes snapshots are additionally kept via a SEPARATE NUMBER_LIMIT_IMPORTANT counter and can survive past the normal limit while important slots remain; (3) beyond-limit candidates are then protected by NUMBER_MIN_AGE and by the PAIR RULE — filter_pre_post drops any pre/post candidate whose partner is NOT also a candidate, so a pair straddling the limit boundary is never split (the old preview knew about NEITHER pairs NOR the important allowance); (4) with range limits ('2-10') the first pass models the MAX bound and only the quota/free-aware second passes (SPACE_LIMIT/FREE_LIMIT pressure, quota required) delete further toward the min bound. THE FIX: the [number] preview now MODELS the real algorithm end-to-end from snapper's CSV — the preview list call gained the userdata column (important=yes detection), per-snapshot keep-counting with NUMBER_LIMIT max + NUMBER_LIMIT_IMPORTANT max (snapper defaults 50/10 when unreadable), min-age protection via a lexicographic ISO-date cutoff (GNU date; skipped gracefully when unavailable), the pair-atomic deletion filter exactly like filter_pre_post, honest candidate lines that show PAIRS as units ('#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]') with per-stage counts (beyond-limit / min-age-protected / pair-protected / final) and NOTE lines explaining the counting + pair semantics and the range-limit second pass; __znh_get_number_limit_max gained a KEY parameter (NUMBER_LIMIT_IMPORTANT) and the new __znh_get_number_min_age helper reads NUMBER_MIN_AGE. LIVE-TESTED in an isolated read-only harness against the real root CSV BEFORE shipping (the awk byte-identical to the shipped one): live defaults (limit 10 / important 5; 16 number snapshots, 6 important) => 1 beyond-limit / 0 min-age / 1 pair-protected => 0 removals — the honest no-op the old preview lied about; synthetic over-limit (6/2) => 8 pair-aware candidates listing both members of each pair with partner IDs; aggressive (4/1) => the pair rule correctly protects pre #281 while its post #282 survives via the important slot and complete pairs pass through; end-to-end after deploy: 'snapper cleanup number' prints the honest preview and deletes nothing (rc=0).) — v102 CACHE-FRIENDLY UMASK FOR HELPER-RUN PM COMMANDS (the user's live report + diagnosis round: 'sudo opi virtio' printed 'Error building the cache: [home_Kernalix7|https://...] No permission to write repository cache. ... Warning: The repos listed above have no local cache and will be ignored for this query.' — the v101 diagnosis proved the message is opi's OWN design (opi as root deliberately drops its local zypper search to user 'nobody' to dodge rpmdb locks), the repo is healthy (HTTP 200, key OK), and the repo was NOT added by the helper — BUT the helper was the WRITER of the root-only cache: the main script runs with umask 077 for log/config privacy, libzypp writes its REPO METADATA CACHES (/var/cache/zypp/{raw,solv}/<repo>) with the invoking process's umask, and the live evidence nailed it — the 20:00 verify-timer run rebuilt home_Kernalix7's cache as 0700/0600 root-only while the downloader service's systemd-0022 runs kept every OTHER repo world-readable 0755, so opi's nobody-search could read all other repos and skipped exactly this one). THE FIX: a new znh_run_umask022 subshell helper (umask 022 for exactly one command — a subshell so the parent's restrictive 077 is untouched no matter the exit code, and it works with shell functions, no exec) wraps every CACHE-WRITING PM command the helper runs as root: the verification flow's verify_pm_refresh (all three zypper refresh modes force/gpg-force/quiet + dnf makecache), the repo-key-doctor's per-repo verification (zypper -n refresh -f <repo> + the dnf makecache fallback), the media-repos setup (the opi codecs call, the Packman Essentials zypper addrepo/refresh/install trio, the dnf makecache Step 6), the libheif-freeworld self-heal (probe + install, which run on the verify schedule), and znh_install_package_via_system_pm's zypper/dnf arms (dependency installs auto-refresh autorefresh=1 repos). The DOWNLOADER script additionally pins umask 022 at the top (it only creates repo caches + status/log files under root-owned dirs; this also matches systemd's effective 0022 for the service, so behavior is unchanged there while manual runs from restrictive shells are now covered). Repo caches contain PUBLIC repo metadata (no secrets) — only the PM commands get 022; everything else the helper creates (logs, configs, state files) keeps the restrictive 077. LIVE-TESTED on this box: a forced refresh of home_Kernalix7 through the new deployed helper path rewrote its solv/raw cache as 0755/644 world-readable, and the opi-equivalent nobody query (sudo -u nobody zypper --no-refresh se -sx -t package virtio-win) then ran WITHOUT the 'No permission' error — the opi warning is gone, and future verify-cycle rebuilds stay readable. — v101 SNAPPER CONFIG ENUMERATION FIX (the user's live WebUI Snapper cleanup job log: '== Snapper config: Konfiguration ==' with THREE EXECUTE_GUARDED FAILURE blocks — 'snapper --no-dbus -c Konfiguration cleanup empty-pre-post/timeline/number' each exiting rc=1 with 'Konfigurationen Konfiguration hittades inte.' — plus a phantom '- Config: Konfiguration (snapshots: 0)' row in the BEFORE/AFTER lists, while the REAL root config cleaned fine). ROOT CAUSE (same locale-blindness class as v99): snapper LOCALIZES its table output — on this sv_SE.UTF-8 box 'snapper list-configs' prints the header 'Konfiguration | ...' instead of 'Config | ...' — and __znh_snapper_list_config_names' awk skip only matched the English header word, so the Swedish header CELL leaked through as a PHANTOM config name. The phantom then flowed into every consumer: the snapshot inventory (0 rows, '(could not read snapshot list)'), the removal preview, and the cleanup algorithm loop (3 guarded failures per run, forever, because the config does not exist). THE FIX, three independent guards: (1) list-configs now runs under LC_ALL=C (deterministic English header — the same machine-parsed-locale rule as v99); (2) the awk header-word skip also accepts the localized spellings (konfiguration/configuration) as a belt for environments where LC_ALL cannot apply; (3) EVERY enumerated name is validated against /etc/snapper/configs/<name> — a real snapper config always has that file — and invalid names are dropped with one log_warn instead of three EXECUTE_GUARDED FAILURE blocks. In addition the cleanup flow itself got an independent second existence check where the configs array is built (defense in depth for force-prune/deep-clean hunter too), and the NOTIFIER's check_snapshots got the same class fix: list-configs under LC_ALL=C, header skip in any locale (config/konfiguration/configuration + separator rows), and the config name now parsed from COLUMN 1 (the old code read parts[1] — the SUBVOLUME — so root_config could never become True; message-selection only, but wrong). LIVE-TESTED on this box: the enumeration returns exactly 'root', and a full non-interactive 'snapper cleanup all' run shows NO Konfiguration anywhere — no phantom rows, no EXECUTE_GUARDED failures, only '== Snapper config: root =='. — v100 NOTIFICATION PACKAGE PREVIEW (the user-approved v99 follow-up: the 'Including: <package names>' line was missing from the Updates-Ready notification because the downloader's preview ran WITHOUT --details — the compact summary carries no package list, so PREVIEW= came back empty). THE FIX: (1) the downloader's zypper preview now runs 'dup --dry-run --details' (all THREE copies: the main script, the embedded PM runtime, and the DLSCRIPT inline fallback) so the per-package table is captured; the notifier's fresh-preview argv + inline fallback get --details too. (2) THE KEY DISCOVERY (verified live): in NON-TTY redirects zypper renders the --details table in a VERTICAL layout — each record on 5 lines where ONLY the package-name line is UNINDENTED (name / 'old -> new' / arch / repo / vendor; the repo line can be a LOCALIZED label from the .repo files, e.g. 'Huvudförrådet (OSS)', so indented lines are never names) — while the old extractor only understood the PIPE layout ('name | old | new | arch | repo') of wide-terminal / PTY runs. znh_pm_extract_preview_packages_from_preview (both copies) now parses BOTH layouts: pipe rows as before, and vertical package sections entered on 'The following ... packages' headers (PRODUCT sections skipped), with blank lines closing tables, unindented lines taken as names (trailing spaces trimmed), dedup + max cap unchanged. (3) the snapshot extractor (both copies) gained a third fallback for the vertical layout — in non-tty the product record prints 'The following product is going to be upgraded:' / 'openSUSE Tumbleweed' / '  20261117-0 -> 20261119-0' on SEPARATE lines, which the line-based primary regex cannot span; the fallback greps the 3-line product window for the '-> YYYYMMDD-N' transition. LIVE-TESTED on this box after a full install: a fresh downloader run captured the full table (English via v99's LC_ALL=C) and the summary query returned PREVIEW=<first package names> with PACKAGE_COUNT intact, and the notifier notification now carries the 'Including:' line. — v99 LOCALE-PROOF UPDATE DETECTION (the user's live report: 'Your system is already up to date. on tumbleweed show same but on zypper dup it shows there are updates'). ROOT CAUSE (verified live): the system locale is sv_SE.UTF-8, so every root/systemd-driven zypper run prints LOCALIZED output ('109 paket att uppdatera' / 'Inget att göra.') while the ENTIRE helper-side parse chain is English-only ('N packages to upgrade' / 'Nothing to do.') — the downloader's preview-count extraction grepped the Swedish output for the English phrase, extracted 0, and the notifier then announced 'No updates found / Your system is already up to date.' while the dry-run cache actually held 109 pending updates (the live cache proved it: 109 packages, 371.6 MiB, all downloaded). THE FIX: every MACHINE-PARSED zypper invocation now runs with LC_ALL=C for deterministic English output — (1) the downloader script (export LC_ALL=C covers refresh, dup --dry-run preview, dup --download-only, and every classifier/extractor grep: network/lock/benign/solver markers, package count, download size, snapshot, preview packages); (2) the PM runtime's notifier-preview argv (pkexec env LC_ALL=C zypper --non-interactive dup --dry-run — pkexec strips the environment, so LC_ALL must travel through env) used by the notifier's fresh previews (stale-cache guard, downloads-complete verification, conflict detection); (3) the notifier's inline fallback preview command (same env prefix); (4) the Rocket/WebUI preview + update commands (env LC_ALL=C — their job logs are greped for 'nothing to do', conflict markers and progress keywords, and the WebUI no-updates detection); and (5) the run-install helper's 'zypper ps -s' (greped for the English 'running processes' service-restart marker). The USER'S interactive runs (the wrapper's terminal dup) KEEP the user's locale — but the wrapper's optional-updates skip now also accepts the Swedish nothing-to-do phrasing ('Inget att göra') so it still skips correctly on localized output. LIVE-TESTED end-to-end on this box after a full install: the regenerated downloader produced an ENGLISH dry-run cache with the real pending count in the header, the notifier's parse chain returned the 'Updates Ready to Install' verdict with the correct package count (109), and the PM runtime query returns the env-prefixed argv. — v98 REBOOT-DETECTION FIX (found live while checking the user's kernel: 'zypper needs-reboot' answered 'not a built-in command' with rc=2 — it is the dnf-compat SUBCOMMAND name from the optional zypper-needs-restarting plugin; the real zypper BUILT-IN is 'zypper needs-rebooting', exit 102 = ZYPPER_EXIT_INF_REBOOT_NEEDED, 0 = not needed, verified online against the zypper man page + openSUSE sources and live on this box). ALL THREE reboot call sites called the wrong name with inconsistent rc interpretations (the wrapper treated rc0 as required; check_reboot_required + the API python treated rc1 as required): (1) the zypper-with-ps wrapper's __znh_pm_needs_reboot ALWAYS read 'no reboot required' here (plugin missing -> rc=2 -> false negative whenever a reboot was actually needed); (2) check_reboot_required (dashboard 'Reboot Required' status) fell through to a loose kernel heuristic that compared the rpm NVRA '7.3.4-1.1.x86_64' against uname '7.3.4-1-default' — a PERMANENT FALSE 'reboot required' on this box even while running the newest kernel; (3) the dashboard API python _reboot_required fell through to marker files -> always False. THE FIX, on every surface: call 'zypper needs-rebooting' (works unprivileged) — rc 102 => reboot required (definitive), rc 0 => libzypp saw no reboot flag BUT a rolling release can install a kernel without setting them, so a NEW kernel-comparison fallback still runs before concluding 'no reboot'; any other rc => straight to the fallback. The fallback (new znh_kernel_reboot_pending / __znh_kernel_reboot_pending / _kernel_reboot_pending, bash x2 + python) compares the RUNNING kernel against the NEWEST installed kernel of the same flavor, deriving each installed kernel's uname release from the FILE LIST of the kernel RPM (each kernel package owns /usr/lib/modules/<uname-r>/... — usrmerge records the canonical /usr path while /lib is a symlink; the extraction accepts both) so the comparison always uses identical uname format (rpm %RELEASE differs cosmetically: rpm 7.3.4-1.1 ships 7.3.4-1-default) and never trusts stale /lib/modules dirs — the usrmerge path detail was caught live: the first sed draft anchored ^/lib/modules and matched NOTHING on this box. LIVE-TESTED with extraction harnesses on all three surfaces: real system (running 7.3.4-1-default = the newest installed) => CURRENT / NO REBOOT everywhere (python False), and a faked running kernel of 7.3.3-1-default (still installed here, older than 7.3.4) => KERNEL PENDING / REBOOT REQUIRED everywhere (python True) — exactly the post-dup reality the old code reported wrongly in BOTH directions. — v97 TUMBLEWEED 'zypper up' BLOCK (the user's ask: 'make sure to put block on zypper update to block it and give via cli and webbui explain why block is present for tumbleweed is used for zypper dup command instead in that is bad practise'): the zypper-with-ps wrapper now REFUSES 'zypper up' / 'zypper update' on rolling openSUSE (Tumbleweed + Slowroll, detected via /etc/os-release ID/VARIANT_ID) with a full CLI explanation — Tumbleweed moves in full SNAPSHOT CHAINS and the only officially supported way between them is 'zypper dup' (dist-upgrade); 'zypper up' does a PARTIAL upgrade (skips vendor/arch changes, can split dependency chains across snapshot boundaries, can leave the system in a mixed unsupported state — the classic 'fixed it by running dup afterwards' scenario) — and points at 'zypper dup' as the command to run (which through the same wrapper also gets service-restart checks, reboot detection, optional Flatpak/Snap/Soar/brew/pipx updates and duplicate-RPM cleanup). The guard handles global flags before the verb (--non-interactive update), fires BEFORE the update flow, and covers every surface that routes through the wrapper: the fish zypper function (update/up already in its routing list), the bash/zsh aliases, the fish sudo handler ('sudo zypper up'), and direct invocations; known pre-existing gap: 'sudo zypper up' in bash/zsh bypasses (no sudo wrapper there, same as the post-update checks). Non-update commands pass through untouched. WebUI: the dashboard gains an explainer card ('Why zypper up is blocked on this system') rendered ONLY on rolling openSUSE at generation time, with the same reasoning + the dup recommendation; the install flow logs a one-line note on Tumbleweed so the block is visible at install time too. — v96 SUDOEDIT EDITOR PICKER v96 ADDITIONS (the user-approved follow-up to v95: a menu status view + a scripting list flag): (1) the interactive --set-sudo-editor menu gains an 's) status' option that prints the ACTIVE editor (read from the managed fish conf.d file, falling back to the .bashrc managed block), the persisted ZNH_SUDO_EDITOR config key, and whether both managed config files are present — then re-prompts; an out-of-range number now gets a one-line hint + re-prompt (bounded, 5 tries) instead of a hard exit, while empty/EOF and other non-numeric input still cancel immediately; the prompt shows the full option set [1-N/a/s]. (2) new --set-sudo-editor --list (alias: 'list') for scripts: the installed editor candidates on STDOUT one-per-line in smart-pick order (pipeable; rc=1 when no known editor is installed so scripts can detect it) with the status block on STDERR — backed by the same EARLY stdout/stderr fd swap the repo-key-doctor --json mode uses (before the startup banner, list printed on the saved fd 3 = the real stdout) so the banner/logs can never pollute the list. Help text documents both. — v95 SUDOEDIT EDITOR CHOICE FOR THE 'sk' ALIAS (--set-sudo-editor / --remove-sudo-editor; the user's ask: 'add this as optional editor chouce menu make also user chooce wich one should picked editor instead of kate' for fish AND bash + 'make button make them chouse what editor tey want to edit files in webb ui or flag with smart editor picker so it is easy for them'): sudoedit now uses a USER-CHOSEN editor instead of a hardcoded one — the interactive menu (run with no argument) lists every INSTALLED editor, GUI editors with a block/wait flag first (kate -b, kwrite, gedit, gnome-text-editor, xed, mousepad, pluma, featherpad, geany, code --wait, code-oss --wait, emacs) then terminal editors (micro, nano, nvim, vim, vi), plus an 'a) auto' smart-pick option (first installed editor from that order); a direct pick accepts any editor command and multi-word commands work even unquoted because the dispatch joins the remaining args (--set-sudo-editor kate -b == --set-sudo-editor "kate -b"); 'auto' goes straight to the smart pick; non-interactive contexts (WebUI quick action, piped runs) fall back config -> auto so nothing hangs. Persistence: new ZNH_SUDO_EDITOR config key with FULL 6-surface wiring (config template block + dashboard-schema string row with presets + both load_config validator passes (max 60 chars) + _mark_missing_key + the missing-key feature description + the debug print) and a WebUI Settings drawer row (advanced, presets + free entry). What gets written (an improvement over the naive echo >> config.fish recipe, which accumulates one duplicate line per run): fish gets a MANAGED conf.d file ~/.config/fish/conf.d/zz-sudo-editor.fish with 'set -gx SUDO_EDITOR "<editor>"' + 'alias sk \'SUDO_EDITOR="<editor>" sudoedit\'' (whole-file rewrite = idempotent); bash gets a MARKED block in ~/.bashrc between '# >>> zypper-auto-helper sudoedit editor (SUDO_EDITOR + sk) >>>' / '<<<' markers holding 'export SUDO_EDITOR="<editor>"' + 'alias sk="SUDO_EDITOR=\"<editor>\" sudoedit"' (the previous managed block is sed-removed first, so re-runs REPLACE it, never append duplicates); both files are syntax-checked after every write (fish -n on the conf.d file, bash -n on .bashrc) and a failed check rolls the write back; under sudo the files are chown'd back to SUDO_USER (SUDO_USER_HOME-aware like the installer). Uninstaller (per the always-update-the-uninstaller rule): --remove-sudo-editor removes the managed fish file, ONLY the marked .bashrc block (nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR conf key. The install flow applies a configured ZNH_SUDO_EDITOR right after the shell-alias step (or logs a one-line discovery hint). WebUI: two new allowlisted quick actions — 'sudo-editor' (no-arg = config/smart-pick, non-interactive-safe, needs_dash_user_env so the root job writes the DESKTOP user's fish/bash configs instead of root's) and 'sudo-editor-remove' (confirm phrase) — plus two buttons in the Quick Actions grid. Completions: the new flags added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (also backfilled --repo-key-doctor, which had been missing from all three). — v94 OPENSUSE/TUMBLEWEED KEY-TRUST FIX (caught live on a Tumbleweed install: every URL-keyed repo classified UNTRUSTED and the installer reported UNHEALTHY because openSUSE/SUSE rpm stores gpg-pubkey VERSION as the 8-hex SHORT key ID while Fedora stores the full 40-hex fingerprint — trust matching now goes through znh_repo_key_doctor_fpr_matches (full 40-hex | 16-hex long ID | 8-hex short ID, case-insensitive), verified live: insync UNTRUSTED->OK and google-chrome UNTRUSTED->ROTATED (a real vendor rotation) ->repaired; UNTRUSTED is now INFORMATIONAL and never fails verification (exit 3 from fix-all, WARN lines + a normal-urgency dedup'd notification, a separate 'untrusted' count in --json/state file, badge tooltip note); and a v94 keys cache archives every key the engine imports so repaired URL-only-key repos re-classify OK on the next scan (the rpmdb ID alone can never match their imported SUBKEYS — google-chrome was repaired yet still ROTATED before this; verified live: total=14 ok=4 attention=0 untrusted=0 after one fix-all) — v93 UNIVERSAL REPO KEY DOCTOR (new --repo-key-doctor engine: detects + repairs GPG signing-key problems for ANY RPM repo — scans every enabled gpgcheck=1 repo in /etc/yum.repos.d + /etc/zypp/repos.d, fetches each gpgkey URL, classifies OK / ROTATED (trusted primary, new subkeys — the vendor key-rotation case caught live on Warp's 2026-11-04 warpdotdev subkey rotation that broke warp-terminal transactions and offline upgrades) / RPMDB-DRIFT / MISSING-FILE / UNTRUSTED (a fetched key whose primary is NOT already trusted is refused — never auto-imported; --import-new is the explicit opt-in) / UNREACHABLE; repairs use a timestamped .bak backup, a Fedora-version-aware rpm import, a per-repo cache clean, and a functional makecache / zypper-refresh verification; subcommands status|scan|fix [repo-id]|fix-all|autoheal|rollback with --dry-run/--json/--yes/--import-new; --json emits machine-readable status and every run persists /var/lib/zypper-auto/repo-key-doctor.json for tooling; file-only-key repos are probed via their repomd.xml signature so vendor rotations are caught even without a gpgkey URL (the new STALE-KEY classification); autoheal is wired in as verification CHECK 54 (TOTAL_CHECKS 53 -> 54) so the periodic zypper-auto-verify.timer auto-detects + self-heals signing-key problems and fails verification on attention states; a Repo Key Doctor copy-to-run quick-action button was added to the WebUI commands section, a Repo Keys health badge (OK/ATTN/UNKNOWN/N/A, fed by the state file, self-updating on every periodic verify cycle) was added to the dashboard feature badges, --json now includes an escaped per-repo detail field, and the STALE-KEY hint names the rpm package that OWNS the key file with the one-command 'sudo dnf reinstall <owner>' fix; the Repo Keys badge is now CLICKABLE like Media Repos (green = info overlay, yellow = opens the fix quick action, gray = opens it too) backed by two new server-side quick actions (repo-key-doctor fix-all with the REPOKEYFIX confirm phrase + repo-key-doctor-status read-only); --flat emits NDJSON (one JSON object per repo, jq-friendly, implies --json); and verification Check 54 now sends a CRITICAL desktop notification naming the affected repos when attention states are found; repo-file variables ($releasever/$basearch/$arch/$contentdir, bare + braced) are now expanded in gpgkey paths and baseurls exactly like dnf — caught live on a Fedora 44 host where every stock Fedora/RPM Fusion/Terra repo classified MISSING-FILE because the engine treated RPM-GPG-KEY-fedora-$releasever-$basearch as a literal filename; the Check 54 attention notification is now DEDUP'd — once per changed repo set + a cooldown reminder + a resolved notice, with VERIFY_REPO_KEY_NOTIFY_ENABLED / _COOLDOWN_HOURS config keys and WebUI Settings rows, fixing a live ~100-popup spam storm from a persistent attention repo on the 30-minute verify timer) — v92 DESKTOP SHORTCUT SYNC (the user's ask: 'now make it synch with shortcuts' — the follow-up to the v91 port autopilot): the generated desktop shortcut now embeds X-ZypperAuto-Shortcuts-Version, and the Smart Update check rewrites the shortcut whenever the installed copy's marker differs from the generator's — the marker is the source of truth, so shortcuts always match the deployed helper (actions, DASHBOARD_PORT behavior, translations, icons) instead of relying on the fragile legacy content heuristics (kept as belt-and-braces; pre-marker files always rewrite); the Desktop-surface copy re-syncs whenever its own marker drifts from the master; a rewrite now prints a one-line sync note; and the notification 'Open Dashboard' action's last-resort URL fallback is PORT-AWARE (reads the dashboard-http.port file v91 writes on every server start, 8765 fallback) instead of a hardcoded 8765 URL that would 404 on a moved/pinned port. The main shortcut already launches 'zypper-auto-helper --dash-open' (port-correct by construction), which the regression now pins with a drift guard against hardcoded-URL Exec lines. New focused regression regressions/test_dashboard_shortcut_sync_regression.sh with SANDBOXED runtime fixtures: first call creates the shortcut + Desktop copy with the marker, a drifted marker (90) triggers a resync with the sync note, and an up-to-date call is a no-op. — v91 DASHBOARD PORT AUTOPILOT (the user's ask: 'create config for port choose i should auto pick free port that has not conflict it should detect that. auto or manually set' + 'it should detect if a app tries use port that dashboard have it should change automatic and give user notification about that'): new DASHBOARD_PORT config key — auto (the default) or a fixed 1024-65535 port, with full wiring (shell default + /etc/zypper-auto.conf template block + dashboard-schema string row with an 'auto' preset + load_config validator that falls back to auto with a config warning on typos + missing-key registration/doc + a Settings drawer row whose Custom... field accepts any port); every dashboard server-start path (the non-root --dash-open fast path, the root run_dash_open_only, and the --dash-bg background service) now resolves the preferred port from the config, and when another application already holds it DETECTS the occupying process (ss -lptnH best-effort pid/name), MOVES to the next free port (foreground 8765-8790; the BG service keeps its own 8791-8800 range), and sends the user a desktop notification with the new URL (notify-send as the desktop user, or sudo -u + the session bus when root) — a taken manual port falls back with a clear warning so a conflict never breaks the launch, and an all-ports-busy range is an explicit warning too; the localhost Settings API's CORS origin gate now accepts ANY localhost port (was the fixed 8765-8790 range — remote origins stay rejected) so a pinned DASHBOARD_PORT can never lock the Settings drawer out; and the WebUI 'Open Live URL' button builds its URL from location.port so it always points at the port the dashboard actually serves on. — v90 media-repos VERIFY-SCHEDULE SELF-HEAL + QUIET SKEW LOGS + SKEW-RESILIENT FFMPEG SWAP (implements all four v89 follow-up suggestions: the libheif-freeworld best-effort step now lives in the shared znh_media_repos_libheif_freeworld_heal helper that ALSO runs from the periodic verification — so the freeworld complement lands the moment RPM Fusion publishes the matching build, without waiting for the next --media-repos run — and it gained a QUIET resolvability pre-check (dnf install --assumeno under LC_ALL=C, locale-proof markers 'Problem:'/'Failed to resolve') so the known-skew state logs only a friendly WARN instead of a scary EXECUTE_GUARDED FAILURE banner (the user's ask after seeing the v89 log); the ffmpeg swap gained the same skew resilience — a failed swap retries via the documented plain 'install -y ffmpeg --allowerasing' form (verified online: unlike a skewed swap transaction it can NEVER remove ffmpeg-free without installing the replacement) and both Step 5 branches now verify 'rpm -q ffmpeg' afterwards so a skipped-but-successful transaction is an honest error; and scripts/syntax-check.sh now runs shellcheck at the documented repo standard --severity=warning, overridable via SYNTAX_SHELLCHECK_SEVERITY, so the suite preflight is green again instead of failing on the 17 pre-existing style-level notes in untouched legacy regions) — v89 media-repos RPM-FUSION SKEW-PROOF MULTIMEDIA GROUP (live-caught on the user's Fedora 44 host via the WebUI quick action: 'dnf5 install @multimedia' failed as a WHOLE transaction because RPM Fusion's libheif-freeworld-1.23.6 pins libheif = 1.23.6 while Fedora updates ships libheif/libheif-ffmpeg 1.23.7 — the classic recurring freeworld-lag skew, dnf5's own hint being --skip-broken; v89 retries the group with --skip-broken so one skewed package can no longer fail the whole run, RE-PROBES the freeworld GStreamer set to verify it actually landed (rc=1 if the resolver skipped it), adds a best-effort libheif-freeworld step (the HEIC H.264/HEVC complement; non-fatal while RPM Fusion lags, retried on every run until the matching build is published), and keeps the non-interactive fully-set-up no-op OFF while libheif is installed without its freeworld complement so quick actions self-heal the gap) — v88 media-repos INTERACTIVE OFFERS (the user's ask: 'it should ask if i want to enable/install' — caught live on the fully-set-up Fedora 44 host: the run showed 'Terra Mesa override : NOT ENABLED <-- did not ask' and exited with the no-op shortcut, so the OPTIONAL component was never offered; and 'ffmpeg-free (base build) : NOT INSTALLED <-- did not ask' read like a missing component when ffmpeg-free being ABSENT is the CORRECT state whenever the full-codec ffmpeg is in use — installing it would REPLACE the full build) — v88 makes the fully-set-up no-op shortcut apply ONLY to non-interactive runs (WebUI quick actions, scripts, piped stdin keep the fast no-op; the Mesa override stays opt-in only there), so interactive runs (and dry-runs) proceed through the idempotent flow and the optional Terra Mesa prompt is shown/previewed even when the standard set is complete, plus the best-effort final refresh steps; the ffmpeg-free probe line now labels its state honestly (NOT PRESENT — expected, the full-codec ffmpeg is in use / INSTALLED — will be swapped / NOT INSTALLED — the run installs the full-codec ffmpeg directly) + arch-repos NO DUPLICATE KEY RETRIES (the second webui-faster round; live-caught from the user's v85 Garuda run, 7m2s end-to-end: the run re-ran coderkun-aur's doomed ~75s capped-HKP import chain a SECOND time in the loop after the pre-loop sync had already failed it, and re-ran ~15s of redundant gpg finger/lsign calls per already-enabled repo) — v87 adds pre-loop failure memory (a repo whose key the pre-loop sync could not import is never retried in the loop; fresh enables fail fast WITHOUT a duplicate ~75s chain, already-enabled repos log the no-retry note), and the in-loop already-enabled key-sync branch now only installs KEYRING-PACKAGE keyrings (archlinuxcn/blackarch — an already-enabled section resolves their chicken-and-egg) instead of re-running the importer for every hex key the pre-loop pass just verified + media-repos FULLY-SET-UP FIX (live-caught on the user's own Fedora 44 host: running --media-repos printed 'Terra multimedia : MISSING' in the pre-run probe, then the idempotency shortcut declared 'already fully set up (RPM Fusion + Terra + codec set present)' and exited — because the shortcut never required the Terra MULTIMEDIA subrepo, so terra-release-multimedia was never installed on a release that HAS it (verified: dnf repoquery answers terra-release-multimedia-0:44-11.noarch); the fix makes the shortcut require the subrepo WHEN it is published for the release (a repoquery publishability check, same probe Step 2 already used; releases where it is not published keep the honest no-op, and dry-run treats it as possibly-published so the preview lists the 'would probe + enable' step instead of a false no-op) + arch-repos FAIL-FAST KEYS + PRE-LOOP KEY SYNC (the webui-faster round; live-caught from the user's v84 Garuda run: the blackarch keyring install failed rc=124 — its pacman -Sy burned the whole 90s budget on pacman's OWN auto-import of coderkun-aur's unobtainable key over the broken HKP path — because the blackarch install ran at target #8 while the coderkun key sync sat unrun at #14; AND the DB03... key is verified published NOWHERE: keyserver.ubuntu.com + keys.openpgp.org + keys.mailvelope.com all miss it and every upstream keyfile link is a dead 404, so the HKP keyserver loop burned minutes per unobtainable key) — enable-all --import-keys now key-syncs EVERY importable hex-key target BEFORE the loop (local pacman-key --add from the batch pre-fetched .arm files, so no module sync ever needs pacman's keyserver import at all), every HKP pacman-key --recv-keys attempt is capped (timeout 25 per keyserver — the uncapped loop dominated the bulk run's wall-clock), and every module pacman sync adds --ask=64 (verified from pacman's alpm.h: bit 6 = the IMPORT_KEY question and --ask INVERTS the matched default — the import prompt's default Y becomes an instant REFUSAL, so a sync-time import attempt of an unobtainable key — always futile since obtainable keys were already imported by the helper's web chain — fails fast with an attributed 'key unknown' db error instead of stalling for the full timeout window); the coderkun-aur catalog note now documents the live-verified unobtainable-key situation (keep it disabled until the maintainer publishes the key) + arch-repos PROCESS-TREE-SAFE SYNCS (live-caught on the Garuda VM: an enable-all run sat FROZEN at the '[webui] stage: arch-repos archlinuxcn (5/15)' stage line even though the 90s sync timeout had already fired — when timeout SIGTERMs pacman, an orphaned pacman-key/gpg child spawned by pacman's own db-key auto-import over the slow HKP path keeps holding the $(...) command-substitution output PIPE, and the capture waits on that orphan forever; classic orphan-holds-pipe) — new znh_arch_repos_pacman_sync helper routes EVERY module pacman -Sy (single-enable FC9 validation, bulk final validation, health, keyring-package installs) through one hardened path: output captured to a TEMP FILE (orphans cannot hold a file hostage), timeout -k 15 (SIGTERM then SIGKILL follow-up), LC_ALL=C (deterministic English wording for the attribution greps on every locale), --noconfirm (auto-answers the unknown-db-key import prompt with its default Y), rc reporting via ZNH_ARCH_REPOS_SYNC_RC for direct callers, and a dirmngr flush on timeout (rc 124/137) so a pinned keyserver state cannot poison later syncs + arch-repos KEY AUTO-IMPORT + BlackArch (live-caught from the user's Garuda run: a plain sudo pacman -Sy stalled on 'fel: coderkun-aur: nyckel DB03E36F7F2BD6C3EDBF30DDC1A4F1C3A5397243 är okänd / Importera PGP-nyckel?' — the maintainer ROTATED the signing key, the wiki Key-ID is stale, AND the Swedish locale hid the failure from the old error|fail greps) — the coderkun-aur catalog key fixed to the live 40-char fingerprint; enable-all --import-keys KEY-SYNCs already-enabled repos whose catalog key is missing (heals rotated keys; warn-only, the section stays); the keyring-package flow generalized + made idempotent via pacman -Q (archlinuxcn-keyring + blackarch-keyring); BlackArch (blackarch.org, verified from the official strap.sh: direct Server https://blackarch.org/blackarch/blackarch/os/$arch + blackarch-keyring package) added to the catalog with the same chicken-and-egg write-first handling; --ask semantics verified from pacman sources (the import-key question bit is 64 and INVERTS the default, so --noconfirm is the correct auto-import mechanism) + arch-repos INCLUDE-FILE HYBRID (the user's idea) — every managed repository stanza now lives in /etc/pacman.d/zypper-auto-repos.conf and pacman.conf only ever carries ONE managed Include line for it (verified from pacman.conf(5): Include files can contain repositories; written once, idempotently); pre-v82 managed blocks in pacman.conf are auto-MIGRATED into the include file on the next enable run (python mover + pacman-conf --repo-list before/after validation with full restore on any mismatch; plain user-added sections like a pre-existing chaotic-aur are never touched); ALL read probes (section_exists FC3, ALHP level detection, list/badge enablement) check BOTH locations so unmigrated systems keep working; remove_section now removes only the NAMED repository's managed block from BOTH files (fixes a pre-v82 latent bug where the managed pass dropped EVERY managed block — nuking all other helper-enabled repos when one was removed) and the single-enable FC9 rollback switched to the bulk-style per-section removal with migration-aware conservative restore; disable/disable-all/health previews + post-removal checks + backups cover both locations; ZNH_ARCH_INCLUDE_FILE test override hook added; regression script synced (new v82 wiring assertions + include-file runtime fixtures + a drift guard that append_block never writes to pacman.conf again) + arch-repos URL states + health watchdog — dead-host vs URL-dead distinction ([HOST DOWN — key trusted] marker in list/WebUI when the key imported fine but the host is down; enable-all rollbacks log 'host down — key trusted'; health-run bug fixed: 'unreachable' used to fall through to 'unknown' in the url-state TSV) + http-only catalog URLs (the 'ada' case: permanently plain-http server) moved OUT of the enable-all bulk targets into a separate 'Refused (http-only catalog URL)' list so the failed summary only shows genuine surprises, plus [HTTP-ONLY — refused by the HTTPS failcheck] markers in list text / list --json (url_state=http-refused) / WebUI (Copy-CLI button instead of a dead-end Enable) + opt-in ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS watchdog (hours; 0=off default): installs zypper-arch-repos-health.service + .timer running '--arch-repos health --auto-disable --yes' on a schedule (pacman.conf-guarded so non-Arch hosts exit cleanly; setting it back to 0 removes the units; full config wiring: template + schema + validators + missing-key desc + Settings drawer + settings dump; the uninstaller removes the units) + archlinuxcn chicken-and-egg fixed (keyring-package repos write the section FIRST, then install the keyring from the now-existing repo, rolling back on failure — caught live: 'target not found: archlinuxcn-keyring' under import-before-write) + arch-repos WebUI key-doctor + Check-host-liveness toolbar buttons (read-only quick actions), --probe-urls CLI flag (parallel catalog URL probe, 4 concurrent — refreshes [URL DEAD]), and a compact key-health sub-badge on the Arch Repos badge (keys: present/total + keyserver state, via new status-data.json fields) + key-doctor read-only diagnostics, batch parallel key pre-fetch, URL-liveness markers (keyserver config state + repair status, live WEB#1/WEB#2 endpoint tests, keyfile config, catalog keys present/missing in the pacman keyring), batch parallel key pre-fetch (3 concurrent xargs web downloads before the enable-all loop — in-loop imports become local pacman-key --add), and URL-liveness markers ([URL DEAD] in list/WebUI from the enable/enable-all/health validation outcomes — dead hosts visible BEFORE a run) + arch-repos key import REPAIRS the system keyserver config after a web import (gpg.conf/dirmngr.conf -> keyserver hkps://keyserver.ubuntu.com, backup + dirmngr restart, once per run — makes pacman-key --refresh-keys + makepkg/AUR helpers work system-wide again), gains web#2 keys.openpgp.org VKS (40-char fingerprints) + a configurable raw-keyfile fallback (ZNH_ARCH_REPOS_KEYFILES=name=url), and the bulk run emits progressive [webui] stage lines (repo x/N) for live WebUI feedback + key import via keyserver WEB endpoint first (bypasses broken dirmngr), import-before-write, ONE final pacman -Sy (14 syncs -> 1) + nemesis_repo (erikdubois, verified from the upstream README) added to the catalog + arch-repos key import iterates known-good keyservers (pacman-key --keyserver list, dirmngr flush between attempts — kills the dead-SKS "Server indicated a failure" failures; strict 8/16/40-hex key-ID sanity; coderkun-aur catalog Key-ID typo fixed) + ALL Arch-family distros detect as pacman (expanded IDs + /etc/pacman.conf filesystem hint) + arch-repos non-Arch apply attempts are clear errors with distro-aware guidance (CLI rc=1 + WebUI always-visible Arch-only card + badge-click explanation) + enable-all bulk setup (--import-keys auto key import + smart per-repo failure handling) + per-repo SigLevel choices in CLI/WebUI + arch unofficial repo manager with hard safety checks + Arch-only WebUI (enable/disable + health + auto-disable failsafe) + notifier dedupe + stale-cache guard + copr-search TUI + media-repos all-distro + changelog title+message view + universal Flatpak remotes + dashboard + diagnostics + hardened self-update + turbo/rollback hygiene
+#       VERSION 105 - Enterprise Edition: ARCH REPOS ZERO-SigLEVEL MODE (the user's ask: 'i want that imports all repo with zero siglevel ... add that next to Enable all + import keys with somthing like red button with explaanantio it might be security risk use it to disable and also make it to enable if user chouces. when disable add all usnigned repo as whole not repo left. att that to webb ui': new --arch-repos nosig-all (alias insecure-all) + nosig-off (alias secure-restore) subcommands, exposed in the WebUI drawer as a RED 'Enable ALL — no signature checks' button right next to 'Enable all + import keys' and an always-on-while-active red banner with a 'Restore signature checks (safe)' button). WHAT nosig-all DOES (exactly the user's spec, verified from pacman.conf(5) semantics — a repo-level SigLevel overrides the global one, so EVERY override must go): (1) the GLOBAL [options] block gets SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never (the user's exact recipe — pacman -U / local-file installs are unchecked too); any existing originals are commented out with the '#ZNHNOSIG ' restore marker and the new lines carry '#ZNHNOSIG-ADDED' companion markers; (2) every per-repo SigLevel line in BOTH config locations (pacman.conf + the v82 include file) is commented out with the same marker — managed stanzas, user-added sections, ALHP, everything: NOTHING stays checked; (3) EVERY catalog repository with a stored https URL is enabled — signed AND unsigned alike, not one URL-bearing repo left out ('not repo left'), sections written SigLevel-LESS (the global Never governs; writing a per-repo SigLevel would OVERRIDE it back on), no key imports and no key confirmations (moot under Never), ALHP skipped unless its user-installed mirrorlist exists; (4) ONE final pacman -Sy validates the run — a named failure means the HOST is unreachable (no key stalls possible), that repository is rolled back individually while the global mode STAYS (it is the mode, not a per-repo state); (5) the HTTPS-only failcheck (FC2) STAYS — transport security is a floor, not a signature question (the ada http:// row is still refused); (6) full state logging (per-repo 'enabled (nosig mode)' + a 'siglevel nosig-enabled' entry) + timestamped backups of both files before ANY change (the rewriters are atomic: tmp + rename). THE CONFIRMATION MODEL: the biggest security explanation the module has ever printed (signatures off for EVERYTHING pacman installs — the OFFICIAL repositories included, plus pacman -U; a MITM/hostile mirror can deliver arbitrary code as any package undetected) + the NOSIGALL phrase interactively / --assume-yes --nosig-accepted non-interactively (a dedicated flag so scripts cannot drift into it); dry-run prints the exact [options] rewrite + the per-repo commenting + the target list. WHAT nosig-off DOES (the user's 'make it to enable if user chouces' — the toggle back): un-comments every '#ZNHNOSIG' line (the user's OWN SigLevel values return VERBATIM), removes the ADDED Never pairs, guarantees an active [options] SigLevel (pacman's stock default 'SigLevel = Required DatabaseOptional' written when no original was recorded), and re-inserts the class-appropriate SigLevel into managed sections nosig-all wrote without one (signed -> PackageRequired, unsigned -> forced PackageOptional — exactly what a normal enable writes, via a name=SigLevel map passed to the restore rewriter); the enabled repositories STAY enabled (it restores CHECKING, not the enablement state); the post-restore pacman -Sy lists expected key debt (signed repos enabled without key imports now need them) with the three fixes (enable-all --import-keys / key-doctor / disable) as a WARN, never a failure — the restore is the SAFE direction and stays put. SAFETY NETS: list --json gains siglevel_mode (never|default, probed from the live [options] by the new znh_arch_repos_siglevel_mode) so the WebUI banner is always truthful; the UNINSTALLER detects the active mode (never + markers, both files) and runs the restore AUTOMATICALLY before removing the helper binary — a global Never must never silently survive the helper (manual instructions printed if the auto-restore fails); normal enable-all warns when the mode is active (its per-repo SigLevel lines would override the global Never back ON for those repos). WEBUI: the red data-qa='arch-repos-nosig-all' danger button (full risk in the tooltip, NOSIGALL confirm via the allowlisted quick action) + the JS-rendered banner (siglevel_mode=never) with the wired 'arch-repos-nosig-off' restore button (NOSIGOFF) + the drawer intro paragraph documents both; the API allowlist (still 100% derived from the helper's own catalog/CLI) gains the two entries with 40-minute / 10-minute timeouts. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + py_compile of the embedded dashboard API; a SANDBOXED round-trip harness ran the actual python rewriters against fixture pacman.conf/include files (stock -> apply -> assert [options] Never trio + every per-repo SigLevel commented with markers + SigLevel-less managed sections -> restore -> assert the file is BYTE-IDENTICAL to the original fixture + a fixture with no original [options] SigLevel gains the stock default); regressions + smoke tests skipped per the rule (the nosig rewriter round-trip + syntax checks ran as checks).) — v104 ARCH REPOS WIKI CATALOG EXPANSION (the user's ask: 'expand on arch repo in uni script via webbui' — the WebUI drawer renders the catalog from the localhost API, so the 20 new rows land in the WebUI automatically; every new URL/Key-ID was VERIFIED before shipping: the live wiki page was fetched + re-parsed 2026-12-17 and every new host was PROBED with real db-file GETs, never guessed). THE 20 NEW ROWS (the 19-row user batch + the one live-wiki entry the catalog was missing): (1) AniNIX (open-source cybersecurity research, maat.aninix.net — the whole AniNIX stack answers 503 right now, noted in the row; the FC9 validation rolls the enable back cleanly until the host returns), (2) archstrike (security/pentest — mirror.archstrike.org unreachable from the probe host while archstrike.org itself is up; the note points at their Mirrorlist Generator for a live mirror), (3) g14 (ASUS ROG/TUF laptop support — g14.db live-probed HTTP 200; the note records that the wiki REPLACED its section with ogc on 2026-08-25 and points at the ogc row), (4) condor (CondorCore/Wazuh-SIEM: the wiki-era aur.centauricorex.net/$arch layout 404s — the row uses the upstream strap.sh's REAL [condor] section at https://aur.centauricorex.net/$repo/$arch (condor.db + the second condor-enterprice db both probed 200) and the condor-keyring PACKAGE (strap.sh trust key E5616555DD4EDAAE, wiki-era Key-ID 3CA0B9DF1BE7CE09) — the v80/v83 KEYRING-PACKAGE chicken-and-egg flow is extended to condor-keyring in all FOUR case lists (znh_arch_repos_import_key, the pre-loop sync skip, the in-loop already-enabled key heal, the _area_kg_pkg write-first flag); the row is named 'condor' because the pacman section name IS the db filename — a [condorcore] section would request condorcore.db (404, verified live) and fail FC9 forever), (5)+(6) dkp-libs + dkp-linux (the wiki devkitpro section now ships exactly these two concrete sections — both dbs probed 200 via the Cloudflare redirect to pkg.devkitpro.org, key F7FD5492264BB9D0 from the live wiki; the devkitpro row note now points at them AND carries the wiki's 'synchronizing this repository may lead to ban' warning), (7) justpkg (dvzrv's CURRENT repo — the one live-wiki entry (added there 2026-11-27) the catalog was missing; the key ships in the official archlinux keyring, nothing to import), and thirteen URL-less archived rows — archzfs-kernels, ashleyis, catalyst, catalyst-hd234k, city, coderkun-aur-audio (note carries the v85 unobtainable-key warning from its parent repo), disastrousaur, dvzrv (note points at justpkg), ear, eatabrick, eschwartz, fusion809, gryffyn — all 'see the wiki page' rows whose notes say they are OFF the live wiki page and where to find the URL. ROW UPGRADES: ogc now carries the live-verified Server (pacman.opengamingcollective.org, ogc.db probed 200) + Key-ID F79100EF8C802DAB81C323BB8EEA5962FE510E19 from the live wiki (it is the g14 successor — ASUS Linux + Open Gaming Collective); the catalog header comment documents the v104 EXPANSION POLICY (entries the live wiki has removed stay carried, wiki-verified from the revision that listed them + live-probed, every note says so). BONUS BUG FOUND + FIXED DURING THE WORK: --probe-urls NEVER expanded the $repo/$arch template variables — every templated catalog URL (alerque, arch4edu, archlinuxcn, chaotic-aur, condor, ...) was probed with a LITERAL '$arch'/'$repo' path (e.g. arch.alerque.com/$arch/alerque.db) and false-flagged [URL DEAD]; the probe list is now built through znh_arch_repos_expand_url exactly like the status reachability check. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed catalog harness verified every row parses (5 fields, unique names, hex keys exactly 8/16/40 chars, stored URLs https-only, alphabetical order preserved) + the probe expansion; regressions + smoke tests skipped per the rule.) — v103 SNAPPER NUMBER-CLEANUP PREVIEW FIX (the v101-session observation + the user-approved follow-up ('ok do it'): the Snapper cleanup preview's [number] block counted cleanup=number rows and subtracted the NUMBER_LIMIT max — on this box it claimed 'oldest 5 may be removed' from 16 snapshots while the REAL snapper algorithm deletes NOTHING, because the pair #158/#159 straddles the boundary (post #159 survives via the 5th NUMBER_LIMIT_IMPORTANT slot and snapper never splits a pre/post pair). SEMANTICS VERIFIED FROM SOURCE, not guessed (snapper 0.13.1, the installed version — client/cleanup.cc, NumberCleaner::calculate_candidates + the Cleaner filter chain): (1) keep-counting is PER-SNAPSHOT — every pre and post consumes one NUMBER_LIMIT slot (a pair is NOT one unit), newest first; (2) important=yes snapshots are additionally kept via a SEPARATE NUMBER_LIMIT_IMPORTANT counter and can survive past the normal limit while important slots remain; (3) beyond-limit candidates are then protected by NUMBER_MIN_AGE and by the PAIR RULE — filter_pre_post drops any pre/post candidate whose partner is NOT also a candidate, so a pair straddling the limit boundary is never split (the old preview knew about NEITHER pairs NOR the important allowance); (4) with range limits ('2-10') the first pass models the MAX bound and only the quota/free-aware second passes (SPACE_LIMIT/FREE_LIMIT pressure, quota required) delete further toward the min bound. THE FIX: the [number] preview now MODELS the real algorithm end-to-end from snapper's CSV — the preview list call gained the userdata column (important=yes detection), per-snapshot keep-counting with NUMBER_LIMIT max + NUMBER_LIMIT_IMPORTANT max (snapper defaults 50/10 when unreadable), min-age protection via a lexicographic ISO-date cutoff (GNU date; skipped gracefully when unavailable), the pair-atomic deletion filter exactly like filter_pre_post, honest candidate lines that show PAIRS as units ('#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]') with per-stage counts (beyond-limit / min-age-protected / pair-protected / final) and NOTE lines explaining the counting + pair semantics and the range-limit second pass; __znh_get_number_limit_max gained a KEY parameter (NUMBER_LIMIT_IMPORTANT) and the new __znh_get_number_min_age helper reads NUMBER_MIN_AGE. LIVE-TESTED in an isolated read-only harness against the real root CSV BEFORE shipping (the awk byte-identical to the shipped one): live defaults (limit 10 / important 5; 16 number snapshots, 6 important) => 1 beyond-limit / 0 min-age / 1 pair-protected => 0 removals — the honest no-op the old preview lied about; synthetic over-limit (6/2) => 8 pair-aware candidates listing both members of each pair with partner IDs; aggressive (4/1) => the pair rule correctly protects pre #281 while its post #282 survives via the important slot and complete pairs pass through; end-to-end after deploy: 'snapper cleanup number' prints the honest preview and deletes nothing (rc=0).) — v102 CACHE-FRIENDLY UMASK FOR HELPER-RUN PM COMMANDS (the user's live report + diagnosis round: 'sudo opi virtio' printed 'Error building the cache: [home_Kernalix7|https://...] No permission to write repository cache. ... Warning: The repos listed above have no local cache and will be ignored for this query.' — the v101 diagnosis proved the message is opi's OWN design (opi as root deliberately drops its local zypper search to user 'nobody' to dodge rpmdb locks), the repo is healthy (HTTP 200, key OK), and the repo was NOT added by the helper — BUT the helper was the WRITER of the root-only cache: the main script runs with umask 077 for log/config privacy, libzypp writes its REPO METADATA CACHES (/var/cache/zypp/{raw,solv}/<repo>) with the invoking process's umask, and the live evidence nailed it — the 20:00 verify-timer run rebuilt home_Kernalix7's cache as 0700/0600 root-only while the downloader service's systemd-0022 runs kept every OTHER repo world-readable 0755, so opi's nobody-search could read all other repos and skipped exactly this one). THE FIX: a new znh_run_umask022 subshell helper (umask 022 for exactly one command — a subshell so the parent's restrictive 077 is untouched no matter the exit code, and it works with shell functions, no exec) wraps every CACHE-WRITING PM command the helper runs as root: the verification flow's verify_pm_refresh (all three zypper refresh modes force/gpg-force/quiet + dnf makecache), the repo-key-doctor's per-repo verification (zypper -n refresh -f <repo> + the dnf makecache fallback), the media-repos setup (the opi codecs call, the Packman Essentials zypper addrepo/refresh/install trio, the dnf makecache Step 6), the libheif-freeworld self-heal (probe + install, which run on the verify schedule), and znh_install_package_via_system_pm's zypper/dnf arms (dependency installs auto-refresh autorefresh=1 repos). The DOWNLOADER script additionally pins umask 022 at the top (it only creates repo caches + status/log files under root-owned dirs; this also matches systemd's effective 0022 for the service, so behavior is unchanged there while manual runs from restrictive shells are now covered). Repo caches contain PUBLIC repo metadata (no secrets) — only the PM commands get 022; everything else the helper creates (logs, configs, state files) keeps the restrictive 077. LIVE-TESTED on this box: a forced refresh of home_Kernalix7 through the new deployed helper path rewrote its solv/raw cache as 0755/644 world-readable, and the opi-equivalent nobody query (sudo -u nobody zypper --no-refresh se -sx -t package virtio-win) then ran WITHOUT the 'No permission' error — the opi warning is gone, and future verify-cycle rebuilds stay readable. — v101 SNAPPER CONFIG ENUMERATION FIX (the user's live WebUI Snapper cleanup job log: '== Snapper config: Konfiguration ==' with THREE EXECUTE_GUARDED FAILURE blocks — 'snapper --no-dbus -c Konfiguration cleanup empty-pre-post/timeline/number' each exiting rc=1 with 'Konfigurationen Konfiguration hittades inte.' — plus a phantom '- Config: Konfiguration (snapshots: 0)' row in the BEFORE/AFTER lists, while the REAL root config cleaned fine). ROOT CAUSE (same locale-blindness class as v99): snapper LOCALIZES its table output — on this sv_SE.UTF-8 box 'snapper list-configs' prints the header 'Konfiguration | ...' instead of 'Config | ...' — and __znh_snapper_list_config_names' awk skip only matched the English header word, so the Swedish header CELL leaked through as a PHANTOM config name. The phantom then flowed into every consumer: the snapshot inventory (0 rows, '(could not read snapshot list)'), the removal preview, and the cleanup algorithm loop (3 guarded failures per run, forever, because the config does not exist). THE FIX, three independent guards: (1) list-configs now runs under LC_ALL=C (deterministic English header — the same machine-parsed-locale rule as v99); (2) the awk header-word skip also accepts the localized spellings (konfiguration/configuration) as a belt for environments where LC_ALL cannot apply; (3) EVERY enumerated name is validated against /etc/snapper/configs/<name> — a real snapper config always has that file — and invalid names are dropped with one log_warn instead of three EXECUTE_GUARDED FAILURE blocks. In addition the cleanup flow itself got an independent second existence check where the configs array is built (defense in depth for force-prune/deep-clean hunter too), and the NOTIFIER's check_snapshots got the same class fix: list-configs under LC_ALL=C, header skip in any locale (config/konfiguration/configuration + separator rows), and the config name now parsed from COLUMN 1 (the old code read parts[1] — the SUBVOLUME — so root_config could never become True; message-selection only, but wrong). LIVE-TESTED on this box: the enumeration returns exactly 'root', and a full non-interactive 'snapper cleanup all' run shows NO Konfiguration anywhere — no phantom rows, no EXECUTE_GUARDED failures, only '== Snapper config: root =='. — v100 NOTIFICATION PACKAGE PREVIEW (the user-approved v99 follow-up: the 'Including: <package names>' line was missing from the Updates-Ready notification because the downloader's preview ran WITHOUT --details — the compact summary carries no package list, so PREVIEW= came back empty). THE FIX: (1) the downloader's zypper preview now runs 'dup --dry-run --details' (all THREE copies: the main script, the embedded PM runtime, and the DLSCRIPT inline fallback) so the per-package table is captured; the notifier's fresh-preview argv + inline fallback get --details too. (2) THE KEY DISCOVERY (verified live): in NON-TTY redirects zypper renders the --details table in a VERTICAL layout — each record on 5 lines where ONLY the package-name line is UNINDENTED (name / 'old -> new' / arch / repo / vendor; the repo line can be a LOCALIZED label from the .repo files, e.g. 'Huvudförrådet (OSS)', so indented lines are never names) — while the old extractor only understood the PIPE layout ('name | old | new | arch | repo') of wide-terminal / PTY runs. znh_pm_extract_preview_packages_from_preview (both copies) now parses BOTH layouts: pipe rows as before, and vertical package sections entered on 'The following ... packages' headers (PRODUCT sections skipped), with blank lines closing tables, unindented lines taken as names (trailing spaces trimmed), dedup + max cap unchanged. (3) the snapshot extractor (both copies) gained a third fallback for the vertical layout — in non-tty the product record prints 'The following product is going to be upgraded:' / 'openSUSE Tumbleweed' / '  20261117-0 -> 20261119-0' on SEPARATE lines, which the line-based primary regex cannot span; the fallback greps the 3-line product window for the '-> YYYYMMDD-N' transition. LIVE-TESTED on this box after a full install: a fresh downloader run captured the full table (English via v99's LC_ALL=C) and the summary query returned PREVIEW=<first package names> with PACKAGE_COUNT intact, and the notifier notification now carries the 'Including:' line. — v99 LOCALE-PROOF UPDATE DETECTION (the user's live report: 'Your system is already up to date. on tumbleweed show same but on zypper dup it shows there are updates'). ROOT CAUSE (verified live): the system locale is sv_SE.UTF-8, so every root/systemd-driven zypper run prints LOCALIZED output ('109 paket att uppdatera' / 'Inget att göra.') while the ENTIRE helper-side parse chain is English-only ('N packages to upgrade' / 'Nothing to do.') — the downloader's preview-count extraction grepped the Swedish output for the English phrase, extracted 0, and the notifier then announced 'No updates found / Your system is already up to date.' while the dry-run cache actually held 109 pending updates (the live cache proved it: 109 packages, 371.6 MiB, all downloaded). THE FIX: every MACHINE-PARSED zypper invocation now runs with LC_ALL=C for deterministic English output — (1) the downloader script (export LC_ALL=C covers refresh, dup --dry-run preview, dup --download-only, and every classifier/extractor grep: network/lock/benign/solver markers, package count, download size, snapshot, preview packages); (2) the PM runtime's notifier-preview argv (pkexec env LC_ALL=C zypper --non-interactive dup --dry-run — pkexec strips the environment, so LC_ALL must travel through env) used by the notifier's fresh previews (stale-cache guard, downloads-complete verification, conflict detection); (3) the notifier's inline fallback preview command (same env prefix); (4) the Rocket/WebUI preview + update commands (env LC_ALL=C — their job logs are greped for 'nothing to do', conflict markers and progress keywords, and the WebUI no-updates detection); and (5) the run-install helper's 'zypper ps -s' (greped for the English 'running processes' service-restart marker). The USER'S interactive runs (the wrapper's terminal dup) KEEP the user's locale — but the wrapper's optional-updates skip now also accepts the Swedish nothing-to-do phrasing ('Inget att göra') so it still skips correctly on localized output. LIVE-TESTED end-to-end on this box after a full install: the regenerated downloader produced an ENGLISH dry-run cache with the real pending count in the header, the notifier's parse chain returned the 'Updates Ready to Install' verdict with the correct package count (109), and the PM runtime query returns the env-prefixed argv. — v98 REBOOT-DETECTION FIX (found live while checking the user's kernel: 'zypper needs-reboot' answered 'not a built-in command' with rc=2 — it is the dnf-compat SUBCOMMAND name from the optional zypper-needs-restarting plugin; the real zypper BUILT-IN is 'zypper needs-rebooting', exit 102 = ZYPPER_EXIT_INF_REBOOT_NEEDED, 0 = not needed, verified online against the zypper man page + openSUSE sources and live on this box). ALL THREE reboot call sites called the wrong name with inconsistent rc interpretations (the wrapper treated rc0 as required; check_reboot_required + the API python treated rc1 as required): (1) the zypper-with-ps wrapper's __znh_pm_needs_reboot ALWAYS read 'no reboot required' here (plugin missing -> rc=2 -> false negative whenever a reboot was actually needed); (2) check_reboot_required (dashboard 'Reboot Required' status) fell through to a loose kernel heuristic that compared the rpm NVRA '7.3.4-1.1.x86_64' against uname '7.3.4-1-default' — a PERMANENT FALSE 'reboot required' on this box even while running the newest kernel; (3) the dashboard API python _reboot_required fell through to marker files -> always False. THE FIX, on every surface: call 'zypper needs-rebooting' (works unprivileged) — rc 102 => reboot required (definitive), rc 0 => libzypp saw no reboot flag BUT a rolling release can install a kernel without setting them, so a NEW kernel-comparison fallback still runs before concluding 'no reboot'; any other rc => straight to the fallback. The fallback (new znh_kernel_reboot_pending / __znh_kernel_reboot_pending / _kernel_reboot_pending, bash x2 + python) compares the RUNNING kernel against the NEWEST installed kernel of the same flavor, deriving each installed kernel's uname release from the FILE LIST of the kernel RPM (each kernel package owns /usr/lib/modules/<uname-r>/... — usrmerge records the canonical /usr path while /lib is a symlink; the extraction accepts both) so the comparison always uses identical uname format (rpm %RELEASE differs cosmetically: rpm 7.3.4-1.1 ships 7.3.4-1-default) and never trusts stale /lib/modules dirs — the usrmerge path detail was caught live: the first sed draft anchored ^/lib/modules and matched NOTHING on this box. LIVE-TESTED with extraction harnesses on all three surfaces: real system (running 7.3.4-1-default = the newest installed) => CURRENT / NO REBOOT everywhere (python False), and a faked running kernel of 7.3.3-1-default (still installed here, older than 7.3.4) => KERNEL PENDING / REBOOT REQUIRED everywhere (python True) — exactly the post-dup reality the old code reported wrongly in BOTH directions. — v97 TUMBLEWEED 'zypper up' BLOCK (the user's ask: 'make sure to put block on zypper update to block it and give via cli and webbui explain why block is present for tumbleweed is used for zypper dup command instead in that is bad practise'): the zypper-with-ps wrapper now REFUSES 'zypper up' / 'zypper update' on rolling openSUSE (Tumbleweed + Slowroll, detected via /etc/os-release ID/VARIANT_ID) with a full CLI explanation — Tumbleweed moves in full SNAPSHOT CHAINS and the only officially supported way between them is 'zypper dup' (dist-upgrade); 'zypper up' does a PARTIAL upgrade (skips vendor/arch changes, can split dependency chains across snapshot boundaries, can leave the system in a mixed unsupported state — the classic 'fixed it by running dup afterwards' scenario) — and points at 'zypper dup' as the command to run (which through the same wrapper also gets service-restart checks, reboot detection, optional Flatpak/Snap/Soar/brew/pipx updates and duplicate-RPM cleanup). The guard handles global flags before the verb (--non-interactive update), fires BEFORE the update flow, and covers every surface that routes through the wrapper: the fish zypper function (update/up already in its routing list), the bash/zsh aliases, the fish sudo handler ('sudo zypper up'), and direct invocations; known pre-existing gap: 'sudo zypper up' in bash/zsh bypasses (no sudo wrapper there, same as the post-update checks). Non-update commands pass through untouched. WebUI: the dashboard gains an explainer card ('Why zypper up is blocked on this system') rendered ONLY on rolling openSUSE at generation time, with the same reasoning + the dup recommendation; the install flow logs a one-line note on Tumbleweed so the block is visible at install time too. — v96 SUDOEDIT EDITOR PICKER v96 ADDITIONS (the user-approved follow-up to v95: a menu status view + a scripting list flag): (1) the interactive --set-sudo-editor menu gains an 's) status' option that prints the ACTIVE editor (read from the managed fish conf.d file, falling back to the .bashrc managed block), the persisted ZNH_SUDO_EDITOR config key, and whether both managed config files are present — then re-prompts; an out-of-range number now gets a one-line hint + re-prompt (bounded, 5 tries) instead of a hard exit, while empty/EOF and other non-numeric input still cancel immediately; the prompt shows the full option set [1-N/a/s]. (2) new --set-sudo-editor --list (alias: 'list') for scripts: the installed editor candidates on STDOUT one-per-line in smart-pick order (pipeable; rc=1 when no known editor is installed so scripts can detect it) with the status block on STDERR — backed by the same EARLY stdout/stderr fd swap the repo-key-doctor --json mode uses (before the startup banner, list printed on the saved fd 3 = the real stdout) so the banner/logs can never pollute the list. Help text documents both. — v95 SUDOEDIT EDITOR CHOICE FOR THE 'sk' ALIAS (--set-sudo-editor / --remove-sudo-editor; the user's ask: 'add this as optional editor chouce menu make also user chooce wich one should picked editor instead of kate' for fish AND bash + 'make button make them chouse what editor tey want to edit files in webb ui or flag with smart editor picker so it is easy for them'): sudoedit now uses a USER-CHOSEN editor instead of a hardcoded one — the interactive menu (run with no argument) lists every INSTALLED editor, GUI editors with a block/wait flag first (kate -b, kwrite, gedit, gnome-text-editor, xed, mousepad, pluma, featherpad, geany, code --wait, code-oss --wait, emacs) then terminal editors (micro, nano, nvim, vim, vi), plus an 'a) auto' smart-pick option (first installed editor from that order); a direct pick accepts any editor command and multi-word commands work even unquoted because the dispatch joins the remaining args (--set-sudo-editor kate -b == --set-sudo-editor "kate -b"); 'auto' goes straight to the smart pick; non-interactive contexts (WebUI quick action, piped runs) fall back config -> auto so nothing hangs. Persistence: new ZNH_SUDO_EDITOR config key with FULL 6-surface wiring (config template block + dashboard-schema string row with presets + both load_config validator passes (max 60 chars) + _mark_missing_key + the missing-key feature description + the debug print) and a WebUI Settings drawer row (advanced, presets + free entry). What gets written (an improvement over the naive echo >> config.fish recipe, which accumulates one duplicate line per run): fish gets a MANAGED conf.d file ~/.config/fish/conf.d/zz-sudo-editor.fish with 'set -gx SUDO_EDITOR "<editor>"' + 'alias sk \'SUDO_EDITOR="<editor>" sudoedit\'' (whole-file rewrite = idempotent); bash gets a MARKED block in ~/.bashrc between '# >>> zypper-auto-helper sudoedit editor (SUDO_EDITOR + sk) >>>' / '<<<' markers holding 'export SUDO_EDITOR="<editor>"' + 'alias sk="SUDO_EDITOR=\"<editor>\" sudoedit"' (the previous managed block is sed-removed first, so re-runs REPLACE it, never append duplicates); both files are syntax-checked after every write (fish -n on the conf.d file, bash -n on .bashrc) and a failed check rolls the write back; under sudo the files are chown'd back to SUDO_USER (SUDO_USER_HOME-aware like the installer). Uninstaller (per the always-update-the-uninstaller rule): --remove-sudo-editor removes the managed fish file, ONLY the marked .bashrc block (nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR conf key. The install flow applies a configured ZNH_SUDO_EDITOR right after the shell-alias step (or logs a one-line discovery hint). WebUI: two new allowlisted quick actions — 'sudo-editor' (no-arg = config/smart-pick, non-interactive-safe, needs_dash_user_env so the root job writes the DESKTOP user's fish/bash configs instead of root's) and 'sudo-editor-remove' (confirm phrase) — plus two buttons in the Quick Actions grid. Completions: the new flags added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (also backfilled --repo-key-doctor, which had been missing from all three). — v94 OPENSUSE/TUMBLEWEED KEY-TRUST FIX (caught live on a Tumbleweed install: every URL-keyed repo classified UNTRUSTED and the installer reported UNHEALTHY because openSUSE/SUSE rpm stores gpg-pubkey VERSION as the 8-hex SHORT key ID while Fedora stores the full 40-hex fingerprint — trust matching now goes through znh_repo_key_doctor_fpr_matches (full 40-hex | 16-hex long ID | 8-hex short ID, case-insensitive), verified live: insync UNTRUSTED->OK and google-chrome UNTRUSTED->ROTATED (a real vendor rotation) ->repaired; UNTRUSTED is now INFORMATIONAL and never fails verification (exit 3 from fix-all, WARN lines + a normal-urgency dedup'd notification, a separate 'untrusted' count in --json/state file, badge tooltip note); and a v94 keys cache archives every key the engine imports so repaired URL-only-key repos re-classify OK on the next scan (the rpmdb ID alone can never match their imported SUBKEYS — google-chrome was repaired yet still ROTATED before this; verified live: total=14 ok=4 attention=0 untrusted=0 after one fix-all) — v93 UNIVERSAL REPO KEY DOCTOR (new --repo-key-doctor engine: detects + repairs GPG signing-key problems for ANY RPM repo — scans every enabled gpgcheck=1 repo in /etc/yum.repos.d + /etc/zypp/repos.d, fetches each gpgkey URL, classifies OK / ROTATED (trusted primary, new subkeys — the vendor key-rotation case caught live on Warp's 2026-11-04 warpdotdev subkey rotation that broke warp-terminal transactions and offline upgrades) / RPMDB-DRIFT / MISSING-FILE / UNTRUSTED (a fetched key whose primary is NOT already trusted is refused — never auto-imported; --import-new is the explicit opt-in) / UNREACHABLE; repairs use a timestamped .bak backup, a Fedora-version-aware rpm import, a per-repo cache clean, and a functional makecache / zypper-refresh verification; subcommands status|scan|fix [repo-id]|fix-all|autoheal|rollback with --dry-run/--json/--yes/--import-new; --json emits machine-readable status and every run persists /var/lib/zypper-auto/repo-key-doctor.json for tooling; file-only-key repos are probed via their repomd.xml signature so vendor rotations are caught even without a gpgkey URL (the new STALE-KEY classification); autoheal is wired in as verification CHECK 54 (TOTAL_CHECKS 53 -> 54) so the periodic zypper-auto-verify.timer auto-detects + self-heals signing-key problems and fails verification on attention states; a Repo Key Doctor copy-to-run quick-action button was added to the WebUI commands section, a Repo Keys health badge (OK/ATTN/UNKNOWN/N/A, fed by the state file, self-updating on every periodic verify cycle) was added to the dashboard feature badges, --json now includes an escaped per-repo detail field, and the STALE-KEY hint names the rpm package that OWNS the key file with the one-command 'sudo dnf reinstall <owner>' fix; the Repo Keys badge is now CLICKABLE like Media Repos (green = info overlay, yellow = opens the fix quick action, gray = opens it too) backed by two new server-side quick actions (repo-key-doctor fix-all with the REPOKEYFIX confirm phrase + repo-key-doctor-status read-only); --flat emits NDJSON (one JSON object per repo, jq-friendly, implies --json); and verification Check 54 now sends a CRITICAL desktop notification naming the affected repos when attention states are found; repo-file variables ($releasever/$basearch/$arch/$contentdir, bare + braced) are now expanded in gpgkey paths and baseurls exactly like dnf — caught live on a Fedora 44 host where every stock Fedora/RPM Fusion/Terra repo classified MISSING-FILE because the engine treated RPM-GPG-KEY-fedora-$releasever-$basearch as a literal filename; the Check 54 attention notification is now DEDUP'd — once per changed repo set + a cooldown reminder + a resolved notice, with VERIFY_REPO_KEY_NOTIFY_ENABLED / _COOLDOWN_HOURS config keys and WebUI Settings rows, fixing a live ~100-popup spam storm from a persistent attention repo on the 30-minute verify timer) — v92 DESKTOP SHORTCUT SYNC (the user's ask: 'now make it synch with shortcuts' — the follow-up to the v91 port autopilot): the generated desktop shortcut now embeds X-ZypperAuto-Shortcuts-Version, and the Smart Update check rewrites the shortcut whenever the installed copy's marker differs from the generator's — the marker is the source of truth, so shortcuts always match the deployed helper (actions, DASHBOARD_PORT behavior, translations, icons) instead of relying on the fragile legacy content heuristics (kept as belt-and-braces; pre-marker files always rewrite); the Desktop-surface copy re-syncs whenever its own marker drifts from the master; a rewrite now prints a one-line sync note; and the notification 'Open Dashboard' action's last-resort URL fallback is PORT-AWARE (reads the dashboard-http.port file v91 writes on every server start, 8765 fallback) instead of a hardcoded 8765 URL that would 404 on a moved/pinned port. The main shortcut already launches 'zypper-auto-helper --dash-open' (port-correct by construction), which the regression now pins with a drift guard against hardcoded-URL Exec lines. New focused regression regressions/test_dashboard_shortcut_sync_regression.sh with SANDBOXED runtime fixtures: first call creates the shortcut + Desktop copy with the marker, a drifted marker (90) triggers a resync with the sync note, and an up-to-date call is a no-op. — v91 DASHBOARD PORT AUTOPILOT (the user's ask: 'create config for port choose i should auto pick free port that has not conflict it should detect that. auto or manually set' + 'it should detect if a app tries use port that dashboard have it should change automatic and give user notification about that'): new DASHBOARD_PORT config key — auto (the default) or a fixed 1024-65535 port, with full wiring (shell default + /etc/zypper-auto.conf template block + dashboard-schema string row with an 'auto' preset + load_config validator that falls back to auto with a config warning on typos + missing-key registration/doc + a Settings drawer row whose Custom... field accepts any port); every dashboard server-start path (the non-root --dash-open fast path, the root run_dash_open_only, and the --dash-bg background service) now resolves the preferred port from the config, and when another application already holds it DETECTS the occupying process (ss -lptnH best-effort pid/name), MOVES to the next free port (foreground 8765-8790; the BG service keeps its own 8791-8800 range), and sends the user a desktop notification with the new URL (notify-send as the desktop user, or sudo -u + the session bus when root) — a taken manual port falls back with a clear warning so a conflict never breaks the launch, and an all-ports-busy range is an explicit warning too; the localhost Settings API's CORS origin gate now accepts ANY localhost port (was the fixed 8765-8790 range — remote origins stay rejected) so a pinned DASHBOARD_PORT can never lock the Settings drawer out; and the WebUI 'Open Live URL' button builds its URL from location.port so it always points at the port the dashboard actually serves on. — v90 media-repos VERIFY-SCHEDULE SELF-HEAL + QUIET SKEW LOGS + SKEW-RESILIENT FFMPEG SWAP (implements all four v89 follow-up suggestions: the libheif-freeworld best-effort step now lives in the shared znh_media_repos_libheif_freeworld_heal helper that ALSO runs from the periodic verification — so the freeworld complement lands the moment RPM Fusion publishes the matching build, without waiting for the next --media-repos run — and it gained a QUIET resolvability pre-check (dnf install --assumeno under LC_ALL=C, locale-proof markers 'Problem:'/'Failed to resolve') so the known-skew state logs only a friendly WARN instead of a scary EXECUTE_GUARDED FAILURE banner (the user's ask after seeing the v89 log); the ffmpeg swap gained the same skew resilience — a failed swap retries via the documented plain 'install -y ffmpeg --allowerasing' form (verified online: unlike a skewed swap transaction it can NEVER remove ffmpeg-free without installing the replacement) and both Step 5 branches now verify 'rpm -q ffmpeg' afterwards so a skipped-but-successful transaction is an honest error; and scripts/syntax-check.sh now runs shellcheck at the documented repo standard --severity=warning, overridable via SYNTAX_SHELLCHECK_SEVERITY, so the suite preflight is green again instead of failing on the 17 pre-existing style-level notes in untouched legacy regions) — v89 media-repos RPM-FUSION SKEW-PROOF MULTIMEDIA GROUP (live-caught on the user's Fedora 44 host via the WebUI quick action: 'dnf5 install @multimedia' failed as a WHOLE transaction because RPM Fusion's libheif-freeworld-1.23.6 pins libheif = 1.23.6 while Fedora updates ships libheif/libheif-ffmpeg 1.23.7 — the classic recurring freeworld-lag skew, dnf5's own hint being --skip-broken; v89 retries the group with --skip-broken so one skewed package can no longer fail the whole run, RE-PROBES the freeworld GStreamer set to verify it actually landed (rc=1 if the resolver skipped it), adds a best-effort libheif-freeworld step (the HEIC H.264/HEVC complement; non-fatal while RPM Fusion lags, retried on every run until the matching build is published), and keeps the non-interactive fully-set-up no-op OFF while libheif is installed without its freeworld complement so quick actions self-heal the gap) — v88 media-repos INTERACTIVE OFFERS (the user's ask: 'it should ask if i want to enable/install' — caught live on the fully-set-up Fedora 44 host: the run showed 'Terra Mesa override : NOT ENABLED <-- did not ask' and exited with the no-op shortcut, so the OPTIONAL component was never offered; and 'ffmpeg-free (base build) : NOT INSTALLED <-- did not ask' read like a missing component when ffmpeg-free being ABSENT is the CORRECT state whenever the full-codec ffmpeg is in use — installing it would REPLACE the full build) — v88 makes the fully-set-up no-op shortcut apply ONLY to non-interactive runs (WebUI quick actions, scripts, piped stdin keep the fast no-op; the Mesa override stays opt-in only there), so interactive runs (and dry-runs) proceed through the idempotent flow and the optional Terra Mesa prompt is shown/previewed even when the standard set is complete, plus the best-effort final refresh steps; the ffmpeg-free probe line now labels its state honestly (NOT PRESENT — expected, the full-codec ffmpeg is in use / INSTALLED — will be swapped / NOT INSTALLED — the run installs the full-codec ffmpeg directly) + arch-repos NO DUPLICATE KEY RETRIES (the second webui-faster round; live-caught from the user's v85 Garuda run, 7m2s end-to-end: the run re-ran coderkun-aur's doomed ~75s capped-HKP import chain a SECOND time in the loop after the pre-loop sync had already failed it, and re-ran ~15s of redundant gpg finger/lsign calls per already-enabled repo) — v87 adds pre-loop failure memory (a repo whose key the pre-loop sync could not import is never retried in the loop; fresh enables fail fast WITHOUT a duplicate ~75s chain, already-enabled repos log the no-retry note), and the in-loop already-enabled key-sync branch now only installs KEYRING-PACKAGE keyrings (archlinuxcn/blackarch — an already-enabled section resolves their chicken-and-egg) instead of re-running the importer for every hex key the pre-loop pass just verified + media-repos FULLY-SET-UP FIX (live-caught on the user's own Fedora 44 host: running --media-repos printed 'Terra multimedia : MISSING' in the pre-run probe, then the idempotency shortcut declared 'already fully set up (RPM Fusion + Terra + codec set present)' and exited — because the shortcut never required the Terra MULTIMEDIA subrepo, so terra-release-multimedia was never installed on a release that HAS it (verified: dnf repoquery answers terra-release-multimedia-0:44-11.noarch); the fix makes the shortcut require the subrepo WHEN it is published for the release (a repoquery publishability check, same probe Step 2 already used; releases where it is not published keep the honest no-op, and dry-run treats it as possibly-published so the preview lists the 'would probe + enable' step instead of a false no-op) + arch-repos FAIL-FAST KEYS + PRE-LOOP KEY SYNC (the webui-faster round; live-caught from the user's v84 Garuda run: the blackarch keyring install failed rc=124 — its pacman -Sy burned the whole 90s budget on pacman's OWN auto-import of coderkun-aur's unobtainable key over the broken HKP path — because the blackarch install ran at target #8 while the coderkun key sync sat unrun at #14; AND the DB03... key is verified published NOWHERE: keyserver.ubuntu.com + keys.openpgp.org + keys.mailvelope.com all miss it and every upstream keyfile link is a dead 404, so the HKP keyserver loop burned minutes per unobtainable key) — enable-all --import-keys now key-syncs EVERY importable hex-key target BEFORE the loop (local pacman-key --add from the batch pre-fetched .arm files, so no module sync ever needs pacman's keyserver import at all), every HKP pacman-key --recv-keys attempt is capped (timeout 25 per keyserver — the uncapped loop dominated the bulk run's wall-clock), and every module pacman sync adds --ask=64 (verified from pacman's alpm.h: bit 6 = the IMPORT_KEY question and --ask INVERTS the matched default — the import prompt's default Y becomes an instant REFUSAL, so a sync-time import attempt of an unobtainable key — always futile since obtainable keys were already imported by the helper's web chain — fails fast with an attributed 'key unknown' db error instead of stalling for the full timeout window); the coderkun-aur catalog note now documents the live-verified unobtainable-key situation (keep it disabled until the maintainer publishes the key) + arch-repos PROCESS-TREE-SAFE SYNCS (live-caught on the Garuda VM: an enable-all run sat FROZEN at the '[webui] stage: arch-repos archlinuxcn (5/15)' stage line even though the 90s sync timeout had already fired — when timeout SIGTERMs pacman, an orphaned pacman-key/gpg child spawned by pacman's own db-key auto-import over the slow HKP path keeps holding the $(...) command-substitution output PIPE, and the capture waits on that orphan forever; classic orphan-holds-pipe) — new znh_arch_repos_pacman_sync helper routes EVERY module pacman -Sy (single-enable FC9 validation, bulk final validation, health, keyring-package installs) through one hardened path: output captured to a TEMP FILE (orphans cannot hold a file hostage), timeout -k 15 (SIGTERM then SIGKILL follow-up), LC_ALL=C (deterministic English wording for the attribution greps on every locale), --noconfirm (auto-answers the unknown-db-key import prompt with its default Y), rc reporting via ZNH_ARCH_REPOS_SYNC_RC for direct callers, and a dirmngr flush on timeout (rc 124/137) so a pinned keyserver state cannot poison later syncs + arch-repos KEY AUTO-IMPORT + BlackArch (live-caught from the user's Garuda run: a plain sudo pacman -Sy stalled on 'fel: coderkun-aur: nyckel DB03E36F7F2BD6C3EDBF30DDC1A4F1C3A5397243 är okänd / Importera PGP-nyckel?' — the maintainer ROTATED the signing key, the wiki Key-ID is stale, AND the Swedish locale hid the failure from the old error|fail greps) — the coderkun-aur catalog key fixed to the live 40-char fingerprint; enable-all --import-keys KEY-SYNCs already-enabled repos whose catalog key is missing (heals rotated keys; warn-only, the section stays); the keyring-package flow generalized + made idempotent via pacman -Q (archlinuxcn-keyring + blackarch-keyring); BlackArch (blackarch.org, verified from the official strap.sh: direct Server https://blackarch.org/blackarch/blackarch/os/$arch + blackarch-keyring package) added to the catalog with the same chicken-and-egg write-first handling; --ask semantics verified from pacman sources (the import-key question bit is 64 and INVERTS the default, so --noconfirm is the correct auto-import mechanism) + arch-repos INCLUDE-FILE HYBRID (the user's idea) — every managed repository stanza now lives in /etc/pacman.d/zypper-auto-repos.conf and pacman.conf only ever carries ONE managed Include line for it (verified from pacman.conf(5): Include files can contain repositories; written once, idempotently); pre-v82 managed blocks in pacman.conf are auto-MIGRATED into the include file on the next enable run (python mover + pacman-conf --repo-list before/after validation with full restore on any mismatch; plain user-added sections like a pre-existing chaotic-aur are never touched); ALL read probes (section_exists FC3, ALHP level detection, list/badge enablement) check BOTH locations so unmigrated systems keep working; remove_section now removes only the NAMED repository's managed block from BOTH files (fixes a pre-v82 latent bug where the managed pass dropped EVERY managed block — nuking all other helper-enabled repos when one was removed) and the single-enable FC9 rollback switched to the bulk-style per-section removal with migration-aware conservative restore; disable/disable-all/health previews + post-removal checks + backups cover both locations; ZNH_ARCH_INCLUDE_FILE test override hook added; regression script synced (new v82 wiring assertions + include-file runtime fixtures + a drift guard that append_block never writes to pacman.conf again) + arch-repos URL states + health watchdog — dead-host vs URL-dead distinction ([HOST DOWN — key trusted] marker in list/WebUI when the key imported fine but the host is down; enable-all rollbacks log 'host down — key trusted'; health-run bug fixed: 'unreachable' used to fall through to 'unknown' in the url-state TSV) + http-only catalog URLs (the 'ada' case: permanently plain-http server) moved OUT of the enable-all bulk targets into a separate 'Refused (http-only catalog URL)' list so the failed summary only shows genuine surprises, plus [HTTP-ONLY — refused by the HTTPS failcheck] markers in list text / list --json (url_state=http-refused) / WebUI (Copy-CLI button instead of a dead-end Enable) + opt-in ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS watchdog (hours; 0=off default): installs zypper-arch-repos-health.service + .timer running '--arch-repos health --auto-disable --yes' on a schedule (pacman.conf-guarded so non-Arch hosts exit cleanly; setting it back to 0 removes the units; full config wiring: template + schema + validators + missing-key desc + Settings drawer + settings dump; the uninstaller removes the units) + archlinuxcn chicken-and-egg fixed (keyring-package repos write the section FIRST, then install the keyring from the now-existing repo, rolling back on failure — caught live: 'target not found: archlinuxcn-keyring' under import-before-write) + arch-repos WebUI key-doctor + Check-host-liveness toolbar buttons (read-only quick actions), --probe-urls CLI flag (parallel catalog URL probe, 4 concurrent — refreshes [URL DEAD]), and a compact key-health sub-badge on the Arch Repos badge (keys: present/total + keyserver state, via new status-data.json fields) + key-doctor read-only diagnostics, batch parallel key pre-fetch, URL-liveness markers (keyserver config state + repair status, live WEB#1/WEB#2 endpoint tests, keyfile config, catalog keys present/missing in the pacman keyring), batch parallel key pre-fetch (3 concurrent xargs web downloads before the enable-all loop — in-loop imports become local pacman-key --add), and URL-liveness markers ([URL DEAD] in list/WebUI from the enable/enable-all/health validation outcomes — dead hosts visible BEFORE a run) + arch-repos key import REPAIRS the system keyserver config after a web import (gpg.conf/dirmngr.conf -> keyserver hkps://keyserver.ubuntu.com, backup + dirmngr restart, once per run — makes pacman-key --refresh-keys + makepkg/AUR helpers work system-wide again), gains web#2 keys.openpgp.org VKS (40-char fingerprints) + a configurable raw-keyfile fallback (ZNH_ARCH_REPOS_KEYFILES=name=url), and the bulk run emits progressive [webui] stage lines (repo x/N) for live WebUI feedback + key import via keyserver WEB endpoint first (bypasses broken dirmngr), import-before-write, ONE final pacman -Sy (14 syncs -> 1) + nemesis_repo (erikdubois, verified from the upstream README) added to the catalog + arch-repos key import iterates known-good keyservers (pacman-key --keyserver list, dirmngr flush between attempts — kills the dead-SKS "Server indicated a failure" failures; strict 8/16/40-hex key-ID sanity; coderkun-aur catalog Key-ID typo fixed) + ALL Arch-family distros detect as pacman (expanded IDs + /etc/pacman.conf filesystem hint) + arch-repos non-Arch apply attempts are clear errors with distro-aware guidance (CLI rc=1 + WebUI always-visible Arch-only card + badge-click explanation) + enable-all bulk setup (--import-keys auto key import + smart per-repo failure handling) + per-repo SigLevel choices in CLI/WebUI + arch unofficial repo manager with hard safety checks + Arch-only WebUI (enable/disable + health + auto-disable failsafe) + notifier dedupe + stale-cache guard + copr-search TUI + media-repos all-distro + changelog title+message view + universal Flatpak remotes + dashboard + diagnostics + hardened self-update + turbo/rollback hygiene
 # This installer deploys the zypper auto-helper stack (downloader + notifier +
 # verification/auto-repair tooling), with:
 # - a live HTML "Command Center" dashboard (optional)
@@ -15464,7 +15464,13 @@ generate_dashboard() {
           imports + locally signs all keys for you (an explicit exception to the never-auto-import default), with
           smart per-repo failure handling — a failing repository is rolled back individually and the run continues.
           'Auto-disable faulty' is the failsafe: it removes repositories that fail to connect so a broken repo never
-          blocks system updates.
+          blocks system updates. The RED 'Enable ALL — no signature checks' button is the v105 ZERO-SigLevel mode:
+          it sets the GLOBAL pacman SigLevel = Never (+ Local/Remote file levels — so pacman -U installs too),
+          comments out every per-repo SigLevel override, and enables EVERY catalog repository with a stored URL
+          (signed AND unsigned) with no key work — a deliberate, confirm-gated SECURITY RISK (signatures off for
+          EVERYTHING pacman installs, official repos included). While it is active a red banner shows here with a
+          'Restore signature checks (safe)' button that reverses it exactly (your own SigLevel values return from
+          the '#ZNHNOSIG' markers; backups are written before every change).
         </div>
         <div id="arch-repos-notsupported" style="margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(250,204,21,0.45); background: rgba(250,204,21,0.10); color: var(--text); font-size: 0.88rem; font-weight: 850;${arch_repos_notsupported_style}">
           ⚠ Arch Repos is ARCH-ONLY: the unofficial Arch user repositories configure /etc/pacman.conf and the pacman
@@ -15480,6 +15486,11 @@ generate_dashboard() {
           <button class="cmd-btn" type="button" data-qa="arch-repos-enable-all" data-qa-copy="sudo zypper-auto-helper --arch-repos enable-all --import-keys --yes --key-verified" data-qa-danger="1" title="Bulk setup: enable every catalog repository with a verified URL AND import + locally sign all keys for you (per-repo failure rollback; confirmation required)">
             <span class="cmd-label">Enable all + import keys</span>
             <span class="cmd-desc">Bulk setup • smart failure handling</span>
+            <div class="cmd-copy-feedback">Running…</div>
+          </button>
+          <button class="cmd-btn" type="button" data-qa="arch-repos-nosig-all" data-qa-copy="sudo zypper-auto-helper --arch-repos nosig-all --yes --nosig-accepted" data-qa-danger="1" title="ZERO-SigLevel mode (v105): sets the GLOBAL [options] SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never in /etc/pacman.conf, comments out every per-repo SigLevel override (a repo-level SigLevel overrides the global one), and enables EVERY catalog repository with a stored https URL — signed AND unsigned — with NO key imports or key confirmations. SECURITY RISK: signature verification is disabled for EVERYTHING pacman installs (the official repositories included, plus pacman -U local-file installs); any man-in-the-middle or malicious mirror can deliver arbitrary code as any package, undetected. Only HTTPS transport checking stays. Reversible: 'Restore signature checks' (or: sudo zypper-auto-helper --arch-repos nosig-off). NOSIGALL confirmation required.">
+            <span class="cmd-label">Enable ALL — no signature checks</span>
+            <span class="cmd-desc">ZERO SigLevel • SECURITY RISK</span>
             <div class="cmd-copy-feedback">Running…</div>
           </button>
           <button class="cmd-btn" type="button" data-qa="arch-repos-health" data-qa-copy="sudo zypper-auto-helper --arch-repos health" title="Run the pacman -Sy based health check of the enabled unofficial repos (read-only)">
@@ -15509,6 +15520,7 @@ generate_dashboard() {
           </button>
         </div>
         <div id="arch-repos-warning" style="margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(239,68,68,0.35); background: rgba(239,68,68,0.08); color: var(--text); font-size: 0.86rem; font-weight: 850; display:none;"></div>
+        <div id="arch-repos-nosig-banner" style="margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(239,68,68,0.55); background: rgba(239,68,68,0.16); color: var(--text); font-size: 0.88rem; font-weight: 850; display:none;"></div>
         <div id="arch-repos-list" style="margin-top: 10px; max-height: 340px; overflow-y: auto; display:grid; gap: 8px; color: var(--muted); font-size: 0.88rem; font-weight: 800;">(loading the repository list…)</div>
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Catalog + warning text from the Arch Wiki page; enable/disable jobs run via the localhost API (127.0.0.1:8766) with confirmation phrases.</div>
       </details>
@@ -35477,6 +35489,36 @@ generate_dashboard() {
             listEl.textContent = '(Arch family only — this system reports family: ' + fam + '. Nothing can be enabled or applied here; see the yellow notice above. On the Fedora family, use Copr instead: dnf copr-search <query>.)';
             return;
         }
+        // v105: the ZERO-SigLevel mode banner — rendered only while the mode
+        // is ACTIVE (siglevel_mode=never from the helper's own probe), with
+        // the in-place 'Restore signature checks (safe)' button wired to the
+        // allowlisted arch-repos-nosig-off quick action (NOSIGOFF phrase).
+        var nosigEl = document.getElementById('arch-repos-nosig-banner');
+        if (nosigEl) {
+            if (String(d.siglevel_mode || '') === 'never') {
+                nosigEl.innerHTML = '\u26A0 SIGNATURE CHECKING IS GLOBALLY DISABLED — /etc/pacman.conf [options] carries SigLevel = Never (+ Local/Remote file levels): packages and repository databases from ALL repositories (the official ones included) are no longer signature-verified. <button class="pill" type="button" id="arch-repos-nosig-off-btn" title="Restore the safe defaults: your own SigLevel values return from the #ZNHNOSIG markers, managed sections get their class SigLevel back, an active global SigLevel is guaranteed (backup first; NOSIGOFF confirmation required)">Restore signature checks (safe)</button>';
+                try { nosigEl.style.display = ''; } catch (eN0) {}
+                var offBtn = document.getElementById('arch-repos-nosig-off-btn');
+                if (offBtn) {
+                    offBtn.addEventListener('click', function() {
+                        if (typeof quickActionOpen === 'function') {
+                            quickActionOpen({
+                                action: 'arch-repos-nosig-off',
+                                title: 'Restore signature checks',
+                                desc: 'Restore the safe pacman defaults: global SigLevel + Local/Remote file levels + every per-repo SigLevel override (NOSIGOFF confirmation required)',
+                                copy_cmd: 'sudo zypper-auto-helper --arch-repos nosig-off',
+                                danger: true,
+                                interactive: false
+                            });
+                        } else {
+                            copyCmd('sudo zypper-auto-helper --arch-repos nosig-off', offBtn);
+                        }
+                    });
+                }
+            } else {
+                try { nosigEl.style.display = 'none'; } catch (eN1) {}
+            }
+        }
         var rows = (d.repos && d.repos.length) ? d.repos : [];
         var cpuLevel = parseInt(String(d.cpu_level || '0'), 10) || 0;
         var html = [];
@@ -51180,6 +51222,11 @@ run_uninstall_helper_only() {
     echo "line for it — BOTH are intentionally kept (packages depend on the repos); for a"
     echo "fully stock pacman.conf, run 'disable-all' first and then remove the managed"
     echo "include line + the include file manually."
+    echo "v105: if the arch-repos ZERO-SigLevel mode is active (global SigLevel = Never),"
+    echo "this uninstaller RESTORES safe signature checking automatically BEFORE removing"
+    echo "the helper (a global Never silently surviving the helper would be a security"
+    echo "hole) — your own SigLevel values return from the '#ZNHNOSIG' markers; the manual"
+    echo "equivalent is: sudo zypper-auto-helper --arch-repos nosig-off."
     echo "The enable/disable state log stays at /var/lib/zypper-auto/arch-repos-state.tsv."
     echo "The enable history stays at /var/lib/zypper-auto/copr-history.tsv"
     echo "(repos this helper enabled + when). To remove ONLY the repos this"
@@ -51204,6 +51251,8 @@ run_uninstall_helper_only() {
         echo "    zypper-auto-diag-logs.service (diagnostics follower)" | tee -a "${LOG_FILE}"
         echo "    zypper-arch-repos-health.service, zypper-arch-repos-health.timer" | tee -a "${LOG_FILE}"
         echo "    (Arch repos health watchdog; v81, opt-in — present only when enabled)" | tee -a "${LOG_FILE}"
+        echo "  - Arch repos ZERO-SigLevel mode (v105): global signature checking would be" | tee -a "${LOG_FILE}"
+        echo "    RESTORED if active (your SigLevel values return from the #ZNHNOSIG markers)" | tee -a "${LOG_FILE}"
         echo "  - Cleanup audit reports: ${cleanup_report_dir}" | tee -a "${LOG_FILE}"
         echo "  - Helper backups: ${helper_backup_dir}/boot-entries-* and ${helper_backup_dir}/btrfsmaintenance-*.bak" | tee -a "${LOG_FILE}"
         echo "  - /boot/do_purge_kernels marker (if present)" | tee -a "${LOG_FILE}"
@@ -51269,6 +51318,31 @@ run_uninstall_helper_only() {
         fi
     else
         log_info "Non-interactive mode: proceeding without confirmation (--yes)."
+    fi
+
+    # v105: if the arch-repos ZERO-SigLevel mode is active, restore safe
+    # signature checking BEFORE the helper binary is removed — leaving a
+    # global SigLevel = Never behind would be a silent system-wide security
+    # hole with no tool left to reverse it.
+    if [ -f "${ZNH_ARCH_REPOS_PACMAN_CONF:-/etc/pacman.conf}" ]; then
+        local _znh_un_nosig=0
+        if [ "$(znh_arch_repos_siglevel_mode 2>/dev/null || echo default)" = "never" ]; then
+            _znh_un_nosig=1
+        elif grep -q '#ZNHNOSIG' "${ZNH_ARCH_REPOS_PACMAN_CONF:-/etc/pacman.conf}" 2>/dev/null; then
+            _znh_un_nosig=1
+        elif [ -f "${ZNH_ARCH_REPOS_INCLUDE_FILE:-/etc/pacman.d/zypper-auto-repos.conf}" ] \
+             && grep -q '#ZNHNOSIG' "${ZNH_ARCH_REPOS_INCLUDE_FILE:-/etc/pacman.d/zypper-auto-repos.conf}" 2>/dev/null; then
+            _znh_un_nosig=1
+        fi
+        if [ "${_znh_un_nosig}" -eq 1 ]; then
+            echo "" | tee -a "${LOG_FILE}"
+            echo "The arch-repos ZERO-SigLevel mode is active — restoring safe pacman signature checking before the helper is removed..." | tee -a "${LOG_FILE}"
+            if znh_arch_repos_nosig_restore_config; then
+                log_success "Signature checking restored (your SigLevel values returned from the #ZNHNOSIG markers; backups kept)."
+            else
+                log_error "Could not restore signature checking automatically — RESTORE MANUALLY: in ${ZNH_ARCH_REPOS_PACMAN_CONF:-/etc/pacman.conf} remove the '#ZNHNOSIG ' prefix from every commented SigLevel line, delete the 'SigLevel = Never' / 'LocalFileSigLevel = Never' / 'RemoteFileSigLevel = Never' lines that follow a '#ZNHNOSIG-ADDED' marker, and do the same in ${ZNH_ARCH_REPOS_INCLUDE_FILE:-/etc/pacman.d/zypper-auto-repos.conf}. Backups: *.znh-backup-* next to both files."
+            fi
+        fi
     fi
 
     update_status "Uninstalling zypper-auto-helper components..."
@@ -55523,10 +55597,26 @@ for it in items:
 #                       timer can run this on a schedule (see
 #                       ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS in the config).
 #   history             print the enable/disable/auto-disable state log
+#   nosig-all (alias insecure-all)  the v105 ZERO-SigLevel bulk mode: global
+#                       [options] SigLevel = Never + LocalFileSigLevel =
+#                       Never + RemoteFileSigLevel = Never, every per-repo
+#                       SigLevel override commented out with the '#ZNHNOSIG'
+#                       restore marker, and EVERY catalog repository with a
+#                       stored https URL enabled — signed AND unsigned, no
+#                       key imports, no key confirmations (NOSIGALL phrase /
+#                       --assume-yes --nosig-accepted; HTTPS-only stays).
+#   nosig-off (alias secure-restore)  the exact inverse: un-comment every
+#                       '#ZNHNOSIG' line, drop the appended Never lines,
+#                       guarantee an active [options] SigLevel (stock default
+#                       when none was recorded) and re-insert the class
+#                       SigLevel into nosig-written managed sections
+#                       (NOSIGOFF phrase / --assume-yes). The uninstaller
+#                       runs this restore automatically when the mode is
+#                       active, so a global Never never silently survives.
 # Flags: --dry-run (print exactly what would be written; no prompts, no
 #   changes), --json (list), --level v2|v3|v4 (ALHP level request),
 #   --yes/--assume-yes, --key-verified, --unsigned-accepted, --auto-disable,
-#   --history.
+#   --nosig-accepted (nosig-all non-interactive risk acceptance), --history.
 
 # --- Override hooks for regression/smoke tests (never set in production) ---
 # ZNH_ARCH_PACMAN_CONF: pacman.conf to read/write (default /etc/pacman.conf)
@@ -55961,6 +56051,7 @@ znh_arch_repos_list_json() {
         printf 'S\tcpu_level\t%s\n' "${_arj_cpu}"
         printf 'S\twiki_url\t%s\n' "${ZNH_ARCH_REPOS_WIKI_URL}"
         printf 'S\twarning_text\t%s\n' "${ZNH_ARCH_REPOS_WIKI_WARNING}"
+        printf 'S\tsiglevel_mode\t%s\n' "$(znh_arch_repos_siglevel_mode)"
         for _arj_spec in "${ZNH_ARCH_REPO_SPECS[@]}"; do
             IFS='|' read -r _arj_name _arj_class _arj_url _arj_key _arj_note <<<"${_arj_spec}"
             _arj_enabled=0
@@ -56026,6 +56117,7 @@ out = {
     "cpu_level": cpu_level,
     "wiki_url": meta.get("wiki_url", ""),
     "warning_text": meta.get("warning_text", ""),
+    "siglevel_mode": meta.get("siglevel_mode", "default"),
     "repos": rows,
 }
 sys.stdout.write(json.dumps(out) + "\n")
@@ -56362,6 +56454,345 @@ znh_arch_repos_append_block() {
     return 0
 }
 
+znh_arch_repos_siglevel_mode() {
+    # v105: prints 'never' when pacman.conf's [options] carries an ACTIVE
+    # 'SigLevel = Never' (the ZERO-SigLevel mode), else 'default'. Read-only;
+    # used by list --json, the WebUI banner and the nosig-off/uninstaller
+    # restore guards.
+    local _arsm_val=""
+    if [ -r "${ZNH_ARCH_REPOS_PACMAN_CONF}" ]; then
+        _arsm_val="$(awk '
+            /^\[/ { inopt = ($0 ~ /^\[options\]/) ? 1 : 0; next }
+            inopt && $0 ~ /^[[:space:]]*SigLevel[[:space:]]*=/ {
+                v = tolower($0); sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/[[:space:]]/, "", v)
+                print v; exit
+            }
+        ' "${ZNH_ARCH_REPOS_PACMAN_CONF}" 2>/dev/null || true)"
+    fi
+    case "${_arsm_val}" in
+        never) printf 'never' ;;
+        *) printf 'default' ;;
+    esac
+    return 0
+}
+
+znh_arch_repos_nosig_apply_config() {
+    # v105: applies the ZERO-SigLevel mode to the pacman configuration:
+    #   (1) [options] gets SigLevel = Never + LocalFileSigLevel = Never +
+    #       RemoteFileSigLevel = Never (so pacman -U / file:// installs are
+    #       unchecked too) — any existing originals are commented out with
+    #       the '#ZNHNOSIG ' marker so nosig-off restores them verbatim, and
+    #       the new lines carry '#ZNHNOSIG-ADDED' companion markers;
+    #   (2) EVERY per-repo SigLevel line in BOTH config locations (pacman.conf
+    #       + the include file) is commented out with the same marker — a
+    #       repo-level SigLevel OVERRIDES the global one, so leaving any
+    #       would keep that repo checked.
+    # Backs up both files first (timestamped). Atomic rewrite via python3.
+    # Returns 0 = changed, 3 = already applied (idempotent), 1 = error.
+    local _arna_conf="${ZNH_ARCH_REPOS_PACMAN_CONF}" _arna_incl="${ZNH_ARCH_REPOS_INCLUDE_FILE}" _arna_rc=0 _arna_stamp
+    if ! command -v python3 >/dev/null 2>&1; then
+        log_error "[arch-repos] python3 is required for the ZERO-SigLevel config rewrite."
+        return 1
+    fi
+    [ -f "${_arna_conf}" ] || { log_error "[arch-repos] ${_arna_conf} not found; refusing to apply the ZERO-SigLevel mode."; return 1; }
+    znh_arch_repos_need_root "edit ${_arna_conf}" || return 1
+    _arna_stamp="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo manual)"
+    if ! ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} cp -a "${_arna_conf}" "${_arna_conf}.znh-backup-${_arna_stamp}" 2>/dev/null; then
+        log_error "[arch-repos] failed to back up ${_arna_conf}; refusing to change anything."
+        return 1
+    fi
+    if [ -f "${_arna_incl}" ]; then
+        ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} cp -a "${_arna_incl}" "${_arna_incl}.znh-backup-${_arna_stamp}" 2>/dev/null || true
+    fi
+    log_info "[arch-repos] backups written: ${_arna_conf}.znh-backup-${_arna_stamp} (+ include file when present)."
+    ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} python3 - "${_arna_conf}" "${_arna_incl}" <<'PYARN' || _arna_rc=$?
+import os
+import re
+import sys
+
+conf_path, incl_path = sys.argv[1], sys.argv[2]
+sig_re = re.compile(r"^\s*(SigLevel|LocalFileSigLevel|RemoteFileSigLevel)\s*=")
+repo_sig_re = re.compile(r"^\s*SigLevel\s*=")
+MARK = "#ZNHNOSIG "
+ADDED = "#ZNHNOSIG-ADDED"
+NEVER_BLOCK = [ADDED, "SigLevel = Never", ADDED, "LocalFileSigLevel = Never", ADDED, "RemoteFileSigLevel = Never"]
+
+def load(p):
+    if not os.path.exists(p):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            return fh.read().splitlines()
+    except Exception as e:
+        sys.stderr.write(f"read failed: {p}: {e}\n")
+        raise SystemExit(1)
+
+def write_atomic(p, lines):
+    tmp = f"{p}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines).rstrip("\n") + "\n")
+    os.replace(tmp, p)
+
+def process_conf(lines):
+    out = []
+    changed = False
+    in_options = False
+    seen_options = False
+    never_added = any(ln == ADDED for ln in lines)
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if line == ADDED:
+            # Our own appended marker + the Never line after it pass through
+            # VERBATIM on re-runs (idempotency: without this, a second apply
+            # would see the appended 'SigLevel = Never' as an ACTIVE [options]
+            # SigLevel line and comment it out, breaking the mode).
+            out.append(line)
+            if i + 1 < n:
+                out.append(lines[i + 1])
+            i += 2
+            continue
+        if re.match(r"^\s*\[", line):
+            if in_options and not never_added:
+                # NOTE: no separator blank — the restore removes exactly these
+                # 6 marker/value lines, so apply -> restore is byte-identical.
+                out.extend(NEVER_BLOCK)
+                never_added = True
+                changed = True
+            in_options = bool(re.match(r"^\s*\[options\]", line))
+            seen_options = seen_options or in_options
+            out.append(line)
+            i += 1
+            continue
+        if in_options and sig_re.match(line):
+            out.append(MARK + line)
+            changed = True
+            i += 1
+            continue
+        if not in_options and repo_sig_re.match(line):
+            out.append(MARK + line)
+            changed = True
+            i += 1
+            continue
+        out.append(line)
+        i += 1
+    if in_options and not never_added:
+        out.extend(NEVER_BLOCK)
+        changed = True
+    if not seen_options:
+        sys.stderr.write("no [options] section found in pacman.conf; refusing\n")
+        raise SystemExit(1)
+    return out, changed
+
+def process_incl(lines):
+    if lines is None:
+        return None, False
+    out = []
+    changed = False
+    for line in lines:
+        if repo_sig_re.match(line):
+            out.append(MARK + line)
+            changed = True
+        else:
+            out.append(line)
+    return out, changed
+
+conf_lines = load(conf_path)
+new_conf, ch1 = process_conf(conf_lines)
+new_incl, ch2 = process_incl(load(incl_path))
+if not ch1 and not ch2:
+    raise SystemExit(3)
+if ch1:
+    write_atomic(conf_path, new_conf)
+if ch2 and new_incl is not None:
+    write_atomic(incl_path, new_incl)
+raise SystemExit(0)
+PYARN
+    return "${_arna_rc}"
+}
+
+znh_arch_repos_nosig_restore_config() {
+    # v105: restores the SAFE signature-checking defaults — the exact inverse
+    # of znh_arch_repos_nosig_apply_config:
+    #   (1) every '#ZNHNOSIG-ADDED' marker line + the Never line after it is
+    #       removed (our appended lines);
+    #   (2) every '#ZNHNOSIG '-prefixed line is un-commented (the user's own
+    #       global + per-repo SigLevel values return verbatim);
+    #   (3) [options] gains 'SigLevel = Required DatabaseOptional' (pacman's
+    #       stock default) when no active SigLevel remains there;
+    #   (4) managed include-file sections written WITHOUT a SigLevel line by
+    #       nosig-all get their class-appropriate SigLevel back (signed ->
+    #       PackageRequired, unsigned -> forced PackageOptional) — exactly
+    #       what a normal enable run writes.
+    # Backs up both files first. Returns 0 = changed, 3 = nothing to restore,
+    # 1 = error. Also used by the UNINSTALLER (a leftover global
+    # SigLevel = Never must never silently survive the helper).
+    local _arnr_conf="${ZNH_ARCH_REPOS_PACMAN_CONF}" _arnr_incl="${ZNH_ARCH_REPOS_INCLUDE_FILE}" _arnr_rc=0 _arnr_stamp
+    local _arnr_map="" _arnr_spec _arnr_name _arnr_class _arnr_url _arnr_key _arnr_note _arnr_sig
+    if ! command -v python3 >/dev/null 2>&1; then
+        log_error "[arch-repos] python3 is required for the SigLevel restore."
+        return 1
+    fi
+    [ -f "${_arnr_conf}" ] || { log_info "[arch-repos] ${_arnr_conf} not found; nothing to restore."; return 3; }
+    znh_arch_repos_need_root "edit ${_arnr_conf}" || return 1
+    # The class map for managed-section SigLevel re-insertion (name=SigLevel).
+    for _arnr_spec in "${ZNH_ARCH_REPO_SPECS[@]}"; do
+        IFS='|' read -r _arnr_name _arnr_class _arnr_url _arnr_key _arnr_note <<<"${_arnr_spec}"
+        _arnr_sig="PackageRequired"
+        [ "${_arnr_class}" = "unsigned" ] && _arnr_sig="PackageOptional"
+        _arnr_map="${_arnr_map:+${_arnr_map},}${_arnr_name}=${_arnr_sig}"
+    done
+    _arnr_stamp="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo manual)"
+    if ! ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} cp -a "${_arnr_conf}" "${_arnr_conf}.znh-backup-${_arnr_stamp}" 2>/dev/null; then
+        log_error "[arch-repos] failed to back up ${_arnr_conf}; refusing to change anything."
+        return 1
+    fi
+    if [ -f "${_arnr_incl}" ]; then
+        ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} cp -a "${_arnr_incl}" "${_arnr_incl}.znh-backup-${_arnr_stamp}" 2>/dev/null || true
+    fi
+    log_info "[arch-repos] backups written: ${_arnr_conf}.znh-backup-${_arnr_stamp} (+ include file when present)."
+    ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} python3 - "${_arnr_conf}" "${_arnr_incl}" "${_arnr_map}" <<'PYARRESTORE' || _arnr_rc=$?
+import os
+import re
+import sys
+
+conf_path, incl_path, map_arg = sys.argv[1], sys.argv[2], sys.argv[3]
+class_map = {}
+for pair in map_arg.split(","):
+    if "=" in pair:
+        k, v = pair.split("=", 1)
+        if k.strip() and v.strip():
+            class_map[k.strip()] = v.strip()
+MARK = "#ZNHNOSIG "
+ADDED = "#ZNHNOSIG-ADDED"
+
+def load(p):
+    if not os.path.exists(p):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            return fh.read().splitlines()
+    except Exception as e:
+        sys.stderr.write(f"read failed: {p}: {e}\n")
+        raise SystemExit(1)
+
+def write_atomic(p, lines):
+    tmp = f"{p}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines).rstrip("\n") + "\n")
+    os.replace(tmp, p)
+
+def unmark(lines):
+    # Drop our ADDED marker + the Never line after it; un-comment every
+    # '#ZNHNOSIG '-prefixed line back to its original verbatim content.
+    out = []
+    changed = False
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if line == ADDED:
+            i += 2  # the marker + our appended Never line are one unit
+            changed = True
+            continue
+        if line.startswith(MARK):
+            out.append(line[len(MARK):])
+            changed = True
+            i += 1
+            continue
+        out.append(line)
+        i += 1
+    return out, changed
+
+def ensure_options_siglevel(lines):
+    # After the restore, [options] must carry an ACTIVE SigLevel. When the
+    # nosig run appended the Never lines without an original to restore
+    # (pacman's stock file always has one, a minimal one may not), write the
+    # stock default 'Required DatabaseOptional' so nothing silently falls
+    # back to implicit behavior.
+    out = []
+    changed = False
+    in_options = False
+    has_sig = False
+    for line in lines:
+        if re.match(r"^\s*\[", line):
+            if in_options and not has_sig:
+                out.append("SigLevel = Required DatabaseOptional")
+                out.append("")
+                changed = True
+            in_options = bool(re.match(r"^\s*\[options\]", line))
+            out.append(line)
+            continue
+        if in_options and re.match(r"^\s*SigLevel\s*=", line):
+            has_sig = True
+        out.append(line)
+    if in_options and not has_sig:
+        out.extend(["", "SigLevel = Required DatabaseOptional"])
+        changed = True
+    return out, changed
+
+def insert_managed_siglevels(lines):
+    # Managed include-file blocks whose body has a [section] header but NO
+    # active SigLevel line (nosig-all writes sections without one) get the
+    # class-appropriate SigLevel inserted after the header — restoring
+    # exactly what a normal enable run would have written. The include-WIRING
+    # marker block (no section header) and user-added sections are untouched.
+    out = []
+    changed = False
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if line.lstrip().startswith("# >>> zypper-auto-helper arch-repos") and "include" not in line:
+            block = [line]
+            i += 1
+            while i < n and not line.lstrip().startswith("# <<< zypper-auto-helper arch-repos") and not (lines[i].lstrip().startswith("# <<< zypper-auto-helper arch-repos")):
+                block.append(lines[i])
+                i += 1
+            if i < n:
+                block.append(lines[i])
+                i += 1
+            header_idx = None
+            sec_name = None
+            has_sig = False
+            for idx, b in enumerate(block):
+                m = re.match(r"^\s*\[([A-Za-z0-9._-]+)\]\s*$", b)
+                if m and header_idx is None:
+                    header_idx = idx
+                    sec_name = m.group(1)
+                elif re.match(r"^\s*SigLevel\s*=", b):
+                    has_sig = True
+            if header_idx is not None and not has_sig and sec_name in class_map:
+                block.insert(header_idx + 1, "SigLevel = " + class_map[sec_name])
+                changed = True
+            out.extend(block)
+            continue
+        out.append(line)
+        i += 1
+    return out, changed
+
+conf_lines = load(conf_path)
+new_conf, c1 = unmark(conf_lines)
+new_conf, c2 = ensure_options_siglevel(new_conf)
+incl_lines = load(incl_path)
+c3 = False
+c4 = False
+new_incl = None
+if incl_lines is not None:
+    new_incl, c3 = unmark(incl_lines)
+    new_incl, c4 = insert_managed_siglevels(new_incl)
+if not (c1 or c2 or c3 or c4):
+    raise SystemExit(3)
+if c1 or c2:
+    write_atomic(conf_path, new_conf)
+if (c3 or c4) and new_incl is not None:
+    write_atomic(incl_path, new_incl)
+raise SystemExit(0)
+PYARRESTORE
+    return "${_arnr_rc}"
+}
+
 znh_arch_repos_repair_keyserver_config() {
     # v77: runs after a successful WEB-endpoint import — the fact that the web
     # path was needed means the box's HKP config/path is broken. Point the
@@ -56653,7 +57084,7 @@ run_arch_repos_only() {
 
     local rc=0
     local _ar_cmd="" _ar_repo="" _ar_url_arg="" _ar_level_arg="" _ar_siglevel_arg=""
-    local _ar_dry=0 _ar_json=0 _ar_yes=0 _ar_key_verified=0 _ar_unsigned_ok=0 _ar_auto_disable=0 _ar_history=0 _ar_import_keys=0 _ar_probe_urls=0
+    local _ar_dry=0 _ar_json=0 _ar_yes=0 _ar_key_verified=0 _ar_unsigned_ok=0 _ar_auto_disable=0 _ar_history=0 _ar_import_keys=0 _ar_probe_urls=0 _ar_nosig_ok=0
     local -a _ar_extra=()
     local _ar_arg
 
@@ -56663,6 +57094,13 @@ run_arch_repos_only() {
         _ar_arg="$1"
         case "${_ar_arg}" in
             list|status|enable|disable|disable-all|health|history|key-doctor)
+                if [ -z "${_ar_cmd}" ]; then _ar_cmd="${_ar_arg}"; else _ar_extra+=("${_ar_arg}"); fi
+                ;;
+            nosig-all|insecure-all|nosig-off|secure-restore)
+                # v105: the ZERO-SigLevel bulk mode + its restore (see the
+                # nosig-all / nosig-off blocks below — global SigLevel = Never
+                # + every per-repo override commented out + ALL URL-bearing
+                # catalog repos enabled, signed AND unsigned).
                 if [ -z "${_ar_cmd}" ]; then _ar_cmd="${_ar_arg}"; else _ar_extra+=("${_ar_arg}"); fi
                 ;;
             enable-all|setup-all)
@@ -56695,6 +57133,12 @@ run_arch_repos_only() {
                 ;;
             --auto-disable)
                 _ar_auto_disable=1
+                ;;
+            --nosig-accepted)
+                # v105: the explicit risk acceptance for non-interactive
+                # nosig-all runs (the ZERO-SigLevel mode disables signature
+                # verification for EVERYTHING pacman installs).
+                _ar_nosig_ok=1
                 ;;
             --import-keys)
                 # v71: opt-in exception to the FC7 never-auto-import policy —
@@ -56729,7 +57173,7 @@ run_arch_repos_only() {
                 ;;
             --*)
                 log_error "Unknown option for --arch-repos: ${_ar_arg}"
-                log_error "Usage: zypper-auto-helper --arch-repos [list|status|enable <repo> [url]|enable-all [--import-keys]|disable <repo>|disable-all|health [--auto-disable]|history|key-doctor] [--dry-run] [--json] [--probe-urls]"
+                log_error "Usage: zypper-auto-helper --arch-repos [list|status|enable <repo> [url]|enable-all [--import-keys]|nosig-all|nosig-off|disable <repo>|disable-all|health [--auto-disable]|history|key-doctor] [--dry-run] [--json] [--probe-urls] [--nosig-accepted]"
                 return 1
                 ;;
             *)
@@ -56779,7 +57223,7 @@ run_arch_repos_only() {
                 ;;
         esac
         case "${_ar_cmd}" in
-            enable|enable-all|setup-all|disable|disable-all|health)
+            enable|enable-all|setup-all|disable|disable-all|health|nosig-all|insecure-all|nosig-off|secure-restore)
                 # v72: APPLYING on a non-Arch family is an ERROR, not a silent skip.
                 echo "" | tee -a "${LOG_FILE}"
                 echo "ERROR: --arch-repos ${_ar_cmd} can only run on the ARCH family — it configures /etc/pacman.conf and the pacman keyring, which do not apply to this system." | tee -a "${LOG_FILE}"
@@ -57419,6 +57863,9 @@ run_arch_repos_only() {
             return 0
         fi
         echo "" | tee -a "${LOG_FILE}"
+        if [ "$(znh_arch_repos_siglevel_mode)" = "never" ]; then
+            log_warn "[arch-repos] the ZERO-SigLevel mode (v105) is ACTIVE: sections written by this normal enable-all carry their own SigLevel lines, and a repo-level SigLevel OVERRIDES the global Never — those repositories will be fully signature-checked again (and signed ones need their keys). Use 'nosig-all' for the zero-check behavior, or 'nosig-off' to leave the mode first."
+        fi
         echo "BULK ENABLE (enable-all): ${#_area_targets[@]} repositories with verified catalog URLs will be added to ${ZNH_ARCH_REPOS_INCLUDE_FILE}, one managed stanza each (v82 include-file hybrid: pacman.conf only carries ONE managed Include line; pre-v82 managed blocks are migrated into the include file first, validated)." | tee -a "${LOG_FILE}"
         echo "WARNING (verbatim from ${ZNH_ARCH_REPOS_WIKI_URL}):" | tee -a "${LOG_FILE}"
         echo "  ${ZNH_ARCH_REPOS_WIKI_WARNING}" | tee -a "${LOG_FILE}"
@@ -57820,6 +58267,340 @@ run_arch_repos_only() {
         fi
         update_status "COMPLETED WITH WARNINGS: arch-repos enable-all (${#_area_done[@]} enabled, ${#_area_failed[@]} rolled back)"
         return 1
+    fi
+
+    # ======================= nosig-all (v105: ZERO-SigLevel bulk mode) =======================
+    if [ "${_ar_cmd}" = "nosig-all" ] || [ "${_ar_cmd}" = "insecure-all" ]; then
+        # The user's ask: 'imports all repo with zero siglevel' — set the GLOBAL
+        # [options] SigLevel = Never (+ LocalFileSigLevel/RemoteFileSigLevel =
+        # Never, so pacman -U / file:// installs are unchecked too), comment
+        # out EVERY per-repo SigLevel override (a repo-level SigLevel overrides
+        # the global one), and enable EVERY catalog repository with a stored
+        # https URL — signed AND unsigned, not one URL-bearing repo left out —
+        # with NO key imports and NO key confirmations (with Never, keys are
+        # irrelevant). FC2 (HTTPS-only) STAYS: transport security is a floor,
+        # not a signature question. This is a deliberate, loudly-warned,
+        # confirm-gated SYSTEM-WIDE security reduction — the WebUI exposes it
+        # as a RED button next to 'Enable all + import keys' with the risk in
+        # the tooltip, and nosig-off (the banner's 'Restore signature checks'
+        # button) reverses it exactly.
+        local -a _arns_targets=() _arns_nourl=() _arns_refused=() _arns_done=() _arns_failed=() _arns_skipped=()
+        local _arns_spec _arns_name _arns_class _arns_url _arns_key _arns_note
+        local _arns_ml="${ZNH_ARCH_ALHP_MIRRORLIST:-/etc/pacman.d/alhp-mirrorlist}"
+        local _arns_signed=0 _arns_unsigned=0 _arns_alhp_note=""
+        for _arns_spec in "${ZNH_ARCH_REPO_SPECS[@]}"; do
+            IFS='|' read -r _arns_name _arns_class _arns_url _arns_key _arns_note <<<"${_arns_spec}"
+            if [ "${_arns_name}" = "ALHP" ]; then
+                # ALHP needs the user-installed mirrorlist + keyring; smart-skip.
+                if [ ! -r "${_arns_ml}" ]; then
+                    _arns_alhp_note="ALHP mirrorlist missing"
+                    log_info "[arch-repos] ALHP skipped in nosig mode: ${_arns_ml} is missing (install alhp-mirrorlist + alhp-keyring from the AUR first)."
+                    continue
+                fi
+                # ALHP sections carry Include= only; the global Never covers them.
+                _arns_targets+=("${_arns_spec}")
+                continue
+            fi
+            if [ -n "${_arns_url}" ]; then
+                case "${_arns_url}" in
+                    https://*)
+                        _arns_targets+=("${_arns_spec}")
+                        if [ "${_arns_class}" = "unsigned" ]; then
+                            _arns_unsigned=$((_arns_unsigned + 1))
+                        else
+                            _arns_signed=$((_arns_signed + 1))
+                        fi
+                        ;;
+                    *) _arns_refused+=("${_arns_name}") ;;
+                esac
+            else
+                _arns_nourl+=("${_arns_name}")
+            fi
+        done
+        if [ "${#_arns_targets[@]}" -eq 0 ]; then
+            echo "No catalog repositories with verified Server URLs are available to enable${_arns_alhp_note:+ (ALHP ${_arns_alhp_note})}." | tee -a "${LOG_FILE}"
+            return 0
+        fi
+        # Idempotency short-circuit: mode already ON and every target already
+        # enabled -> nothing to do (honest no-op instead of a redundant rewrite).
+        local _arns_mode_now _arns_all_enabled=1
+        _arns_mode_now="$(znh_arch_repos_siglevel_mode)"
+        for _arns_spec in "${_arns_targets[@]}"; do
+            _arns_name="$(printf '%s' "${_arns_spec}" | cut -d'|' -f1)"
+            if [ "${_arns_name}" = "ALHP" ]; then
+                [ -n "$(znh_arch_repos_alhp_level)" ] || _arns_all_enabled=0
+            elif ! znh_arch_repos_section_exists "${_arns_name}"; then
+                _arns_all_enabled=0
+            fi
+        done
+        if [ "${_arns_mode_now}" = "never" ] && [ "${_arns_all_enabled}" -eq 1 ]; then
+            log_info "[arch-repos] the ZERO-SigLevel mode is already active and every URL-bearing catalog repository is already enabled; nothing to do."
+            update_status "SUCCESS: arch-repos nosig-all (already active; no changes)"
+            return 0
+        fi
+        echo "" | tee -a "${LOG_FILE}"
+        echo "ZERO-SigLEVEL BULK MODE (nosig-all): ${#_arns_targets[@]} repositories (${_arns_signed} signed, ${_arns_unsigned} unsigned) with verified catalog URLs will be enabled — signed AND unsigned alike — while signature checking is turned OFF GLOBALLY." | tee -a "${LOG_FILE}"
+        echo "" | tee -a "${LOG_FILE}"
+        echo "*** SECURITY RISK — READ THIS BEFORE TYPING THE PHRASE: ***" | tee -a "${LOG_FILE}"
+        echo "  1. /etc/pacman.conf [options] will carry SigLevel = Never + LocalFileSigLevel = Never +" | tee -a "${LOG_FILE}"
+        echo "     RemoteFileSigLevel = Never: PACKAGE SIGNATURES ARE NO LONGER VERIFIED FOR ANYTHING pacman" | tee -a "${LOG_FILE}"
+        echo "     INSTALLS — the official repositories (core/extra/multilib) INCLUDED, not just these" | tee -a "${LOG_FILE}"
+        echo "     unofficial ones, and pacman -U / local-file installs too (LocalFileSigLevel/RemoteFileSigLevel)." | tee -a "${LOG_FILE}"
+        echo "  2. Every per-repo SigLevel override in BOTH config locations is commented out (a" | tee -a "${LOG_FILE}"
+        echo "     repo-level SigLevel overrides the global one) — so NOTHING stays checked." | tee -a "${LOG_FILE}"
+        echo "  3. A man-in-the-middle, a hostile mirror or a compromised repository can deliver ARBITRARY" | tee -a "${LOG_FILE}"
+        echo "     CODE AS ANY PACKAGE (kernel, sudo, openssh — anything) with NO detection. There is no" | tee -a "${LOG_FILE}"
+        echo "     integrity floor left except HTTPS transport (which this mode KEEPS: plain-http URLs are" | tee -a "${LOG_FILE}"
+        echo "     still refused by the HTTPS failcheck — that is transport security, not signatures)." | tee -a "${LOG_FILE}"
+        echo "  4. NO keys are imported and NO key confirmations are asked — with Never they are moot." | tee -a "${LOG_FILE}"
+        echo "  5. REVERSIBLE: 'sudo zypper-auto-helper --arch-repos nosig-off' (or the WebUI banner's" | tee -a "${LOG_FILE}"
+        echo "     'Restore signature checks' button) restores your exact previous SigLevel values from the" | tee -a "${LOG_FILE}"
+        echo "     '#ZNHNOSIG' markers (backups are written before every change)." | tee -a "${LOG_FILE}"
+        echo "" | tee -a "${LOG_FILE}"
+        echo "WARNING (verbatim from ${ZNH_ARCH_REPOS_WIKI_URL}):" | tee -a "${LOG_FILE}"
+        echo "  ${ZNH_ARCH_REPOS_WIKI_WARNING}" | tee -a "${LOG_FILE}"
+        echo "" | tee -a "${LOG_FILE}"
+        echo "Targets (every catalog repository with a stored https URL — not one left out):" | tee -a "${LOG_FILE}"
+        for _arns_spec in "${_arns_targets[@]}"; do
+            IFS='|' read -r _arns_name _arns_class _arns_url _arns_key _arns_note <<<"${_arns_spec}"
+            echo "  - ${_arns_name} (${_arns_class})" | tee -a "${LOG_FILE}"
+        done
+        if [ "${#_arns_nourl[@]}" -gt 0 ]; then
+            echo "Skipped (no verified catalog URL — the helper never invents URLs; enable individually with the URL from the wiki page): ${_arns_nourl[*]}" | tee -a "${LOG_FILE}"
+        fi
+        if [ "${#_arns_refused[@]}" -gt 0 ]; then
+            echo "Refused (http-only catalog URL — the HTTPS failcheck still refuses them in this mode): ${_arns_refused[*]}" | tee -a "${LOG_FILE}"
+        fi
+        if [ "${_ar_dry}" -eq 1 ]; then
+            echo "[dry-run] Would set [options] SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never in ${ZNH_ARCH_REPOS_PACMAN_CONF} (existing originals commented out with the '#ZNHNOSIG' restore marker)." | tee -a "${LOG_FILE}"
+            echo "[dry-run] Would comment out every per-repo SigLevel line in ${ZNH_ARCH_REPOS_PACMAN_CONF} + ${ZNH_ARCH_REPOS_INCLUDE_FILE} (a repo-level SigLevel overrides the global one)." | tee -a "${LOG_FILE}"
+            echo "[dry-run] Would append ${#_arns_targets[@]} managed sections (SigLevel-less: the global Never covers them) and validate with ONE pacman -Sy, rolling back any repository that fails." | tee -a "${LOG_FILE}"
+            log_info "Dry-run mode: nothing was changed."
+            return 0
+        fi
+        local _arns_interactive=1
+        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _arns_interactive=0; fi
+        if [ "${_arns_interactive}" -eq 1 ]; then
+            local _arns_c=""
+            read -r -p "Type NOSIGALL to accept the SECURITY RISK above and disable signature checking globally while enabling all ${#_arns_targets[@]} repositories: " _arns_c || true
+            echo ""
+            if [ "${_arns_c}" != "NOSIGALL" ]; then
+                log_error "Not confirmed (expected NOSIGALL); aborting. Nothing was changed."
+                return 1
+            fi
+        else
+            if [ "${_ar_yes}" -ne 1 ] || [ "${_ar_nosig_ok}" -ne 1 ]; then
+                log_error "FAILCHECK (no silent defaults): non-interactive nosig-all requires --assume-yes AND --nosig-accepted (you accept that signature verification is disabled for EVERYTHING pacman installs)."
+                return 1
+            fi
+            log_info "[arch-repos] non-interactive nosig-all confirmed via flags (--assume-yes --nosig-accepted)."
+        fi
+        # Apply the global ZERO-SigLevel config change (backs up both files).
+        if ! znh_arch_repos_nosig_apply_config; then
+            local _arns_apply_rc=$?
+            if [ "${_arns_apply_rc}" -eq 3 ]; then
+                log_info "[arch-repos] the ZERO-SigLevel config is already applied (idempotent)."
+            else
+                log_error "[arch-repos] the ZERO-SigLevel config rewrite failed (rc=${_arns_apply_rc}); aborting BEFORE any repository is added. Nothing was changed (the rewriter is atomic + backups were kept)."
+                update_status "FAILED: arch-repos nosig-all (config rewrite error; no changes)"
+                return 1
+            fi
+        fi
+        log_success "[arch-repos] global ZERO-SigLevel config applied: [options] SigLevel/LocalFileSigLevel/RemoteFileSigLevel = Never; every per-repo SigLevel override commented out (restore marker '#ZNHNOSIG')."
+        znh_arch_repos_state_log "siglevel" "nosig-enabled" "global SigLevel = Never (+Local/Remote); per-repo overrides commented with #ZNHNOSIG"
+        # Append every not-yet-present target section (SigLevel-less: the
+        # global Never covers them — that is the whole point of the mode).
+        local _arns_body
+        for _arns_spec in "${_arns_targets[@]}"; do
+            IFS='|' read -r _arns_name _arns_class _arns_url _arns_key _arns_note <<<"${_arns_spec}"
+            echo "[webui] stage: arch-repos nosig ${_arns_name}" | tee -a "${LOG_FILE}"
+            if [ "${_arns_name}" = "ALHP" ]; then
+                if [ -n "$(znh_arch_repos_alhp_level)" ]; then
+                    _arns_skipped+=("${_arns_name}")
+                    continue
+                fi
+            elif znh_arch_repos_section_exists "${_arns_name}"; then
+                # Already enabled: its per-repo SigLevel override was commented
+                # out by the global pass above, so the global Never now covers
+                # it — exactly the mode semantics. Nothing to write.
+                _arns_skipped+=("${_arns_name}")
+                log_info "[arch-repos] [${_arns_name}] already present; its SigLevel override was commented out by the global pass (the global Never now covers it)."
+                continue
+            fi
+            if [ "${_arns_name}" = "ALHP" ]; then
+                local _arns_lvl
+                _arns_lvl="$(znh_arch_repos_cpu_level)"
+                [ "${_arns_lvl}" -ge 2 ] 2>/dev/null || _arns_lvl=2
+                _arns_body=""
+                local _arns_sec
+                for _arns_sec in core extra multilib; do
+                    if [ -n "${_arns_body}" ]; then _arns_body="${_arns_body}\\n"; fi
+                    _arns_body="${_arns_body}[${_arns_sec}-x86-64-v${_arns_lvl}]\\nInclude = ${_arns_ml}"
+                done
+            else
+                # NOTE: NO SigLevel line — the global [options] Never governs;
+                # writing one would OVERRIDE the global and re-enable checking.
+                _arns_body="[${_arns_name}]\\nServer = ${_arns_url}"
+                if [ "${_arns_name}" = "archzfs" ]; then
+                    _arns_body="${_arns_body}\\nServer = https://mirrors.uni-plovdiv.net/archzfs/experimental"
+                fi
+            fi
+            if ! znh_arch_repos_append_block "${_arns_body}"; then
+                log_error "[arch-repos] failed to write the ${_arns_name} section; skipping it (smart continue)."
+                _arns_failed+=("${_arns_name}")
+                continue
+            fi
+            _arns_done+=("${_arns_name}")
+        done
+        # ONE final pacman -Sy validation for the whole run (with Never there
+        # are no key stalls; a named failure means the HOST is unreachable).
+        if [ "${#_arns_done[@]}" -gt 0 ] && command -v "${ZNH_ARCH_REPOS_PACMAN_BIN}" >/dev/null 2>&1; then
+            local _arns_v_out _arns_v_rc _arns_v_esc _arns_dn _arns_bad=0
+            echo "[webui] stage: arch-repos nosig final validation (1 pacman -Sy)" | tee -a "${LOG_FILE}"
+            log_info "[arch-repos] Validating the ${#_arns_done[@]} newly enabled repos with ONE ${ZNH_ARCH_REPOS_PACMAN_BIN} -Sy (timeout ${ZNH_ARCH_REPOS_SYNC_TIMEOUT}s)..."
+            _arns_v_out="$(znh_arch_repos_pacman_sync "${ZNH_ARCH_REPOS_SYNC_TIMEOUT}" -Sy --noconfirm)"
+            _arns_v_rc=0
+            if printf '%s' "${_arns_v_out}" | grep -Eiq "failed to synchroni[sz]e"; then
+                _arns_v_rc=1
+            fi
+            if [ "${_arns_v_rc}" -eq 0 ]; then
+                for _arns_dn in "${_arns_done[@]}"; do
+                    _arns_v_esc="${_arns_dn//./\\.}"
+                    if printf '%s' "${_arns_v_out}" | grep -Eiq "(error|fail).*${_arns_v_esc}|${_arns_v_esc}.*(error|fail)"; then
+                        _arns_v_rc=1
+                        break
+                    fi
+                done
+            fi
+            if [ "${_arns_v_rc}" -ne 0 ]; then
+                echo "${_arns_v_out}" | tail -n 15 | tee -a "${LOG_FILE}"
+                log_error "[arch-repos] the final pacman -Sy failed; attributing failures by repository name and rolling back only those (the global ZERO-SigLevel setting STAYS — it is the mode, not a per-repo state)..."
+                local -a _arns_done_keep=()
+                for _arns_dn in "${_arns_done[@]}"; do
+                    _arns_v_esc="${_arns_dn//./\\.}"
+                    if printf '%s' "${_arns_v_out}" | grep -Eiq "(error|fail).*${_arns_v_esc}|${_arns_v_esc}.*(error|fail)"; then
+                        _arns_bad=1
+                        log_error "[arch-repos] ${_arns_dn} named in the sync errors; removing its section (smart continue)."
+                        znh_arch_repos_remove_section "${_arns_dn}" 1 >/dev/null 2>&1 || true
+                        znh_arch_repos_remove_section "${_arns_dn}" 0 >/dev/null 2>&1 || true
+                        znh_arch_repos_url_log "${_arns_dn}" "dead"
+                        znh_arch_repos_state_log "${_arns_dn}" "rolled-back" "nosig-all final validation failed (host unreachable)"
+                        _arns_failed+=("${_arns_dn}")
+                    else
+                        znh_arch_repos_url_log "${_arns_dn}" "ok"
+                        _arns_done_keep+=("${_arns_dn}")
+                    fi
+                done
+                _arns_done=("${_arns_done_keep[@]+${_arns_done_keep[@]}}")
+            else
+                for _arns_dn in "${_arns_done[@]}"; do
+                    znh_arch_repos_url_log "${_arns_dn}" "ok"
+                done
+            fi
+        elif [ "${#_arns_done[@]}" -gt 0 ]; then
+            log_warn "[arch-repos] ${ZNH_ARCH_REPOS_PACMAN_BIN} not available; skipping the final validation (fixture/test mode)."
+        fi
+        for _arns_dn in "${_arns_done[@]}"; do
+            znh_arch_repos_state_log "${_arns_dn}" "enabled" "nosig mode (global SigLevel = Never; no per-repo SigLevel)"
+        done
+        echo "" | tee -a "${LOG_FILE}"
+        echo "nosig-all summary: enabled=${#_arns_done[@]}, skipped(already on)=${#_arns_skipped[@]}, failed(rolled back)=${#_arns_failed[@]}${_arns_alhp_note:+, ALHP=${_arns_alhp_note}} — global SigLevel = Never ACTIVE (Local/Remote file levels too; every per-repo override commented out)." | tee -a "${LOG_FILE}"
+        if [ "${#_arns_done[@]}" -gt 0 ]; then
+            echo "  Enabled : ${_arns_done[*]}" | tee -a "${LOG_FILE}"
+        fi
+        if [ "${#_arns_skipped[@]}" -gt 0 ]; then
+            echo "  Skipped : ${_arns_skipped[*]} (already enabled; their per-repo SigLevel overrides are now commented out — the global Never covers them)" | tee -a "${LOG_FILE}"
+        fi
+        if [ "${#_arns_failed[@]}" -gt 0 ]; then
+            echo "  Failed  : ${_arns_failed[*]} (rolled back individually; the global mode stays)" | tee -a "${LOG_FILE}"
+        fi
+        echo "  Restore safe defaults anytime with: sudo zypper-auto-helper --arch-repos nosig-off  (or the WebUI 'Restore signature checks' button)" | tee -a "${LOG_FILE}"
+        if [ "${#_arns_failed[@]}" -eq 0 ]; then
+            update_status "SUCCESS: arch-repos nosig-all (ZERO-SigLevel on; ${#_arns_done[@]} enabled, ${#_arns_skipped[@]} already on)"
+            return 0
+        fi
+        update_status "COMPLETED WITH WARNINGS: arch-repos nosig-all (${#_arns_done[@]} enabled, ${#_arns_failed[@]} rolled back; ZERO-SigLevel on)"
+        return 1
+    fi
+
+    # ======================= nosig-off (v105: restore safe SigLevel defaults) =======================
+    if [ "${_ar_cmd}" = "nosig-off" ] || [ "${_ar_cmd}" = "secure-restore" ]; then
+        # The exact inverse of nosig-all: un-comment every '#ZNHNOSIG' line
+        # (the user's own global + per-repo SigLevel values return verbatim),
+        # remove our appended Never lines, make sure [options] ends up with an
+        # ACTIVE SigLevel (pacman's stock default when none was recorded), and
+        # re-insert the class-appropriate SigLevel into managed sections that
+        # nosig-all wrote without one. Sections stay enabled — this restores
+        # CHECKING, not the enablement state (disable/disable-all handles that).
+        local _arnf_mode _arnf_markers=0
+        _arnf_mode="$(znh_arch_repos_siglevel_mode)"
+        if grep -q '#ZNHNOSIG' "${ZNH_ARCH_REPOS_PACMAN_CONF}" 2>/dev/null; then _arnf_markers=1; fi
+        if grep -q '#ZNHNOSIG' "${ZNH_ARCH_REPOS_INCLUDE_FILE}" 2>/dev/null; then _arnf_markers=1; fi
+        if [ "${_arnf_mode}" != "never" ] && [ "${_arnf_markers}" -ne 1 ]; then
+            log_info "[arch-repos] the ZERO-SigLevel mode is not active (no global Never, no '#ZNHNOSIG' markers); nothing to restore."
+            return 0
+        fi
+        echo "" | tee -a "${LOG_FILE}"
+        echo "RESTORE SAFE SIGLEVEL DEFAULTS (nosig-off): the ZERO-SigLevel mode is active${_arnf_mode:+ (global SigLevel = Never)}${_arnf_markers:+ ('#ZNHNOSIG' markers present)} and will be reverted:" | tee -a "${LOG_FILE}"
+        echo "  - your own [options] SigLevel / LocalFileSigLevel / RemoteFileSigLevel values return VERBATIM (un-commented from the '#ZNHNOSIG' markers)" | tee -a "${LOG_FILE}"
+        echo "  - pacman's stock default 'SigLevel = Required DatabaseOptional' is written when no original was recorded" | tee -a "${LOG_FILE}"
+        echo "  - every per-repo SigLevel override returns (un-commented), and managed sections written without one by nosig-all get their class-appropriate SigLevel back (signed = PackageRequired, unsigned = forced PackageOptional)" | tee -a "${LOG_FILE}"
+        echo "  - the enabled repositories STAY enabled; installed packages are untouched" | tee -a "${LOG_FILE}"
+        if [ "${_ar_dry}" -eq 1 ]; then
+            echo "[dry-run] Would back up both config locations and run the restore rewrite described above." | tee -a "${LOG_FILE}"
+            log_info "Dry-run mode: nothing was changed."
+            return 0
+        fi
+        local _arnf_interactive=1
+        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _arnf_interactive=0; fi
+        if [ "${_arnf_interactive}" -eq 1 ]; then
+            local _arnf_c=""
+            read -r -p "Type NOSIGOFF to restore safe signature checking: " _arnf_c || true
+            echo ""
+            if [ "${_arnf_c}" != "NOSIGOFF" ]; then
+                log_error "Not confirmed (expected NOSIGOFF); aborting. Nothing was changed."
+                return 1
+            fi
+        else
+            if [ "${_ar_yes}" -ne 1 ]; then
+                log_error "FAILCHECK (no silent defaults): non-interactive nosig-off requires --assume-yes."
+                return 1
+            fi
+            log_info "[arch-repos] non-interactive nosig-off confirmed via --assume-yes."
+        fi
+        local _arnf_rc=0
+        znh_arch_repos_nosig_restore_config || _arnf_rc=$?
+        if [ "${_arnf_rc}" -eq 3 ]; then
+            log_info "[arch-repos] nothing to restore (the rewrite found no markers and no appended Never lines)."
+            update_status "SUCCESS: arch-repos nosig-off (nothing to restore)"
+            return 0
+        fi
+        if [ "${_arnf_rc}" -ne 0 ]; then
+            log_error "[arch-repos] the SigLevel restore failed (rc=${_arnf_rc}); the backups kept by the rewriter are the fallback. Nothing was left half-restored (the rewrite is atomic)."
+            update_status "FAILED: arch-repos nosig-off (restore error; backups kept)"
+            return 1
+        fi
+        log_success "[arch-repos] safe signature checking restored (global + per-repo SigLevel values back; pacman's stock default written when none was recorded)."
+        znh_arch_repos_state_log "siglevel" "nosig-disabled" "safe SigLevel defaults restored (un-commented #ZNHNOSIG lines; class SigLevel re-inserted into nosig-written managed sections)"
+        # Post-restore validation: signed repositories whose keys were never
+        # imported (moot under Never) now REQUIRE them. That is expected key
+        # debt, not a restore failure — list it loudly with the fixes, but keep
+        # the restore in place (it is the SAFE direction).
+        if command -v "${ZNH_ARCH_REPOS_PACMAN_BIN}" >/dev/null 2>&1; then
+            local _arnf_v_out _arnf_debt=""
+            _arnf_v_out="$(znh_arch_repos_pacman_sync "${ZNH_ARCH_REPOS_SYNC_TIMEOUT}" -Sy --noconfirm)"
+            if printf '%s' "${_arnf_v_out}" | grep -Eiq "failed to synchroni[sz]e|(error|fail).*key|signature"; then
+                _arnf_debt="$(printf '%s' "${_arnf_v_out}" | grep -Ei 'error|fail' | head -n 5)"
+                log_warn "[arch-repos] pacman -Sy reports signature errors after the restore — expected when repositories were enabled under the ZERO-SigLevel mode without key imports. Fix options: import the keys (sudo zypper-auto-helper --arch-repos enable-all --import-keys --yes --key-verified), check the key state (--arch-repos key-doctor), or disable the repositories you do not want (--arch-repos disable <repo> / disable-all)."
+                echo "${_arnf_debt}" | sed 's/^/    /' | tee -a "${LOG_FILE}"
+            else
+                log_info "[arch-repos] post-restore pacman -Sy validated cleanly (every enabled repository's key situation is fine)."
+            fi
+        fi
+        echo "" | tee -a "${LOG_FILE}"
+        echo "Signature checking is back ON. The enabled repositories stay enabled (their per-repo SigLevel overrides are restored; sections written by nosig-all got their class-appropriate SigLevel)." | tee -a "${LOG_FILE}"
+        update_status "SUCCESS: arch-repos nosig-off (safe SigLevel defaults restored)"
+        return 0
     fi
 
     # ======================= disable / disable-all =======================
@@ -58246,6 +59027,21 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          PackageRequired|PackageOptional|TrustedOnly' picks the SigLevel"
     echo "                          explicitly (default: PackageRequired signed / PackageOptional"
     echo "                          forced for unsigned)."
+    echo "  --arch-repos nosig-all  (v105, alias insecure-all) THE RED BUTTON: the ZERO-SigLevel bulk"
+    echo "                          mode — global [options] SigLevel = Never + LocalFileSigLevel ="
+    echo "                          Never + RemoteFileSigLevel = Never (signatures OFF for EVERYTHING"
+    echo "                          pacman installs, official repos + pacman -U included), every"
+    echo "                          per-repo SigLevel override commented out (a repo-level SigLevel"
+    echo "                          overrides the global one), and EVERY catalog repository with a"
+    echo "                          stored https URL enabled — signed AND unsigned, no keys needed."
+    echo "                          SECURITY RISK, NOSIGALL confirmation (or --assume-yes"
+    echo "                          --nosig-accepted); HTTPS-only stays. WebUI: red button next to"
+    echo "                          'Enable all + import keys' with the full risk explanation."
+    echo "  --arch-repos nosig-off  (v105, alias secure-restore) restore the safe defaults — the exact"
+    echo "                          inverse: your own SigLevel values return verbatim from the"
+    echo "                          '#ZNHNOSIG' markers, managed sections get their class SigLevel"
+    echo "                          back, and an active [options] SigLevel is guaranteed. NOSIGOFF"
+    echo "                          confirmation; expected key debt is listed with fixes, not fatal."
     echo "  --arch-repos key-doctor Read-only key/keyserver diagnostics: the pacman gnupg keyserver config"
     echo "                          state (and whether the v77 auto-repair already fixed it), live WEB#1"
     echo "                          (keyserver.ubuntu.com) + WEB#2 (keys.openpgp.org VKS) endpoint tests,"
@@ -71440,6 +72236,55 @@ def _arch_repos_quick_actions() -> dict:
             "Smart failure handling: each repository is validated with pacman -Sy afterwards; any failure is rolled back individually (only that repository's section is removed — earlier successes stay) and the run continues, then a summary lists enabled/failed with reasons."
         ),
         "warning": (warn or "Unofficial repositories are not tested by Arch developers; you take full responsibility for using them.") + " KEY IMPORT: this bulk mode imports and locally signs all repository keys automatically.",
+    }
+
+    # v105: the ZERO-SigLevel bulk mode — the RED button next to 'Enable all +
+    # import keys'. Global SigLevel = Never (+ Local/Remote file levels), every
+    # per-repo SigLevel override commented out, EVERY catalog repository with a
+    # stored https URL enabled (signed AND unsigned), no key work. Deliberate,
+    # confirm-gated, fully reversible via arch-repos-nosig-off.
+    out["arch-repos-nosig-all"] = {
+        "title": "Arch Repos: Enable ALL — no signature checks",
+        "cmd": [HELPER_BIN, "--arch-repos", "nosig-all", "--assume-yes", "--nosig-accepted"],
+        "timeout_s": 40 * 60,
+        "needs_confirm": True,
+        "phrase": "NOSIGALL",
+        "explain": (
+            "ZERO-SigLevel mode: sets the GLOBAL [options] SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never "
+            "in /etc/pacman.conf (so pacman -U / local-file installs are unchecked too), comments out EVERY per-repo SigLevel override "
+            "in both config locations (a repo-level SigLevel overrides the global one — nothing stays checked), and enables EVERY "
+            "catalog repository with a stored https URL — signed AND unsigned alike, no key imports and no key confirmations (with "
+            "Never, keys are moot). Only the HTTPS-transport failcheck stays. Each newly enabled repository is validated with one "
+            "final pacman -Sy and a failing repository is rolled back individually while the global mode stays. "
+            "SECURITY RISK: signature verification is disabled for EVERYTHING pacman installs — the official repositories "
+            "(core/extra/multilib) included — so a man-in-the-middle, a hostile mirror or a compromised repository can deliver "
+            "arbitrary code as any package (kernel, sudo, openssh — anything) with NO detection. "
+            "Fully reversible: 'Restore signature checks (safe)' or 'sudo zypper-auto-helper --arch-repos nosig-off' returns your own "
+            "SigLevel values verbatim from the #ZNHNOSIG markers (backups are written before every change)."
+        ),
+        "warning": (warn or "Unofficial repositories are not tested by Arch developers; you take full responsibility for using them.")
+        + " ZERO-SigLevel: this disables PACKAGE SIGNATURE VERIFICATION for the WHOLE system (official repos included, plus local-file installs), not just the unofficial repositories.",
+    }
+
+    # v105: restore the safe signature-checking defaults (the banner button
+    # while the ZERO-SigLevel mode is active).
+    out["arch-repos-nosig-off"] = {
+        "title": "Arch Repos: Restore signature checks",
+        "cmd": [HELPER_BIN, "--arch-repos", "nosig-off", "--assume-yes"],
+        "timeout_s": 10 * 60,
+        "needs_confirm": True,
+        "phrase": "NOSIGOFF",
+        "explain": (
+            "Restores safe pacman signature checking — the exact inverse of the ZERO-SigLevel mode: your own [options] "
+            "SigLevel / LocalFileSigLevel / RemoteFileSigLevel values return verbatim (un-commented from the #ZNHNOSIG markers), "
+            "pacman's stock default (SigLevel = Required DatabaseOptional) is written when no original was recorded, every "
+            "per-repo SigLevel override returns, and managed sections written without one by nosig-all get their class-appropriate "
+            "SigLevel back (signed = PackageRequired, unsigned = PackageOptional). The enabled repositories STAY enabled (this "
+            "restores checking, not the enablement state); a backup is written first. Signed repositories whose keys were never "
+            "imported are EXPECTED to complain afterwards — the run lists them with the fixes (import keys via enable-all "
+            "--import-keys, check with key-doctor, or disable them) and does not fail."
+        ),
+        "warning": warn or "Signature checking is re-enabled globally; repositories whose keys were never imported will prompt about unknown keys until imported.",
     }
 
     for r in (data.get("repos") or []):
