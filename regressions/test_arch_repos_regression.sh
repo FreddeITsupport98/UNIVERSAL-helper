@@ -20,7 +20,9 @@ Regression guard for the Arch unofficial repository manager (--arch-repos):
     defaults), never auto-import keys, one repo per run, post-add
     pacman -Sy validation with rollback, full action logging
   - catalog rows (verified wiki Server URLs + Key-IDs, signed/unsigned
-    classes, forced SigLevel per class)
+    classes, forced SigLevel per class) incl. the v104 live-verified
+    expansion rows (g14/ogc, condor/CondorCore, dkp-libs/dkp-linux,
+    justpkg, AniNIX, archstrike + the archived URL-less rows)
   - subcommands list/status/enable/disable/disable-all/health(--auto-disable)/history
   - --dry-run + --json listing + test override hooks
   - CLI wiring (early allowlist + dispatcher + help text) + uninstaller note
@@ -120,8 +122,8 @@ require_not_contains "${source_text}" 'tee -a "${_arab_conf}"' "v82 drift guard:
 require_contains "${source_text}" 'tee -a "${_arab_incl}"' "Missing the v82 append_block include-file append"
 
 # --- 5c) v83: key auto-import hardening + key sync + locale-proofing ---
-require_contains "${source_text}" 'archlinuxcn-keyring|blackarch-keyring)' "Missing the v83 generalized keyring-package import case (archlinuxcn + blackarch)"
-require_contains "${source_text}" 'archlinuxcn-keyring|blackarch-keyring) _area_kg_pkg=1 ;;' "Missing the v83 generalized bulk keyring-package detection"
+require_contains "${source_text}" 'archlinuxcn-keyring|blackarch-keyring|condor-keyring)' "Missing the generalized keyring-package import case (archlinuxcn + blackarch v83 + condor v104)"
+require_contains "${source_text}" 'archlinuxcn-keyring|blackarch-keyring|condor-keyring) _area_kg_pkg=1 ;;' "Missing the generalized bulk keyring-package detection (condor-keyring added v104)"
 require_contains "${source_text}" 'v83 KEY SYNC' "Missing the v83 key sync for already-enabled repos (heals rotated signing keys)"
 require_contains "${source_text}" 'key sync for the already-enabled ${_area_fname} failed' "Missing the v83 key-sync warn-only failure message"
 require_contains "${source_text}" 'if ${_ZNH_AR_AS_ROOT[@]+"${_ZNH_AR_AS_ROOT[@]}"} "${ZNH_ARCH_REPOS_PACMAN_BIN}" -Q "${_arki_key}" >/dev/null 2>&1; then' "Missing the v83 keyring-package idempotency check (pacman -Q skip)"
@@ -148,6 +150,22 @@ require_contains "${source_text}" 'pre-loop key sync already failed for ${_area_
 require_contains "${source_text}" 'already failed in the pre-loop sync; skipping WITHOUT writing its section and without a duplicate import retry' "Missing the v87 fail-fast fresh-import guard (no second ~75s doomed chain)"
 require_contains "${source_text}" 'v83 KEY SYNC, reworked v87' "Missing the v87 reworked in-loop key-sync comment (hex-key re-import removed; keyring-package installs stay)"
 require_contains "${source_text}" 'pacman reports the database signer as this 40-char fingerprint' "Missing the v83 coderkun-aur rotated-key note in the catalog"
+
+# --- 5f) v104: catalog expansion (live-verified rows) + condor keyring flow + probe-urls expansion ---
+require_contains "${source_text}" "'condor|signed|https://aur.centauricorex.net/\$repo/\$arch|condor-keyring|" "Missing the v104 condor catalog row (CondorCore; the upstream strap.sh [condor] section at the real db path, live-probed 2026-12-17)"
+require_contains "${source_text}" 'condor.db answers HTTP 200' "Missing the v104 condor live-probe note in the catalog row"
+require_contains "${source_text}" 'archlinuxcn-keyring|blackarch-keyring|condor-keyring) continue ;;' "Missing the v104 condor-keyring pre-loop key-sync skip (its keyring comes from the repo itself)"
+require_contains "${source_text}" "'g14|signed|https://arch.asus-linux.org|8F654886F17D497FEFE3DB448B15A6B0E9A3FA35|" "Missing the v104 g14 catalog row (ASUS ROG/TUF laptop support; g14.db live-probed 200)"
+require_contains "${source_text}" "'dkp-libs|signed|https://downloads.devkitpro.org/packages|F7FD5492264BB9D0|" "Missing the v104 dkp-libs catalog row (the wiki devkitpro section split; db live-probed 200)"
+require_contains "${source_text}" "'dkp-linux|signed|https://downloads.devkitpro.org/packages/linux/\$arch/|F7FD5492264BB9D0|" "Missing the v104 dkp-linux catalog row"
+require_contains "${source_text}" 'synchronizing this repository may lead to ban' "Missing the devkitPro ban warning carried into the catalog notes (from the live wiki page)"
+require_contains "${source_text}" "'justpkg|signed|https://pkgbuild.com/~dvzrv/repos/justpkg/\$arch|in the archlinux keyring|" "Missing the v104 justpkg catalog row (the live-wiki entry the catalog was missing)"
+require_contains "${source_text}" "'AniNIX|signed|https://maat.aninix.net/|904DE6275579CB589D85720C1CC1E3F4ED06F296|" "Missing the v104 AniNIX catalog row"
+require_contains "${source_text}" "'archstrike|signed|https://mirror.archstrike.org/\$arch/\$repo|9D5F1C051D146843CDA4858BDE64825E7CBC0D51|" "Missing the v104 archstrike catalog row"
+require_contains "${source_text}" "'ogc|signed|https://pacman.opengamingcollective.org|F79100EF8C802DAB81C323BB8EEA5962FE510E19|" "Missing the v104 ogc row upgrade (live-verified Server + Key-ID from the live wiki page)"
+require_contains "${source_text}" 'v104 EXPANSION POLICY' "Missing the v104 catalog expansion-policy comment (live-wiki-removed entries stay carried, wiki-verified + live-probed)"
+require_contains "${source_text}" 'znh_arch_repos_expand_url "${_arpu_url}" "${_arpu_name}"' "Missing the v104 probe-urls template expansion (the old literal \$arch/\$repo probe path false-flagged [URL DEAD])"
+require_not_contains "${source_text}" '_arpu_list+=("${_arpu_name}|${_arpu_url}")' "v104 drift guard: the old unexpanded probe-list append must be gone"
 
 # --- 6) FC4: ALHP microarchitecture level check (exact psABI flag sets) ---
 require_contains "${source_text}" 'FAILCHECK (ALHP CPU level): this CPU supports x86-64-v${_ar_cpu}' "Missing the ALHP CPU-level failcheck"
