@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-#       VERSION 106 - Enterprise Edition: ARCH REPOS PACMAN-CONFIG PERMISSION FLOOR (the user's report: every pacman config file the helper writes must stay WORLD-READABLE — /etc/pacman.conf and every file the helper writes under /etc/pacman.d/, including the managed Include file ZNH_ARCH_REPOS_INCLUDE_FILE (/etc/pacman.d/zypper-auto-repos.conf) — required mode 0644, owner root:root, set EXPLICITLY at write time (chmod 0644 + chown root:root right after the write), never trusted to the script's umask 077 which leaves these files 600/root-only. REASON: makepkg and the AUR helpers (paru, yay) run pacman as a NORMAL user and must read pacman.conf and all its Include files — a root-only file makes every user-level pacman fail with "config file ... could not be read: Permission denied", breaking all AUR builds. Same bug class as the v102 libzypp cache umask fix, but on the pacman side; the write is wrapped the same way (the permissive mode forced for exactly this file). ROOT CAUSE: the global umask 077 leaked into EVERY pacman-config write the arch-repos module makes — all FOUR atomic python rewriters (remove_section's per-section remover, the v82 include-file migration mover, the v105 nosig-all/nosig-off rewriters) create their tmp file 0600 root-only and os.replace it over the live config, so one helper run could leave BOTH pacman.conf and the include file root-only. THE FIX: (1) every write_atomic() (and remove_section's inline atomic write) chmods the tmp file 0644 + chowns it root:root (best-effort, skipped when not running as root so fixture/test runs stay user-owned) BEFORE the atomic rename — the live file never exists root-only even for an instant; (2) the new znh_arch_repos_force_world_readable bash helper (chmod 0644 + chown root:root, sudo-aware, fixture-mode-aware, never fatal) runs right after EVERY bash-level write: the include-file creation (which previously only chmod'd), the single Include-line append into pacman.conf, every managed-stanza append (znh_arch_repos_append_block), and EVERY cp -a rollback restore (cp -a preserves the BACKUP's mode — a backup taken from an already-broken 0600 file would otherwise re-impose the root-only state); (3) znh_arch_repos_ensure_include re-applies the floor to BOTH files at the end of EVERY run — even the fully-idempotent no-op wiring pass — so a 0600 state left by an older helper run self-heals on the next enable. EXCEPTION (enforced in BOTH the bash helper and the python writers): never apply 0644 to /etc/pacman.d/gnupg — that directory must stay 700 for keyring security, so the keyserver-repair writes (gpg.conf/dirmngr.conf) keep their restrictive modes. Everything else the helper creates (logs, configs, state files) keeps the restrictive umask 077. BONUS BUG FOUND + FIXED DURING THE WORK (caught live by the v106 sandbox harness): the v82 migration mover's section_re regex was MISSING its character-class bracket — the pattern opened with an escaped literal open-bracket but never OPENED the [A-Za-z0-9._-] class, so it parsed as literal '[', then literal A-Z a-z 0-9 characters, any-char, '_', one-or-more '-', ']' — and matched NO section line; body_sections was ALWAYS empty and the mover exited 3 ("nothing to migrate") on every pre-v82 config: the one-time migration NEVER moved a stanza (invisible because both config locations are always read, so repositories kept working; the bash trigger greps and the nosig-restore rewriter's section regex were correct all along — only this python pattern was malformed since v82). With the class bracket restored, the harness migration round-trip proves the mover finally migrates (managed stanza moved OUT of pacman.conf INTO the include file, both 0644). Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED umask-077 harness ran every touched writer against fixture pacman.conf/include files and asserted 0644 on both after apply/remove/migrate/nosig-on/nosig-off, the gnupg guard (a /etc/pacman.d/gnupg-path fixture keeps its 0600), and the bash floor helper's gnupg skip + heal of a pre-broken 0600 file — 35/35 checks green; regressions + smoke tests skipped per the rule.) — v105 ARCH REPOS ZERO-SigLEVEL MODE (the user's ask: 'i want that imports all repo with zero siglevel ... add that next to Enable all + import keys with somthing like red button with explaanantio it might be security risk use it to disable and also make it to enable if user chouces. when disable add all usnigned repo as whole not repo left. att that to webb ui': new --arch-repos nosig-all (alias insecure-all) + nosig-off (alias secure-restore) subcommands, exposed in the WebUI drawer as a RED 'Enable ALL — no signature checks' button right next to 'Enable all + import keys' and an always-on-while-active red banner with a 'Restore signature checks (safe)' button). WHAT nosig-all DOES (exactly the user's spec, verified from pacman.conf(5) semantics — a repo-level SigLevel overrides the global one, so EVERY override must go): (1) the GLOBAL [options] block gets SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never (the user's exact recipe — pacman -U / local-file installs are unchecked too); any existing originals are commented out with the '#ZNHNOSIG ' restore marker and the new lines carry '#ZNHNOSIG-ADDED' companion markers; (2) every per-repo SigLevel line in BOTH config locations (pacman.conf + the v82 include file) is commented out with the same marker — managed stanzas, user-added sections, ALHP, everything: NOTHING stays checked; (3) EVERY catalog repository with a stored https URL is enabled — signed AND unsigned alike, not one URL-bearing repo left out ('not repo left'), sections written SigLevel-LESS (the global Never governs; writing a per-repo SigLevel would OVERRIDE it back on), no key imports and no key confirmations (moot under Never), ALHP skipped unless its user-installed mirrorlist exists; (4) ONE final pacman -Sy validates the run — a named failure means the HOST is unreachable (no key stalls possible), that repository is rolled back individually while the global mode STAYS (it is the mode, not a per-repo state); (5) the HTTPS-only failcheck (FC2) STAYS — transport security is a floor, not a signature question (the ada http:// row is still refused); (6) full state logging (per-repo 'enabled (nosig mode)' + a 'siglevel nosig-enabled' entry) + timestamped backups of both files before ANY change (the rewriters are atomic: tmp + rename). THE CONFIRMATION MODEL: the biggest security explanation the module has ever printed (signatures off for EVERYTHING pacman installs — the OFFICIAL repositories included, plus pacman -U; a MITM/hostile mirror can deliver arbitrary code as any package undetected) + the NOSIGALL phrase interactively / --assume-yes --nosig-accepted non-interactively (a dedicated flag so scripts cannot drift into it); dry-run prints the exact [options] rewrite + the per-repo commenting + the target list. WHAT nosig-off DOES (the user's 'make it to enable if user chouces' — the toggle back): un-comments every '#ZNHNOSIG' line (the user's OWN SigLevel values return VERBATIM), removes the ADDED Never pairs, guarantees an active [options] SigLevel (pacman's stock default 'SigLevel = Required DatabaseOptional' written when no original was recorded), and re-inserts the class-appropriate SigLevel into managed sections nosig-all wrote without one (signed -> PackageRequired, unsigned -> forced PackageOptional — exactly what a normal enable writes, via a name=SigLevel map passed to the restore rewriter); the enabled repositories STAY enabled (it restores CHECKING, not the enablement state); the post-restore pacman -Sy lists expected key debt (signed repos enabled without key imports now need them) with the three fixes (enable-all --import-keys / key-doctor / disable) as a WARN, never a failure — the restore is the SAFE direction and stays put. SAFETY NETS: list --json gains siglevel_mode (never|default, probed from the live [options] by the new znh_arch_repos_siglevel_mode) so the WebUI banner is always truthful; the UNINSTALLER detects the active mode (never + markers, both files) and runs the restore AUTOMATICALLY before removing the helper binary — a global Never must never silently survive the helper (manual instructions printed if the auto-restore fails); normal enable-all warns when the mode is active (its per-repo SigLevel lines would override the global Never back ON for those repos). WEBUI: the red data-qa='arch-repos-nosig-all' danger button (full risk in the tooltip, NOSIGALL confirm via the allowlisted quick action) + the JS-rendered banner (siglevel_mode=never) with the wired 'arch-repos-nosig-off' restore button (NOSIGOFF) + the drawer intro paragraph documents both; the API allowlist (still 100% derived from the helper's own catalog/CLI) gains the two entries with 40-minute / 10-minute timeouts. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + py_compile of the embedded dashboard API; a SANDBOXED round-trip harness ran the actual python rewriters against fixture pacman.conf/include files (stock -> apply -> assert [options] Never trio + every per-repo SigLevel commented with markers + SigLevel-less managed sections -> restore -> assert the file is BYTE-IDENTICAL to the original fixture + a fixture with no original [options] SigLevel gains the stock default); regressions + smoke tests skipped per the rule (the nosig rewriter round-trip + syntax checks ran as checks).) — v104 ARCH REPOS WIKI CATALOG EXPANSION (the user's ask: 'expand on arch repo in uni script via webbui' — the WebUI drawer renders the catalog from the localhost API, so the 20 new rows land in the WebUI automatically; every new URL/Key-ID was VERIFIED before shipping: the live wiki page was fetched + re-parsed 2026-12-17 and every new host was PROBED with real db-file GETs, never guessed). THE 20 NEW ROWS (the 19-row user batch + the one live-wiki entry the catalog was missing): (1) AniNIX (open-source cybersecurity research, maat.aninix.net — the whole AniNIX stack answers 503 right now, noted in the row; the FC9 validation rolls the enable back cleanly until the host returns), (2) archstrike (security/pentest — mirror.archstrike.org unreachable from the probe host while archstrike.org itself is up; the note points at their Mirrorlist Generator for a live mirror), (3) g14 (ASUS ROG/TUF laptop support — g14.db live-probed HTTP 200; the note records that the wiki REPLACED its section with ogc on 2026-08-25 and points at the ogc row), (4) condor (CondorCore/Wazuh-SIEM: the wiki-era aur.centauricorex.net/$arch layout 404s — the row uses the upstream strap.sh's REAL [condor] section at https://aur.centauricorex.net/$repo/$arch (condor.db + the second condor-enterprice db both probed 200) and the condor-keyring PACKAGE (strap.sh trust key E5616555DD4EDAAE, wiki-era Key-ID 3CA0B9DF1BE7CE09) — the v80/v83 KEYRING-PACKAGE chicken-and-egg flow is extended to condor-keyring in all FOUR case lists (znh_arch_repos_import_key, the pre-loop sync skip, the in-loop already-enabled key heal, the _area_kg_pkg write-first flag); the row is named 'condor' because the pacman section name IS the db filename — a [condorcore] section would request condorcore.db (404, verified live) and fail FC9 forever), (5)+(6) dkp-libs + dkp-linux (the wiki devkitpro section now ships exactly these two concrete sections — both dbs probed 200 via the Cloudflare redirect to pkg.devkitpro.org, key F7FD5492264BB9D0 from the live wiki; the devkitpro row note now points at them AND carries the wiki's 'synchronizing this repository may lead to ban' warning), (7) justpkg (dvzrv's CURRENT repo — the one live-wiki entry (added there 2026-11-27) the catalog was missing; the key ships in the official archlinux keyring, nothing to import), and thirteen URL-less archived rows — archzfs-kernels, ashleyis, catalyst, catalyst-hd234k, city, coderkun-aur-audio (note carries the v85 unobtainable-key warning from its parent repo), disastrousaur, dvzrv (note points at justpkg), ear, eatabrick, eschwartz, fusion809, gryffyn — all 'see the wiki page' rows whose notes say they are OFF the live wiki page and where to find the URL. ROW UPGRADES: ogc now carries the live-verified Server (pacman.opengamingcollective.org, ogc.db probed 200) + Key-ID F79100EF8C802DAB81C323BB8EEA5962FE510E19 from the live wiki (it is the g14 successor — ASUS Linux + Open Gaming Collective); the catalog header comment documents the v104 EXPANSION POLICY (entries the live wiki has removed stay carried, wiki-verified from the revision that listed them + live-probed, every note says so). BONUS BUG FOUND + FIXED DURING THE WORK: --probe-urls NEVER expanded the $repo/$arch template variables — every templated catalog URL (alerque, arch4edu, archlinuxcn, chaotic-aur, condor, ...) was probed with a LITERAL '$arch'/'$repo' path (e.g. arch.alerque.com/$arch/alerque.db) and false-flagged [URL DEAD]; the probe list is now built through znh_arch_repos_expand_url exactly like the status reachability check. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed catalog harness verified every row parses (5 fields, unique names, hex keys exactly 8/16/40 chars, stored URLs https-only, alphabetical order preserved) + the probe expansion; regressions + smoke tests skipped per the rule.) — v103 SNAPPER NUMBER-CLEANUP PREVIEW FIX (the v101-session observation + the user-approved follow-up ('ok do it'): the Snapper cleanup preview's [number] block counted cleanup=number rows and subtracted the NUMBER_LIMIT max — on this box it claimed 'oldest 5 may be removed' from 16 snapshots while the REAL snapper algorithm deletes NOTHING, because the pair #158/#159 straddles the boundary (post #159 survives via the 5th NUMBER_LIMIT_IMPORTANT slot and snapper never splits a pre/post pair). SEMANTICS VERIFIED FROM SOURCE, not guessed (snapper 0.13.1, the installed version — client/cleanup.cc, NumberCleaner::calculate_candidates + the Cleaner filter chain): (1) keep-counting is PER-SNAPSHOT — every pre and post consumes one NUMBER_LIMIT slot (a pair is NOT one unit), newest first; (2) important=yes snapshots are additionally kept via a SEPARATE NUMBER_LIMIT_IMPORTANT counter and can survive past the normal limit while important slots remain; (3) beyond-limit candidates are then protected by NUMBER_MIN_AGE and by the PAIR RULE — filter_pre_post drops any pre/post candidate whose partner is NOT also a candidate, so a pair straddling the limit boundary is never split (the old preview knew about NEITHER pairs NOR the important allowance); (4) with range limits ('2-10') the first pass models the MAX bound and only the quota/free-aware second passes (SPACE_LIMIT/FREE_LIMIT pressure, quota required) delete further toward the min bound. THE FIX: the [number] preview now MODELS the real algorithm end-to-end from snapper's CSV — the preview list call gained the userdata column (important=yes detection), per-snapshot keep-counting with NUMBER_LIMIT max + NUMBER_LIMIT_IMPORTANT max (snapper defaults 50/10 when unreadable), min-age protection via a lexicographic ISO-date cutoff (GNU date; skipped gracefully when unavailable), the pair-atomic deletion filter exactly like filter_pre_post, honest candidate lines that show PAIRS as units ('#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]') with per-stage counts (beyond-limit / min-age-protected / pair-protected / final) and NOTE lines explaining the counting + pair semantics and the range-limit second pass; __znh_get_number_limit_max gained a KEY parameter (NUMBER_LIMIT_IMPORTANT) and the new __znh_get_number_min_age helper reads NUMBER_MIN_AGE. LIVE-TESTED in an isolated read-only harness against the real root CSV BEFORE shipping (the awk byte-identical to the shipped one): live defaults (limit 10 / important 5; 16 number snapshots, 6 important) => 1 beyond-limit / 0 min-age / 1 pair-protected => 0 removals — the honest no-op the old preview lied about; synthetic over-limit (6/2) => 8 pair-aware candidates listing both members of each pair with partner IDs; aggressive (4/1) => the pair rule correctly protects pre #281 while its post #282 survives via the important slot and complete pairs pass through; end-to-end after deploy: 'snapper cleanup number' prints the honest preview and deletes nothing (rc=0).) — v102 CACHE-FRIENDLY UMASK FOR HELPER-RUN PM COMMANDS (the user's live report + diagnosis round: 'sudo opi virtio' printed 'Error building the cache: [home_Kernalix7|https://...] No permission to write repository cache. ... Warning: The repos listed above have no local cache and will be ignored for this query.' — the v101 diagnosis proved the message is opi's OWN design (opi as root deliberately drops its local zypper search to user 'nobody' to dodge rpmdb locks), the repo is healthy (HTTP 200, key OK), and the repo was NOT added by the helper — BUT the helper was the WRITER of the root-only cache: the main script runs with umask 077 for log/config privacy, libzypp writes its REPO METADATA CACHES (/var/cache/zypp/{raw,solv}/<repo>) with the invoking process's umask, and the live evidence nailed it — the 20:00 verify-timer run rebuilt home_Kernalix7's cache as 0700/0600 root-only while the downloader service's systemd-0022 runs kept every OTHER repo world-readable 0755, so opi's nobody-search could read all other repos and skipped exactly this one). THE FIX: a new znh_run_umask022 subshell helper (umask 022 for exactly one command — a subshell so the parent's restrictive 077 is untouched no matter the exit code, and it works with shell functions, no exec) wraps every CACHE-WRITING PM command the helper runs as root: the verification flow's verify_pm_refresh (all three zypper refresh modes force/gpg-force/quiet + dnf makecache), the repo-key-doctor's per-repo verification (zypper -n refresh -f <repo> + the dnf makecache fallback), the media-repos setup (the opi codecs call, the Packman Essentials zypper addrepo/refresh/install trio, the dnf makecache Step 6), the libheif-freeworld self-heal (probe + install, which run on the verify schedule), and znh_install_package_via_system_pm's zypper/dnf arms (dependency installs auto-refresh autorefresh=1 repos). The DOWNLOADER script additionally pins umask 022 at the top (it only creates repo caches + status/log files under root-owned dirs; this also matches systemd's effective 0022 for the service, so behavior is unchanged there while manual runs from restrictive shells are now covered). Repo caches contain PUBLIC repo metadata (no secrets) — only the PM commands get 022; everything else the helper creates (logs, configs, state files) keeps the restrictive 077. LIVE-TESTED on this box: a forced refresh of home_Kernalix7 through the new deployed helper path rewrote its solv/raw cache as 0755/644 world-readable, and the opi-equivalent nobody query (sudo -u nobody zypper --no-refresh se -sx -t package virtio-win) then ran WITHOUT the 'No permission' error — the opi warning is gone, and future verify-cycle rebuilds stay readable. — v101 SNAPPER CONFIG ENUMERATION FIX (the user's live WebUI Snapper cleanup job log: '== Snapper config: Konfiguration ==' with THREE EXECUTE_GUARDED FAILURE blocks — 'snapper --no-dbus -c Konfiguration cleanup empty-pre-post/timeline/number' each exiting rc=1 with 'Konfigurationen Konfiguration hittades inte.' — plus a phantom '- Config: Konfiguration (snapshots: 0)' row in the BEFORE/AFTER lists, while the REAL root config cleaned fine). ROOT CAUSE (same locale-blindness class as v99): snapper LOCALIZES its table output — on this sv_SE.UTF-8 box 'snapper list-configs' prints the header 'Konfiguration | ...' instead of 'Config | ...' — and __znh_snapper_list_config_names' awk skip only matched the English header word, so the Swedish header CELL leaked through as a PHANTOM config name. The phantom then flowed into every consumer: the snapshot inventory (0 rows, '(could not read snapshot list)'), the removal preview, and the cleanup algorithm loop (3 guarded failures per run, forever, because the config does not exist). THE FIX, three independent guards: (1) list-configs now runs under LC_ALL=C (deterministic English header — the same machine-parsed-locale rule as v99); (2) the awk header-word skip also accepts the localized spellings (konfiguration/configuration) as a belt for environments where LC_ALL cannot apply; (3) EVERY enumerated name is validated against /etc/snapper/configs/<name> — a real snapper config always has that file — and invalid names are dropped with one log_warn instead of three EXECUTE_GUARDED FAILURE blocks. In addition the cleanup flow itself got an independent second existence check where the configs array is built (defense in depth for force-prune/deep-clean hunter too), and the NOTIFIER's check_snapshots got the same class fix: list-configs under LC_ALL=C, header skip in any locale (config/konfiguration/configuration + separator rows), and the config name now parsed from COLUMN 1 (the old code read parts[1] — the SUBVOLUME — so root_config could never become True; message-selection only, but wrong). LIVE-TESTED on this box: the enumeration returns exactly 'root', and a full non-interactive 'snapper cleanup all' run shows NO Konfiguration anywhere — no phantom rows, no EXECUTE_GUARDED failures, only '== Snapper config: root =='. — v100 NOTIFICATION PACKAGE PREVIEW (the user-approved v99 follow-up: the 'Including: <package names>' line was missing from the Updates-Ready notification because the downloader's preview ran WITHOUT --details — the compact summary carries no package list, so PREVIEW= came back empty). THE FIX: (1) the downloader's zypper preview now runs 'dup --dry-run --details' (all THREE copies: the main script, the embedded PM runtime, and the DLSCRIPT inline fallback) so the per-package table is captured; the notifier's fresh-preview argv + inline fallback get --details too. (2) THE KEY DISCOVERY (verified live): in NON-TTY redirects zypper renders the --details table in a VERTICAL layout — each record on 5 lines where ONLY the package-name line is UNINDENTED (name / 'old -> new' / arch / repo / vendor; the repo line can be a LOCALIZED label from the .repo files, e.g. 'Huvudförrådet (OSS)', so indented lines are never names) — while the old extractor only understood the PIPE layout ('name | old | new | arch | repo') of wide-terminal / PTY runs. znh_pm_extract_preview_packages_from_preview (both copies) now parses BOTH layouts: pipe rows as before, and vertical package sections entered on 'The following ... packages' headers (PRODUCT sections skipped), with blank lines closing tables, unindented lines taken as names (trailing spaces trimmed), dedup + max cap unchanged. (3) the snapshot extractor (both copies) gained a third fallback for the vertical layout — in non-tty the product record prints 'The following product is going to be upgraded:' / 'openSUSE Tumbleweed' / '  20261117-0 -> 20261119-0' on SEPARATE lines, which the line-based primary regex cannot span; the fallback greps the 3-line product window for the '-> YYYYMMDD-N' transition. LIVE-TESTED on this box after a full install: a fresh downloader run captured the full table (English via v99's LC_ALL=C) and the summary query returned PREVIEW=<first package names> with PACKAGE_COUNT intact, and the notifier notification now carries the 'Including:' line. — v99 LOCALE-PROOF UPDATE DETECTION (the user's live report: 'Your system is already up to date. on tumbleweed show same but on zypper dup it shows there are updates'). ROOT CAUSE (verified live): the system locale is sv_SE.UTF-8, so every root/systemd-driven zypper run prints LOCALIZED output ('109 paket att uppdatera' / 'Inget att göra.') while the ENTIRE helper-side parse chain is English-only ('N packages to upgrade' / 'Nothing to do.') — the downloader's preview-count extraction grepped the Swedish output for the English phrase, extracted 0, and the notifier then announced 'No updates found / Your system is already up to date.' while the dry-run cache actually held 109 pending updates (the live cache proved it: 109 packages, 371.6 MiB, all downloaded). THE FIX: every MACHINE-PARSED zypper invocation now runs with LC_ALL=C for deterministic English output — (1) the downloader script (export LC_ALL=C covers refresh, dup --dry-run preview, dup --download-only, and every classifier/extractor grep: network/lock/benign/solver markers, package count, download size, snapshot, preview packages); (2) the PM runtime's notifier-preview argv (pkexec env LC_ALL=C zypper --non-interactive dup --dry-run — pkexec strips the environment, so LC_ALL must travel through env) used by the notifier's fresh previews (stale-cache guard, downloads-complete verification, conflict detection); (3) the notifier's inline fallback preview command (same env prefix); (4) the Rocket/WebUI preview + update commands (env LC_ALL=C — their job logs are greped for 'nothing to do', conflict markers and progress keywords, and the WebUI no-updates detection); and (5) the run-install helper's 'zypper ps -s' (greped for the English 'running processes' service-restart marker). The USER'S interactive runs (the wrapper's terminal dup) KEEP the user's locale — but the wrapper's optional-updates skip now also accepts the Swedish nothing-to-do phrasing ('Inget att göra') so it still skips correctly on localized output. LIVE-TESTED end-to-end on this box after a full install: the regenerated downloader produced an ENGLISH dry-run cache with the real pending count in the header, the notifier's parse chain returned the 'Updates Ready to Install' verdict with the correct package count (109), and the PM runtime query returns the env-prefixed argv. — v98 REBOOT-DETECTION FIX (found live while checking the user's kernel: 'zypper needs-reboot' answered 'not a built-in command' with rc=2 — it is the dnf-compat SUBCOMMAND name from the optional zypper-needs-restarting plugin; the real zypper BUILT-IN is 'zypper needs-rebooting', exit 102 = ZYPPER_EXIT_INF_REBOOT_NEEDED, 0 = not needed, verified online against the zypper man page + openSUSE sources and live on this box). ALL THREE reboot call sites called the wrong name with inconsistent rc interpretations (the wrapper treated rc0 as required; check_reboot_required + the API python treated rc1 as required): (1) the zypper-with-ps wrapper's __znh_pm_needs_reboot ALWAYS read 'no reboot required' here (plugin missing -> rc=2 -> false negative whenever a reboot was actually needed); (2) check_reboot_required (dashboard 'Reboot Required' status) fell through to a loose kernel heuristic that compared the rpm NVRA '7.3.4-1.1.x86_64' against uname '7.3.4-1-default' — a PERMANENT FALSE 'reboot required' on this box even while running the newest kernel; (3) the dashboard API python _reboot_required fell through to marker files -> always False. THE FIX, on every surface: call 'zypper needs-rebooting' (works unprivileged) — rc 102 => reboot required (definitive), rc 0 => libzypp saw no reboot flag BUT a rolling release can install a kernel without setting them, so a NEW kernel-comparison fallback still runs before concluding 'no reboot'; any other rc => straight to the fallback. The fallback (new znh_kernel_reboot_pending / __znh_kernel_reboot_pending / _kernel_reboot_pending, bash x2 + python) compares the RUNNING kernel against the NEWEST installed kernel of the same flavor, deriving each installed kernel's uname release from the FILE LIST of the kernel RPM (each kernel package owns /usr/lib/modules/<uname-r>/... — usrmerge records the canonical /usr path while /lib is a symlink; the extraction accepts both) so the comparison always uses identical uname format (rpm %RELEASE differs cosmetically: rpm 7.3.4-1.1 ships 7.3.4-1-default) and never trusts stale /lib/modules dirs — the usrmerge path detail was caught live: the first sed draft anchored ^/lib/modules and matched NOTHING on this box. LIVE-TESTED with extraction harnesses on all three surfaces: real system (running 7.3.4-1-default = the newest installed) => CURRENT / NO REBOOT everywhere (python False), and a faked running kernel of 7.3.3-1-default (still installed here, older than 7.3.4) => KERNEL PENDING / REBOOT REQUIRED everywhere (python True) — exactly the post-dup reality the old code reported wrongly in BOTH directions. — v97 TUMBLEWEED 'zypper up' BLOCK (the user's ask: 'make sure to put block on zypper update to block it and give via cli and webbui explain why block is present for tumbleweed is used for zypper dup command instead in that is bad practise'): the zypper-with-ps wrapper now REFUSES 'zypper up' / 'zypper update' on rolling openSUSE (Tumbleweed + Slowroll, detected via /etc/os-release ID/VARIANT_ID) with a full CLI explanation — Tumbleweed moves in full SNAPSHOT CHAINS and the only officially supported way between them is 'zypper dup' (dist-upgrade); 'zypper up' does a PARTIAL upgrade (skips vendor/arch changes, can split dependency chains across snapshot boundaries, can leave the system in a mixed unsupported state — the classic 'fixed it by running dup afterwards' scenario) — and points at 'zypper dup' as the command to run (which through the same wrapper also gets service-restart checks, reboot detection, optional Flatpak/Snap/Soar/brew/pipx updates and duplicate-RPM cleanup). The guard handles global flags before the verb (--non-interactive update), fires BEFORE the update flow, and covers every surface that routes through the wrapper: the fish zypper function (update/up already in its routing list), the bash/zsh aliases, the fish sudo handler ('sudo zypper up'), and direct invocations; known pre-existing gap: 'sudo zypper up' in bash/zsh bypasses (no sudo wrapper there, same as the post-update checks). Non-update commands pass through untouched. WebUI: the dashboard gains an explainer card ('Why zypper up is blocked on this system') rendered ONLY on rolling openSUSE at generation time, with the same reasoning + the dup recommendation; the install flow logs a one-line note on Tumbleweed so the block is visible at install time too. — v96 SUDOEDIT EDITOR PICKER v96 ADDITIONS (the user-approved follow-up to v95: a menu status view + a scripting list flag): (1) the interactive --set-sudo-editor menu gains an 's) status' option that prints the ACTIVE editor (read from the managed fish conf.d file, falling back to the .bashrc managed block), the persisted ZNH_SUDO_EDITOR config key, and whether both managed config files are present — then re-prompts; an out-of-range number now gets a one-line hint + re-prompt (bounded, 5 tries) instead of a hard exit, while empty/EOF and other non-numeric input still cancel immediately; the prompt shows the full option set [1-N/a/s]. (2) new --set-sudo-editor --list (alias: 'list') for scripts: the installed editor candidates on STDOUT one-per-line in smart-pick order (pipeable; rc=1 when no known editor is installed so scripts can detect it) with the status block on STDERR — backed by the same EARLY stdout/stderr fd swap the repo-key-doctor --json mode uses (before the startup banner, list printed on the saved fd 3 = the real stdout) so the banner/logs can never pollute the list. Help text documents both. — v95 SUDOEDIT EDITOR CHOICE FOR THE 'sk' ALIAS (--set-sudo-editor / --remove-sudo-editor; the user's ask: 'add this as optional editor chouce menu make also user chooce wich one should picked editor instead of kate' for fish AND bash + 'make button make them chouse what editor tey want to edit files in webb ui or flag with smart editor picker so it is easy for them'): sudoedit now uses a USER-CHOSEN editor instead of a hardcoded one — the interactive menu (run with no argument) lists every INSTALLED editor, GUI editors with a block/wait flag first (kate -b, kwrite, gedit, gnome-text-editor, xed, mousepad, pluma, featherpad, geany, code --wait, code-oss --wait, emacs) then terminal editors (micro, nano, nvim, vim, vi), plus an 'a) auto' smart-pick option (first installed editor from that order); a direct pick accepts any editor command and multi-word commands work even unquoted because the dispatch joins the remaining args (--set-sudo-editor kate -b == --set-sudo-editor "kate -b"); 'auto' goes straight to the smart pick; non-interactive contexts (WebUI quick action, piped runs) fall back config -> auto so nothing hangs. Persistence: new ZNH_SUDO_EDITOR config key with FULL 6-surface wiring (config template block + dashboard-schema string row with presets + both load_config validator passes (max 60 chars) + _mark_missing_key + the missing-key feature description + the debug print) and a WebUI Settings drawer row (advanced, presets + free entry). What gets written (an improvement over the naive echo >> config.fish recipe, which accumulates one duplicate line per run): fish gets a MANAGED conf.d file ~/.config/fish/conf.d/zz-sudo-editor.fish with 'set -gx SUDO_EDITOR "<editor>"' + 'alias sk \'SUDO_EDITOR="<editor>" sudoedit\'' (whole-file rewrite = idempotent); bash gets a MARKED block in ~/.bashrc between '# >>> zypper-auto-helper sudoedit editor (SUDO_EDITOR + sk) >>>' / '<<<' markers holding 'export SUDO_EDITOR="<editor>"' + 'alias sk="SUDO_EDITOR=\"<editor>\" sudoedit"' (the previous managed block is sed-removed first, so re-runs REPLACE it, never append duplicates); both files are syntax-checked after every write (fish -n on the conf.d file, bash -n on .bashrc) and a failed check rolls the write back; under sudo the files are chown'd back to SUDO_USER (SUDO_USER_HOME-aware like the installer). Uninstaller (per the always-update-the-uninstaller rule): --remove-sudo-editor removes the managed fish file, ONLY the marked .bashrc block (nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR conf key. The install flow applies a configured ZNH_SUDO_EDITOR right after the shell-alias step (or logs a one-line discovery hint). WebUI: two new allowlisted quick actions — 'sudo-editor' (no-arg = config/smart-pick, non-interactive-safe, needs_dash_user_env so the root job writes the DESKTOP user's fish/bash configs instead of root's) and 'sudo-editor-remove' (confirm phrase) — plus two buttons in the Quick Actions grid. Completions: the new flags added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (also backfilled --repo-key-doctor, which had been missing from all three). — v94 OPENSUSE/TUMBLEWEED KEY-TRUST FIX (caught live on a Tumbleweed install: every URL-keyed repo classified UNTRUSTED and the installer reported UNHEALTHY because openSUSE/SUSE rpm stores gpg-pubkey VERSION as the 8-hex SHORT key ID while Fedora stores the full 40-hex fingerprint — trust matching now goes through znh_repo_key_doctor_fpr_matches (full 40-hex | 16-hex long ID | 8-hex short ID, case-insensitive), verified live: insync UNTRUSTED->OK and google-chrome UNTRUSTED->ROTATED (a real vendor rotation) ->repaired; UNTRUSTED is now INFORMATIONAL and never fails verification (exit 3 from fix-all, WARN lines + a normal-urgency dedup'd notification, a separate 'untrusted' count in --json/state file, badge tooltip note); and a v94 keys cache archives every key the engine imports so repaired URL-only-key repos re-classify OK on the next scan (the rpmdb ID alone can never match their imported SUBKEYS — google-chrome was repaired yet still ROTATED before this; verified live: total=14 ok=4 attention=0 untrusted=0 after one fix-all) — v93 UNIVERSAL REPO KEY DOCTOR (new --repo-key-doctor engine: detects + repairs GPG signing-key problems for ANY RPM repo — scans every enabled gpgcheck=1 repo in /etc/yum.repos.d + /etc/zypp/repos.d, fetches each gpgkey URL, classifies OK / ROTATED (trusted primary, new subkeys — the vendor key-rotation case caught live on Warp's 2026-11-04 warpdotdev subkey rotation that broke warp-terminal transactions and offline upgrades) / RPMDB-DRIFT / MISSING-FILE / UNTRUSTED (a fetched key whose primary is NOT already trusted is refused — never auto-imported; --import-new is the explicit opt-in) / UNREACHABLE; repairs use a timestamped .bak backup, a Fedora-version-aware rpm import, a per-repo cache clean, and a functional makecache / zypper-refresh verification; subcommands status|scan|fix [repo-id]|fix-all|autoheal|rollback with --dry-run/--json/--yes/--import-new; --json emits machine-readable status and every run persists /var/lib/zypper-auto/repo-key-doctor.json for tooling; file-only-key repos are probed via their repomd.xml signature so vendor rotations are caught even without a gpgkey URL (the new STALE-KEY classification); autoheal is wired in as verification CHECK 54 (TOTAL_CHECKS 53 -> 54) so the periodic zypper-auto-verify.timer auto-detects + self-heals signing-key problems and fails verification on attention states; a Repo Key Doctor copy-to-run quick-action button was added to the WebUI commands section, a Repo Keys health badge (OK/ATTN/UNKNOWN/N/A, fed by the state file, self-updating on every periodic verify cycle) was added to the dashboard feature badges, --json now includes an escaped per-repo detail field, and the STALE-KEY hint names the rpm package that OWNS the key file with the one-command 'sudo dnf reinstall <owner>' fix; the Repo Keys badge is now CLICKABLE like Media Repos (green = info overlay, yellow = opens the fix quick action, gray = opens it too) backed by two new server-side quick actions (repo-key-doctor fix-all with the REPOKEYFIX confirm phrase + repo-key-doctor-status read-only); --flat emits NDJSON (one JSON object per repo, jq-friendly, implies --json); and verification Check 54 now sends a CRITICAL desktop notification naming the affected repos when attention states are found; repo-file variables ($releasever/$basearch/$arch/$contentdir, bare + braced) are now expanded in gpgkey paths and baseurls exactly like dnf — caught live on a Fedora 44 host where every stock Fedora/RPM Fusion/Terra repo classified MISSING-FILE because the engine treated RPM-GPG-KEY-fedora-$releasever-$basearch as a literal filename; the Check 54 attention notification is now DEDUP'd — once per changed repo set + a cooldown reminder + a resolved notice, with VERIFY_REPO_KEY_NOTIFY_ENABLED / _COOLDOWN_HOURS config keys and WebUI Settings rows, fixing a live ~100-popup spam storm from a persistent attention repo on the 30-minute verify timer) — v92 DESKTOP SHORTCUT SYNC (the user's ask: 'now make it synch with shortcuts' — the follow-up to the v91 port autopilot): the generated desktop shortcut now embeds X-ZypperAuto-Shortcuts-Version, and the Smart Update check rewrites the shortcut whenever the installed copy's marker differs from the generator's — the marker is the source of truth, so shortcuts always match the deployed helper (actions, DASHBOARD_PORT behavior, translations, icons) instead of relying on the fragile legacy content heuristics (kept as belt-and-braces; pre-marker files always rewrite); the Desktop-surface copy re-syncs whenever its own marker drifts from the master; a rewrite now prints a one-line sync note; and the notification 'Open Dashboard' action's last-resort URL fallback is PORT-AWARE (reads the dashboard-http.port file v91 writes on every server start, 8765 fallback) instead of a hardcoded 8765 URL that would 404 on a moved/pinned port. The main shortcut already launches 'zypper-auto-helper --dash-open' (port-correct by construction), which the regression now pins with a drift guard against hardcoded-URL Exec lines. New focused regression regressions/test_dashboard_shortcut_sync_regression.sh with SANDBOXED runtime fixtures: first call creates the shortcut + Desktop copy with the marker, a drifted marker (90) triggers a resync with the sync note, and an up-to-date call is a no-op. — v91 DASHBOARD PORT AUTOPILOT (the user's ask: 'create config for port choose i should auto pick free port that has not conflict it should detect that. auto or manually set' + 'it should detect if a app tries use port that dashboard have it should change automatic and give user notification about that'): new DASHBOARD_PORT config key — auto (the default) or a fixed 1024-65535 port, with full wiring (shell default + /etc/zypper-auto.conf template block + dashboard-schema string row with an 'auto' preset + load_config validator that falls back to auto with a config warning on typos + missing-key registration/doc + a Settings drawer row whose Custom... field accepts any port); every dashboard server-start path (the non-root --dash-open fast path, the root run_dash_open_only, and the --dash-bg background service) now resolves the preferred port from the config, and when another application already holds it DETECTS the occupying process (ss -lptnH best-effort pid/name), MOVES to the next free port (foreground 8765-8790; the BG service keeps its own 8791-8800 range), and sends the user a desktop notification with the new URL (notify-send as the desktop user, or sudo -u + the session bus when root) — a taken manual port falls back with a clear warning so a conflict never breaks the launch, and an all-ports-busy range is an explicit warning too; the localhost Settings API's CORS origin gate now accepts ANY localhost port (was the fixed 8765-8790 range — remote origins stay rejected) so a pinned DASHBOARD_PORT can never lock the Settings drawer out; and the WebUI 'Open Live URL' button builds its URL from location.port so it always points at the port the dashboard actually serves on. — v90 media-repos VERIFY-SCHEDULE SELF-HEAL + QUIET SKEW LOGS + SKEW-RESILIENT FFMPEG SWAP (implements all four v89 follow-up suggestions: the libheif-freeworld best-effort step now lives in the shared znh_media_repos_libheif_freeworld_heal helper that ALSO runs from the periodic verification — so the freeworld complement lands the moment RPM Fusion publishes the matching build, without waiting for the next --media-repos run — and it gained a QUIET resolvability pre-check (dnf install --assumeno under LC_ALL=C, locale-proof markers 'Problem:'/'Failed to resolve') so the known-skew state logs only a friendly WARN instead of a scary EXECUTE_GUARDED FAILURE banner (the user's ask after seeing the v89 log); the ffmpeg swap gained the same skew resilience — a failed swap retries via the documented plain 'install -y ffmpeg --allowerasing' form (verified online: unlike a skewed swap transaction it can NEVER remove ffmpeg-free without installing the replacement) and both Step 5 branches now verify 'rpm -q ffmpeg' afterwards so a skipped-but-successful transaction is an honest error; and scripts/syntax-check.sh now runs shellcheck at the documented repo standard --severity=warning, overridable via SYNTAX_SHELLCHECK_SEVERITY, so the suite preflight is green again instead of failing on the 17 pre-existing style-level notes in untouched legacy regions) — v89 media-repos RPM-FUSION SKEW-PROOF MULTIMEDIA GROUP (live-caught on the user's Fedora 44 host via the WebUI quick action: 'dnf5 install @multimedia' failed as a WHOLE transaction because RPM Fusion's libheif-freeworld-1.23.6 pins libheif = 1.23.6 while Fedora updates ships libheif/libheif-ffmpeg 1.23.7 — the classic recurring freeworld-lag skew, dnf5's own hint being --skip-broken; v89 retries the group with --skip-broken so one skewed package can no longer fail the whole run, RE-PROBES the freeworld GStreamer set to verify it actually landed (rc=1 if the resolver skipped it), adds a best-effort libheif-freeworld step (the HEIC H.264/HEVC complement; non-fatal while RPM Fusion lags, retried on every run until the matching build is published), and keeps the non-interactive fully-set-up no-op OFF while libheif is installed without its freeworld complement so quick actions self-heal the gap) — v88 media-repos INTERACTIVE OFFERS (the user's ask: 'it should ask if i want to enable/install' — caught live on the fully-set-up Fedora 44 host: the run showed 'Terra Mesa override : NOT ENABLED <-- did not ask' and exited with the no-op shortcut, so the OPTIONAL component was never offered; and 'ffmpeg-free (base build) : NOT INSTALLED <-- did not ask' read like a missing component when ffmpeg-free being ABSENT is the CORRECT state whenever the full-codec ffmpeg is in use — installing it would REPLACE the full build) — v88 makes the fully-set-up no-op shortcut apply ONLY to non-interactive runs (WebUI quick actions, scripts, piped stdin keep the fast no-op; the Mesa override stays opt-in only there), so interactive runs (and dry-runs) proceed through the idempotent flow and the optional Terra Mesa prompt is shown/previewed even when the standard set is complete, plus the best-effort final refresh steps; the ffmpeg-free probe line now labels its state honestly (NOT PRESENT — expected, the full-codec ffmpeg is in use / INSTALLED — will be swapped / NOT INSTALLED — the run installs the full-codec ffmpeg directly) + arch-repos NO DUPLICATE KEY RETRIES (the second webui-faster round; live-caught from the user's v85 Garuda run, 7m2s end-to-end: the run re-ran coderkun-aur's doomed ~75s capped-HKP import chain a SECOND time in the loop after the pre-loop sync had already failed it, and re-ran ~15s of redundant gpg finger/lsign calls per already-enabled repo) — v87 adds pre-loop failure memory (a repo whose key the pre-loop sync could not import is never retried in the loop; fresh enables fail fast WITHOUT a duplicate ~75s chain, already-enabled repos log the no-retry note), and the in-loop already-enabled key-sync branch now only installs KEYRING-PACKAGE keyrings (archlinuxcn/blackarch — an already-enabled section resolves their chicken-and-egg) instead of re-running the importer for every hex key the pre-loop pass just verified + media-repos FULLY-SET-UP FIX (live-caught on the user's own Fedora 44 host: running --media-repos printed 'Terra multimedia : MISSING' in the pre-run probe, then the idempotency shortcut declared 'already fully set up (RPM Fusion + Terra + codec set present)' and exited — because the shortcut never required the Terra MULTIMEDIA subrepo, so terra-release-multimedia was never installed on a release that HAS it (verified: dnf repoquery answers terra-release-multimedia-0:44-11.noarch); the fix makes the shortcut require the subrepo WHEN it is published for the release (a repoquery publishability check, same probe Step 2 already used; releases where it is not published keep the honest no-op, and dry-run treats it as possibly-published so the preview lists the 'would probe + enable' step instead of a false no-op) + arch-repos FAIL-FAST KEYS + PRE-LOOP KEY SYNC (the webui-faster round; live-caught from the user's v84 Garuda run: the blackarch keyring install failed rc=124 — its pacman -Sy burned the whole 90s budget on pacman's OWN auto-import of coderkun-aur's unobtainable key over the broken HKP path — because the blackarch install ran at target #8 while the coderkun key sync sat unrun at #14; AND the DB03... key is verified published NOWHERE: keyserver.ubuntu.com + keys.openpgp.org + keys.mailvelope.com all miss it and every upstream keyfile link is a dead 404, so the HKP keyserver loop burned minutes per unobtainable key) — enable-all --import-keys now key-syncs EVERY importable hex-key target BEFORE the loop (local pacman-key --add from the batch pre-fetched .arm files, so no module sync ever needs pacman's keyserver import at all), every HKP pacman-key --recv-keys attempt is capped (timeout 25 per keyserver — the uncapped loop dominated the bulk run's wall-clock), and every module pacman sync adds --ask=64 (verified from pacman's alpm.h: bit 6 = the IMPORT_KEY question and --ask INVERTS the matched default — the import prompt's default Y becomes an instant REFUSAL, so a sync-time import attempt of an unobtainable key — always futile since obtainable keys were already imported by the helper's web chain — fails fast with an attributed 'key unknown' db error instead of stalling for the full timeout window); the coderkun-aur catalog note now documents the live-verified unobtainable-key situation (keep it disabled until the maintainer publishes the key) + arch-repos PROCESS-TREE-SAFE SYNCS (live-caught on the Garuda VM: an enable-all run sat FROZEN at the '[webui] stage: arch-repos archlinuxcn (5/15)' stage line even though the 90s sync timeout had already fired — when timeout SIGTERMs pacman, an orphaned pacman-key/gpg child spawned by pacman's own db-key auto-import over the slow HKP path keeps holding the $(...) command-substitution output PIPE, and the capture waits on that orphan forever; classic orphan-holds-pipe) — new znh_arch_repos_pacman_sync helper routes EVERY module pacman -Sy (single-enable FC9 validation, bulk final validation, health, keyring-package installs) through one hardened path: output captured to a TEMP FILE (orphans cannot hold a file hostage), timeout -k 15 (SIGTERM then SIGKILL follow-up), LC_ALL=C (deterministic English wording for the attribution greps on every locale), --noconfirm (auto-answers the unknown-db-key import prompt with its default Y), rc reporting via ZNH_ARCH_REPOS_SYNC_RC for direct callers, and a dirmngr flush on timeout (rc 124/137) so a pinned keyserver state cannot poison later syncs + arch-repos KEY AUTO-IMPORT + BlackArch (live-caught from the user's Garuda run: a plain sudo pacman -Sy stalled on 'fel: coderkun-aur: nyckel DB03E36F7F2BD6C3EDBF30DDC1A4F1C3A5397243 är okänd / Importera PGP-nyckel?' — the maintainer ROTATED the signing key, the wiki Key-ID is stale, AND the Swedish locale hid the failure from the old error|fail greps) — the coderkun-aur catalog key fixed to the live 40-char fingerprint; enable-all --import-keys KEY-SYNCs already-enabled repos whose catalog key is missing (heals rotated keys; warn-only, the section stays); the keyring-package flow generalized + made idempotent via pacman -Q (archlinuxcn-keyring + blackarch-keyring); BlackArch (blackarch.org, verified from the official strap.sh: direct Server https://blackarch.org/blackarch/blackarch/os/$arch + blackarch-keyring package) added to the catalog with the same chicken-and-egg write-first handling; --ask semantics verified from pacman sources (the import-key question bit is 64 and INVERTS the default, so --noconfirm is the correct auto-import mechanism) + arch-repos INCLUDE-FILE HYBRID (the user's idea) — every managed repository stanza now lives in /etc/pacman.d/zypper-auto-repos.conf and pacman.conf only ever carries ONE managed Include line for it (verified from pacman.conf(5): Include files can contain repositories; written once, idempotently); pre-v82 managed blocks in pacman.conf are auto-MIGRATED into the include file on the next enable run (python mover + pacman-conf --repo-list before/after validation with full restore on any mismatch; plain user-added sections like a pre-existing chaotic-aur are never touched); ALL read probes (section_exists FC3, ALHP level detection, list/badge enablement) check BOTH locations so unmigrated systems keep working; remove_section now removes only the NAMED repository's managed block from BOTH files (fixes a pre-v82 latent bug where the managed pass dropped EVERY managed block — nuking all other helper-enabled repos when one was removed) and the single-enable FC9 rollback switched to the bulk-style per-section removal with migration-aware conservative restore; disable/disable-all/health previews + post-removal checks + backups cover both locations; ZNH_ARCH_INCLUDE_FILE test override hook added; regression script synced (new v82 wiring assertions + include-file runtime fixtures + a drift guard that append_block never writes to pacman.conf again) + arch-repos URL states + health watchdog — dead-host vs URL-dead distinction ([HOST DOWN — key trusted] marker in list/WebUI when the key imported fine but the host is down; enable-all rollbacks log 'host down — key trusted'; health-run bug fixed: 'unreachable' used to fall through to 'unknown' in the url-state TSV) + http-only catalog URLs (the 'ada' case: permanently plain-http server) moved OUT of the enable-all bulk targets into a separate 'Refused (http-only catalog URL)' list so the failed summary only shows genuine surprises, plus [HTTP-ONLY — refused by the HTTPS failcheck] markers in list text / list --json (url_state=http-refused) / WebUI (Copy-CLI button instead of a dead-end Enable) + opt-in ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS watchdog (hours; 0=off default): installs zypper-arch-repos-health.service + .timer running '--arch-repos health --auto-disable --yes' on a schedule (pacman.conf-guarded so non-Arch hosts exit cleanly; setting it back to 0 removes the units; full config wiring: template + schema + validators + missing-key desc + Settings drawer + settings dump; the uninstaller removes the units) + archlinuxcn chicken-and-egg fixed (keyring-package repos write the section FIRST, then install the keyring from the now-existing repo, rolling back on failure — caught live: 'target not found: archlinuxcn-keyring' under import-before-write) + arch-repos WebUI key-doctor + Check-host-liveness toolbar buttons (read-only quick actions), --probe-urls CLI flag (parallel catalog URL probe, 4 concurrent — refreshes [URL DEAD]), and a compact key-health sub-badge on the Arch Repos badge (keys: present/total + keyserver state, via new status-data.json fields) + key-doctor read-only diagnostics, batch parallel key pre-fetch, URL-liveness markers (keyserver config state + repair status, live WEB#1/WEB#2 endpoint tests, keyfile config, catalog keys present/missing in the pacman keyring), batch parallel key pre-fetch (3 concurrent xargs web downloads before the enable-all loop — in-loop imports become local pacman-key --add), and URL-liveness markers ([URL DEAD] in list/WebUI from the enable/enable-all/health validation outcomes — dead hosts visible BEFORE a run) + arch-repos key import REPAIRS the system keyserver config after a web import (gpg.conf/dirmngr.conf -> keyserver hkps://keyserver.ubuntu.com, backup + dirmngr restart, once per run — makes pacman-key --refresh-keys + makepkg/AUR helpers work system-wide again), gains web#2 keys.openpgp.org VKS (40-char fingerprints) + a configurable raw-keyfile fallback (ZNH_ARCH_REPOS_KEYFILES=name=url), and the bulk run emits progressive [webui] stage lines (repo x/N) for live WebUI feedback + key import via keyserver WEB endpoint first (bypasses broken dirmngr), import-before-write, ONE final pacman -Sy (14 syncs -> 1) + nemesis_repo (erikdubois, verified from the upstream README) added to the catalog + arch-repos key import iterates known-good keyservers (pacman-key --keyserver list, dirmngr flush between attempts — kills the dead-SKS "Server indicated a failure" failures; strict 8/16/40-hex key-ID sanity; coderkun-aur catalog Key-ID typo fixed) + ALL Arch-family distros detect as pacman (expanded IDs + /etc/pacman.conf filesystem hint) + arch-repos non-Arch apply attempts are clear errors with distro-aware guidance (CLI rc=1 + WebUI always-visible Arch-only card + badge-click explanation) + enable-all bulk setup (--import-keys auto key import + smart per-repo failure handling) + per-repo SigLevel choices in CLI/WebUI + arch unofficial repo manager with hard safety checks + Arch-only WebUI (enable/disable + health + auto-disable failsafe) + notifier dedupe + stale-cache guard + copr-search TUI + media-repos all-distro + changelog title+message view + universal Flatpak remotes + dashboard + diagnostics + hardened self-update + turbo/rollback hygiene
+#       VERSION 108 - Enterprise Edition: MY TOOLS ON-OPEN PROBE (the user-approved v107 follow-up '1' — the first improvement suggestion: rolling users want the vfio update check wired into the SMART UPDATE flow so it runs on BROWSER OPEN, not only on the 30-minute verify timer). WHAT CHANGED: (1) the Check 55 worker znh_my_tools_vfio_check now EXPORTS its fresh probe results (ZNH_MY_TOOLS_PROBE_ED/_REF/_UPD globals) so the 'vfio status --probe --json' answer reflects the LIVE upstream even when the state file cannot be written (a non-root dashboard server); a probe that fails leaves them empty and the status falls back to the persisted state. (2) a new read-only auth-gated GET /api/my-tools/vfio/probe endpoint runs '--my-tools vfio status --probe --json' SERVER-SIDE (35s timeout) through the helper's own check + DEDUP'd notification machinery. (3) the My tools drawer JS now fires ONE background probe per dashboard open (fire-and-forget, before the per-cycle local fetches): the drawer state line turns fresh the moment the dashboard is opened, and the drawer footer documents it. Validation: the v107 sandbox harness extended — the probe-globals path + the fresh-values-in-JSON assertion both green; bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; regressions + smoke tests skipped per the rule.) — v107 MY TOOLS (vfio — DOWNLOAD-FROM-GITHUB EDITION MANAGER (the user's ask: a new 'My tools' section whose tools are NEVER baked into this helper — they are downloaded fresh from their upstream GitHub repositories at install time and run as EXTERNAL commands; first tool: vfio, the multi-vendor GPU passthrough helper at github.com/FreddeITsupport98/VFIO-passthrough, verified live 2026-12-18: main branch = one self-contained bash script 'vfio.sh' with SCRIPT_REVISION R130 + its own --install-self/--uninstall-self; latest release = tag v9 with a vfio.sh release asset. EDITIONS (the user's choice, remembered in the new ZNH_MY_TOOLS_VFIO_EDITION config key): rolling = the main branch tracked by git COMMIT SHA (always latest; fetched commit-pinned so the validated bytes are exactly the probed commit) and stable = the latest GitHub RELEASE (tag + release-asset download; the default). THE MODULE (--my-tools [list|vfio [status [--probe] [--json]|install [--edition rolling|stable]|update|remove] [--dry-run] [--yes]): 'list' prints the managed tool catalog read-only; 'vfio status' reads the local state JSON and prints the installed edition/ref/SCRIPT_REVISION + update-available flag (--probe forces a LIVE GitHub-API probe that refreshes it; --json emits machine-readable JSON for the WebUI); 'vfio install' resolves the edition (--edition > remembered config > stable), probes the newest upstream ref, prints the full plan, confirms (VFIOINSTALL phrase interactively / --yes non-interactively), downloads the exact script for that ref into the safe managed cache (/usr/local/lib/zypper-auto/my-tools/), sanity-checks it (shebang + plausible size + bash -n + SCRIPT_REVISION marker + --install-self support — a truncated/HTML-error page or non-bash file is refused BEFORE anything is written), prints the DOWNLOAD COMPLETE banner explaining that the tool's OWN 'vfio --install-self' will now run as an EXTERNAL command and deploys the linked 'vfio' command system-wide, runs it (elevated via the module's sudo-aware helper), VERIFIES the 'vfio' command is actually linked afterwards (command -v vfio / the ZNH_MY_TOOLS_VFIO_BIN hook), and persists edition/ref/revision/sha256/installed_at in /var/lib/zypper-auto/my-tools-state.json (the atomic tmp+rename+chmod-644 state pattern); 'vfio update' is the same flow for the remembered edition — an unchanged upstream is an honest no-op (and a changed edition choice switches editions); 'vfio remove' runs the upstream's OWN --uninstall-self (external) then drops only the helper's own cache + state. UPDATE TRACKING: verification CHECK 55 (TOTAL_CHECKS 54 -> 55; network-gated + heavy-check-gated like Check 54) probes the vfio upstream for the chosen edition on the verify schedule, refreshes the state's update_available/update_ref fields, and sends a DEDUP'd desktop notification ('My tools: vfio update available — <edition> <installed> -> <upstream>') — once per changed ref, a cooldown reminder while the same update waits, a resolved notice when it clears, and fully off via VERIFY_MY_TOOLS_NOTIFY_ENABLED=false / paced via VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS (both new config keys with the full 6-surface wiring: defaults + schema + template + validators + missing-key marks + descriptions + debug prints). WEBUI: a new 'My Tools' drawer titled 'My Tools (downloaded from GitHub, run as external commands)' right after the Arch repos drawer — a live vfio state line fed by the new read-only /api/my-tools/vfio endpoint (local state only, the same pattern as /api/arch-repos/list), an edition select (stable/rolling) + Install button routed to the per-edition allowlisted quick actions (VFIOINSTALL phrase; the explain text carries the full download-complete -> --install-self -> linked vfio command explanation), Update (VFIOINSTALL), Check for update (read-only live probe), and Remove (VFOREMOVE) buttons; the state re-fetches on every dashboard data cycle. UNINSTALLER (always-updated rule): removes the helper's own state file + notify state + the empty-only cache dir; the DEPLOYED vfio tool is intentionally KEPT (the repo convention, like arch repos) with the manual-removal hint 'sudo vfio --uninstall-self' / '--my-tools vfio remove'; the dry-run list documents it. COMPLETIONS: --my-tools added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (list/vfio subcommands + flags). SANDBOX HOOKS for tests (never set in production): ZNH_MY_TOOLS_DIR, ZNH_MY_TOOLS_STATE_DIR, ZNH_MY_TOOLS_VFIO_API, ZNH_MY_TOOLS_VFIO_RAW, ZNH_MY_TOOLS_VFIO_BIN, ZNH_MY_TOOLS_SUDO_MODE=never. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED harness drove the ACTUAL module functions offline (fixture GitHub-API JSON + a stub vfio.sh with a working --install-self honoring the env hooks): rolling + stable fetch/parse, sanity-check refusals (truncated/non-bash/no-marker files), the full install flow with the download-complete explanation + linkage verification + state persistence, edition switching, update detection (old vs new ref) + dedup'd notify, and the remove flow; regressions + smoke tests skipped per the rule.) — v106 ARCH REPOS PACMAN-CONFIG PERMISSION FLOOR (the user's report: every pacman config file the helper writes must stay WORLD-READABLE — /etc/pacman.conf and every file the helper writes under /etc/pacman.d/, including the managed Include file ZNH_ARCH_REPOS_INCLUDE_FILE (/etc/pacman.d/zypper-auto-repos.conf) — required mode 0644, owner root:root, set EXPLICITLY at write time (chmod 0644 + chown root:root right after the write), never trusted to the script's umask 077 which leaves these files 600/root-only. REASON: makepkg and the AUR helpers (paru, yay) run pacman as a NORMAL user and must read pacman.conf and all its Include files — a root-only file makes every user-level pacman fail with "config file ... could not be read: Permission denied", breaking all AUR builds. Same bug class as the v102 libzypp cache umask fix, but on the pacman side; the write is wrapped the same way (the permissive mode forced for exactly this file). ROOT CAUSE: the global umask 077 leaked into EVERY pacman-config write the arch-repos module makes — all FOUR atomic python rewriters (remove_section's per-section remover, the v82 include-file migration mover, the v105 nosig-all/nosig-off rewriters) create their tmp file 0600 root-only and os.replace it over the live config, so one helper run could leave BOTH pacman.conf and the include file root-only. THE FIX: (1) every write_atomic() (and remove_section's inline atomic write) chmods the tmp file 0644 + chowns it root:root (best-effort, skipped when not running as root so fixture/test runs stay user-owned) BEFORE the atomic rename — the live file never exists root-only even for an instant; (2) the new znh_arch_repos_force_world_readable bash helper (chmod 0644 + chown root:root, sudo-aware, fixture-mode-aware, never fatal) runs right after EVERY bash-level write: the include-file creation (which previously only chmod'd), the single Include-line append into pacman.conf, every managed-stanza append (znh_arch_repos_append_block), and EVERY cp -a rollback restore (cp -a preserves the BACKUP's mode — a backup taken from an already-broken 0600 file would otherwise re-impose the root-only state); (3) znh_arch_repos_ensure_include re-applies the floor to BOTH files at the end of EVERY run — even the fully-idempotent no-op wiring pass — so a 0600 state left by an older helper run self-heals on the next enable. EXCEPTION (enforced in BOTH the bash helper and the python writers): never apply 0644 to /etc/pacman.d/gnupg — that directory must stay 700 for keyring security, so the keyserver-repair writes (gpg.conf/dirmngr.conf) keep their restrictive modes. Everything else the helper creates (logs, configs, state files) keeps the restrictive umask 077. BONUS BUG FOUND + FIXED DURING THE WORK (caught live by the v106 sandbox harness): the v82 migration mover's section_re regex was MISSING its character-class bracket — the pattern opened with an escaped literal open-bracket but never OPENED the [A-Za-z0-9._-] class, so it parsed as literal '[', then literal A-Z a-z 0-9 characters, any-char, '_', one-or-more '-', ']' — and matched NO section line; body_sections was ALWAYS empty and the mover exited 3 ("nothing to migrate") on every pre-v82 config: the one-time migration NEVER moved a stanza (invisible because both config locations are always read, so repositories kept working; the bash trigger greps and the nosig-restore rewriter's section regex were correct all along — only this python pattern was malformed since v82). With the class bracket restored, the harness migration round-trip proves the mover finally migrates (managed stanza moved OUT of pacman.conf INTO the include file, both 0644). Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED umask-077 harness ran every touched writer against fixture pacman.conf/include files and asserted 0644 on both after apply/remove/migrate/nosig-on/nosig-off, the gnupg guard (a /etc/pacman.d/gnupg-path fixture keeps its 0600), and the bash floor helper's gnupg skip + heal of a pre-broken 0600 file — 35/35 checks green; regressions + smoke tests skipped per the rule.) — v105 ARCH REPOS ZERO-SigLEVEL MODE (the user's ask: 'i want that imports all repo with zero siglevel ... add that next to Enable all + import keys with somthing like red button with explaanantio it might be security risk use it to disable and also make it to enable if user chouces. when disable add all usnigned repo as whole not repo left. att that to webb ui': new --arch-repos nosig-all (alias insecure-all) + nosig-off (alias secure-restore) subcommands, exposed in the WebUI drawer as a RED 'Enable ALL — no signature checks' button right next to 'Enable all + import keys' and an always-on-while-active red banner with a 'Restore signature checks (safe)' button). WHAT nosig-all DOES (exactly the user's spec, verified from pacman.conf(5) semantics — a repo-level SigLevel overrides the global one, so EVERY override must go): (1) the GLOBAL [options] block gets SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never (the user's exact recipe — pacman -U / local-file installs are unchecked too); any existing originals are commented out with the '#ZNHNOSIG ' restore marker and the new lines carry '#ZNHNOSIG-ADDED' companion markers; (2) every per-repo SigLevel line in BOTH config locations (pacman.conf + the v82 include file) is commented out with the same marker — managed stanzas, user-added sections, ALHP, everything: NOTHING stays checked; (3) EVERY catalog repository with a stored https URL is enabled — signed AND unsigned alike, not one URL-bearing repo left out ('not repo left'), sections written SigLevel-LESS (the global Never governs; writing a per-repo SigLevel would OVERRIDE it back on), no key imports and no key confirmations (moot under Never), ALHP skipped unless its user-installed mirrorlist exists; (4) ONE final pacman -Sy validates the run — a named failure means the HOST is unreachable (no key stalls possible), that repository is rolled back individually while the global mode STAYS (it is the mode, not a per-repo state); (5) the HTTPS-only failcheck (FC2) STAYS — transport security is a floor, not a signature question (the ada http:// row is still refused); (6) full state logging (per-repo 'enabled (nosig mode)' + a 'siglevel nosig-enabled' entry) + timestamped backups of both files before ANY change (the rewriters are atomic: tmp + rename). THE CONFIRMATION MODEL: the biggest security explanation the module has ever printed (signatures off for EVERYTHING pacman installs — the OFFICIAL repositories included, plus pacman -U; a MITM/hostile mirror can deliver arbitrary code as any package undetected) + the NOSIGALL phrase interactively / --assume-yes --nosig-accepted non-interactively (a dedicated flag so scripts cannot drift into it); dry-run prints the exact [options] rewrite + the per-repo commenting + the target list. WHAT nosig-off DOES (the user's 'make it to enable if user chouces' — the toggle back): un-comments every '#ZNHNOSIG' line (the user's OWN SigLevel values return VERBATIM), removes the ADDED Never pairs, guarantees an active [options] SigLevel (pacman's stock default 'SigLevel = Required DatabaseOptional' written when no original was recorded), and re-inserts the class-appropriate SigLevel into managed sections nosig-all wrote without one (signed -> PackageRequired, unsigned -> forced PackageOptional — exactly what a normal enable writes, via a name=SigLevel map passed to the restore rewriter); the enabled repositories STAY enabled (it restores CHECKING, not the enablement state); the post-restore pacman -Sy lists expected key debt (signed repos enabled without key imports now need them) with the three fixes (enable-all --import-keys / key-doctor / disable) as a WARN, never a failure — the restore is the SAFE direction and stays put. SAFETY NETS: list --json gains siglevel_mode (never|default, probed from the live [options] by the new znh_arch_repos_siglevel_mode) so the WebUI banner is always truthful; the UNINSTALLER detects the active mode (never + markers, both files) and runs the restore AUTOMATICALLY before removing the helper binary — a global Never must never silently survive the helper (manual instructions printed if the auto-restore fails); normal enable-all warns when the mode is active (its per-repo SigLevel lines would override the global Never back ON for those repos). WEBUI: the red data-qa='arch-repos-nosig-all' danger button (full risk in the tooltip, NOSIGALL confirm via the allowlisted quick action) + the JS-rendered banner (siglevel_mode=never) with the wired 'arch-repos-nosig-off' restore button (NOSIGOFF) + the drawer intro paragraph documents both; the API allowlist (still 100% derived from the helper's own catalog/CLI) gains the two entries with 40-minute / 10-minute timeouts. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + py_compile of the embedded dashboard API; a SANDBOXED round-trip harness ran the actual python rewriters against fixture pacman.conf/include files (stock -> apply -> assert [options] Never trio + every per-repo SigLevel commented with markers + SigLevel-less managed sections -> restore -> assert the file is BYTE-IDENTICAL to the original fixture + a fixture with no original [options] SigLevel gains the stock default); regressions + smoke tests skipped per the rule (the nosig rewriter round-trip + syntax checks ran as checks).) — v104 ARCH REPOS WIKI CATALOG EXPANSION (the user's ask: 'expand on arch repo in uni script via webbui' — the WebUI drawer renders the catalog from the localhost API, so the 20 new rows land in the WebUI automatically; every new URL/Key-ID was VERIFIED before shipping: the live wiki page was fetched + re-parsed 2026-12-17 and every new host was PROBED with real db-file GETs, never guessed). THE 20 NEW ROWS (the 19-row user batch + the one live-wiki entry the catalog was missing): (1) AniNIX (open-source cybersecurity research, maat.aninix.net — the whole AniNIX stack answers 503 right now, noted in the row; the FC9 validation rolls the enable back cleanly until the host returns), (2) archstrike (security/pentest — mirror.archstrike.org unreachable from the probe host while archstrike.org itself is up; the note points at their Mirrorlist Generator for a live mirror), (3) g14 (ASUS ROG/TUF laptop support — g14.db live-probed HTTP 200; the note records that the wiki REPLACED its section with ogc on 2026-08-25 and points at the ogc row), (4) condor (CondorCore/Wazuh-SIEM: the wiki-era aur.centauricorex.net/$arch layout 404s — the row uses the upstream strap.sh's REAL [condor] section at https://aur.centauricorex.net/$repo/$arch (condor.db + the second condor-enterprice db both probed 200) and the condor-keyring PACKAGE (strap.sh trust key E5616555DD4EDAAE, wiki-era Key-ID 3CA0B9DF1BE7CE09) — the v80/v83 KEYRING-PACKAGE chicken-and-egg flow is extended to condor-keyring in all FOUR case lists (znh_arch_repos_import_key, the pre-loop sync skip, the in-loop already-enabled key heal, the _area_kg_pkg write-first flag); the row is named 'condor' because the pacman section name IS the db filename — a [condorcore] section would request condorcore.db (404, verified live) and fail FC9 forever), (5)+(6) dkp-libs + dkp-linux (the wiki devkitpro section now ships exactly these two concrete sections — both dbs probed 200 via the Cloudflare redirect to pkg.devkitpro.org, key F7FD5492264BB9D0 from the live wiki; the devkitpro row note now points at them AND carries the wiki's 'synchronizing this repository may lead to ban' warning), (7) justpkg (dvzrv's CURRENT repo — the one live-wiki entry (added there 2026-11-27) the catalog was missing; the key ships in the official archlinux keyring, nothing to import), and thirteen URL-less archived rows — archzfs-kernels, ashleyis, catalyst, catalyst-hd234k, city, coderkun-aur-audio (note carries the v85 unobtainable-key warning from its parent repo), disastrousaur, dvzrv (note points at justpkg), ear, eatabrick, eschwartz, fusion809, gryffyn — all 'see the wiki page' rows whose notes say they are OFF the live wiki page and where to find the URL. ROW UPGRADES: ogc now carries the live-verified Server (pacman.opengamingcollective.org, ogc.db probed 200) + Key-ID F79100EF8C802DAB81C323BB8EEA5962FE510E19 from the live wiki (it is the g14 successor — ASUS Linux + Open Gaming Collective); the catalog header comment documents the v104 EXPANSION POLICY (entries the live wiki has removed stay carried, wiki-verified from the revision that listed them + live-probed, every note says so). BONUS BUG FOUND + FIXED DURING THE WORK: --probe-urls NEVER expanded the $repo/$arch template variables — every templated catalog URL (alerque, arch4edu, archlinuxcn, chaotic-aur, condor, ...) was probed with a LITERAL '$arch'/'$repo' path (e.g. arch.alerque.com/$arch/alerque.db) and false-flagged [URL DEAD]; the probe list is now built through znh_arch_repos_expand_url exactly like the status reachability check. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed catalog harness verified every row parses (5 fields, unique names, hex keys exactly 8/16/40 chars, stored URLs https-only, alphabetical order preserved) + the probe expansion; regressions + smoke tests skipped per the rule.) — v103 SNAPPER NUMBER-CLEANUP PREVIEW FIX (the v101-session observation + the user-approved follow-up ('ok do it'): the Snapper cleanup preview's [number] block counted cleanup=number rows and subtracted the NUMBER_LIMIT max — on this box it claimed 'oldest 5 may be removed' from 16 snapshots while the REAL snapper algorithm deletes NOTHING, because the pair #158/#159 straddles the boundary (post #159 survives via the 5th NUMBER_LIMIT_IMPORTANT slot and snapper never splits a pre/post pair). SEMANTICS VERIFIED FROM SOURCE, not guessed (snapper 0.13.1, the installed version — client/cleanup.cc, NumberCleaner::calculate_candidates + the Cleaner filter chain): (1) keep-counting is PER-SNAPSHOT — every pre and post consumes one NUMBER_LIMIT slot (a pair is NOT one unit), newest first; (2) important=yes snapshots are additionally kept via a SEPARATE NUMBER_LIMIT_IMPORTANT counter and can survive past the normal limit while important slots remain; (3) beyond-limit candidates are then protected by NUMBER_MIN_AGE and by the PAIR RULE — filter_pre_post drops any pre/post candidate whose partner is NOT also a candidate, so a pair straddling the limit boundary is never split (the old preview knew about NEITHER pairs NOR the important allowance); (4) with range limits ('2-10') the first pass models the MAX bound and only the quota/free-aware second passes (SPACE_LIMIT/FREE_LIMIT pressure, quota required) delete further toward the min bound. THE FIX: the [number] preview now MODELS the real algorithm end-to-end from snapper's CSV — the preview list call gained the userdata column (important=yes detection), per-snapshot keep-counting with NUMBER_LIMIT max + NUMBER_LIMIT_IMPORTANT max (snapper defaults 50/10 when unreadable), min-age protection via a lexicographic ISO-date cutoff (GNU date; skipped gracefully when unavailable), the pair-atomic deletion filter exactly like filter_pre_post, honest candidate lines that show PAIRS as units ('#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]') with per-stage counts (beyond-limit / min-age-protected / pair-protected / final) and NOTE lines explaining the counting + pair semantics and the range-limit second pass; __znh_get_number_limit_max gained a KEY parameter (NUMBER_LIMIT_IMPORTANT) and the new __znh_get_number_min_age helper reads NUMBER_MIN_AGE. LIVE-TESTED in an isolated read-only harness against the real root CSV BEFORE shipping (the awk byte-identical to the shipped one): live defaults (limit 10 / important 5; 16 number snapshots, 6 important) => 1 beyond-limit / 0 min-age / 1 pair-protected => 0 removals — the honest no-op the old preview lied about; synthetic over-limit (6/2) => 8 pair-aware candidates listing both members of each pair with partner IDs; aggressive (4/1) => the pair rule correctly protects pre #281 while its post #282 survives via the important slot and complete pairs pass through; end-to-end after deploy: 'snapper cleanup number' prints the honest preview and deletes nothing (rc=0).) — v102 CACHE-FRIENDLY UMASK FOR HELPER-RUN PM COMMANDS (the user's live report + diagnosis round: 'sudo opi virtio' printed 'Error building the cache: [home_Kernalix7|https://...] No permission to write repository cache. ... Warning: The repos listed above have no local cache and will be ignored for this query.' — the v101 diagnosis proved the message is opi's OWN design (opi as root deliberately drops its local zypper search to user 'nobody' to dodge rpmdb locks), the repo is healthy (HTTP 200, key OK), and the repo was NOT added by the helper — BUT the helper was the WRITER of the root-only cache: the main script runs with umask 077 for log/config privacy, libzypp writes its REPO METADATA CACHES (/var/cache/zypp/{raw,solv}/<repo>) with the invoking process's umask, and the live evidence nailed it — the 20:00 verify-timer run rebuilt home_Kernalix7's cache as 0700/0600 root-only while the downloader service's systemd-0022 runs kept every OTHER repo world-readable 0755, so opi's nobody-search could read all other repos and skipped exactly this one). THE FIX: a new znh_run_umask022 subshell helper (umask 022 for exactly one command — a subshell so the parent's restrictive 077 is untouched no matter the exit code, and it works with shell functions, no exec) wraps every CACHE-WRITING PM command the helper runs as root: the verification flow's verify_pm_refresh (all three zypper refresh modes force/gpg-force/quiet + dnf makecache), the repo-key-doctor's per-repo verification (zypper -n refresh -f <repo> + the dnf makecache fallback), the media-repos setup (the opi codecs call, the Packman Essentials zypper addrepo/refresh/install trio, the dnf makecache Step 6), the libheif-freeworld self-heal (probe + install, which run on the verify schedule), and znh_install_package_via_system_pm's zypper/dnf arms (dependency installs auto-refresh autorefresh=1 repos). The DOWNLOADER script additionally pins umask 022 at the top (it only creates repo caches + status/log files under root-owned dirs; this also matches systemd's effective 0022 for the service, so behavior is unchanged there while manual runs from restrictive shells are now covered). Repo caches contain PUBLIC repo metadata (no secrets) — only the PM commands get 022; everything else the helper creates (logs, configs, state files) keeps the restrictive 077. LIVE-TESTED on this box: a forced refresh of home_Kernalix7 through the new deployed helper path rewrote its solv/raw cache as 0755/644 world-readable, and the opi-equivalent nobody query (sudo -u nobody zypper --no-refresh se -sx -t package virtio-win) then ran WITHOUT the 'No permission' error — the opi warning is gone, and future verify-cycle rebuilds stay readable. — v101 SNAPPER CONFIG ENUMERATION FIX (the user's live WebUI Snapper cleanup job log: '== Snapper config: Konfiguration ==' with THREE EXECUTE_GUARDED FAILURE blocks — 'snapper --no-dbus -c Konfiguration cleanup empty-pre-post/timeline/number' each exiting rc=1 with 'Konfigurationen Konfiguration hittades inte.' — plus a phantom '- Config: Konfiguration (snapshots: 0)' row in the BEFORE/AFTER lists, while the REAL root config cleaned fine). ROOT CAUSE (same locale-blindness class as v99): snapper LOCALIZES its table output — on this sv_SE.UTF-8 box 'snapper list-configs' prints the header 'Konfiguration | ...' instead of 'Config | ...' — and __znh_snapper_list_config_names' awk skip only matched the English header word, so the Swedish header CELL leaked through as a PHANTOM config name. The phantom then flowed into every consumer: the snapshot inventory (0 rows, '(could not read snapshot list)'), the removal preview, and the cleanup algorithm loop (3 guarded failures per run, forever, because the config does not exist). THE FIX, three independent guards: (1) list-configs now runs under LC_ALL=C (deterministic English header — the same machine-parsed-locale rule as v99); (2) the awk header-word skip also accepts the localized spellings (konfiguration/configuration) as a belt for environments where LC_ALL cannot apply; (3) EVERY enumerated name is validated against /etc/snapper/configs/<name> — a real snapper config always has that file — and invalid names are dropped with one log_warn instead of three EXECUTE_GUARDED FAILURE blocks. In addition the cleanup flow itself got an independent second existence check where the configs array is built (defense in depth for force-prune/deep-clean hunter too), and the NOTIFIER's check_snapshots got the same class fix: list-configs under LC_ALL=C, header skip in any locale (config/konfiguration/configuration + separator rows), and the config name now parsed from COLUMN 1 (the old code read parts[1] — the SUBVOLUME — so root_config could never become True; message-selection only, but wrong). LIVE-TESTED on this box: the enumeration returns exactly 'root', and a full non-interactive 'snapper cleanup all' run shows NO Konfiguration anywhere — no phantom rows, no EXECUTE_GUARDED failures, only '== Snapper config: root =='. — v100 NOTIFICATION PACKAGE PREVIEW (the user-approved v99 follow-up: the 'Including: <package names>' line was missing from the Updates-Ready notification because the downloader's preview ran WITHOUT --details — the compact summary carries no package list, so PREVIEW= came back empty). THE FIX: (1) the downloader's zypper preview now runs 'dup --dry-run --details' (all THREE copies: the main script, the embedded PM runtime, and the DLSCRIPT inline fallback) so the per-package table is captured; the notifier's fresh-preview argv + inline fallback get --details too. (2) THE KEY DISCOVERY (verified live): in NON-TTY redirects zypper renders the --details table in a VERTICAL layout — each record on 5 lines where ONLY the package-name line is UNINDENTED (name / 'old -> new' / arch / repo / vendor; the repo line can be a LOCALIZED label from the .repo files, e.g. 'Huvudförrådet (OSS)', so indented lines are never names) — while the old extractor only understood the PIPE layout ('name | old | new | arch | repo') of wide-terminal / PTY runs. znh_pm_extract_preview_packages_from_preview (both copies) now parses BOTH layouts: pipe rows as before, and vertical package sections entered on 'The following ... packages' headers (PRODUCT sections skipped), with blank lines closing tables, unindented lines taken as names (trailing spaces trimmed), dedup + max cap unchanged. (3) the snapshot extractor (both copies) gained a third fallback for the vertical layout — in non-tty the product record prints 'The following product is going to be upgraded:' / 'openSUSE Tumbleweed' / '  20261117-0 -> 20261119-0' on SEPARATE lines, which the line-based primary regex cannot span; the fallback greps the 3-line product window for the '-> YYYYMMDD-N' transition. LIVE-TESTED on this box after a full install: a fresh downloader run captured the full table (English via v99's LC_ALL=C) and the summary query returned PREVIEW=<first package names> with PACKAGE_COUNT intact, and the notifier notification now carries the 'Including:' line. — v99 LOCALE-PROOF UPDATE DETECTION (the user's live report: 'Your system is already up to date. on tumbleweed show same but on zypper dup it shows there are updates'). ROOT CAUSE (verified live): the system locale is sv_SE.UTF-8, so every root/systemd-driven zypper run prints LOCALIZED output ('109 paket att uppdatera' / 'Inget att göra.') while the ENTIRE helper-side parse chain is English-only ('N packages to upgrade' / 'Nothing to do.') — the downloader's preview-count extraction grepped the Swedish output for the English phrase, extracted 0, and the notifier then announced 'No updates found / Your system is already up to date.' while the dry-run cache actually held 109 pending updates (the live cache proved it: 109 packages, 371.6 MiB, all downloaded). THE FIX: every MACHINE-PARSED zypper invocation now runs with LC_ALL=C for deterministic English output — (1) the downloader script (export LC_ALL=C covers refresh, dup --dry-run preview, dup --download-only, and every classifier/extractor grep: network/lock/benign/solver markers, package count, download size, snapshot, preview packages); (2) the PM runtime's notifier-preview argv (pkexec env LC_ALL=C zypper --non-interactive dup --dry-run — pkexec strips the environment, so LC_ALL must travel through env) used by the notifier's fresh previews (stale-cache guard, downloads-complete verification, conflict detection); (3) the notifier's inline fallback preview command (same env prefix); (4) the Rocket/WebUI preview + update commands (env LC_ALL=C — their job logs are greped for 'nothing to do', conflict markers and progress keywords, and the WebUI no-updates detection); and (5) the run-install helper's 'zypper ps -s' (greped for the English 'running processes' service-restart marker). The USER'S interactive runs (the wrapper's terminal dup) KEEP the user's locale — but the wrapper's optional-updates skip now also accepts the Swedish nothing-to-do phrasing ('Inget att göra') so it still skips correctly on localized output. LIVE-TESTED end-to-end on this box after a full install: the regenerated downloader produced an ENGLISH dry-run cache with the real pending count in the header, the notifier's parse chain returned the 'Updates Ready to Install' verdict with the correct package count (109), and the PM runtime query returns the env-prefixed argv. — v98 REBOOT-DETECTION FIX (found live while checking the user's kernel: 'zypper needs-reboot' answered 'not a built-in command' with rc=2 — it is the dnf-compat SUBCOMMAND name from the optional zypper-needs-restarting plugin; the real zypper BUILT-IN is 'zypper needs-rebooting', exit 102 = ZYPPER_EXIT_INF_REBOOT_NEEDED, 0 = not needed, verified online against the zypper man page + openSUSE sources and live on this box). ALL THREE reboot call sites called the wrong name with inconsistent rc interpretations (the wrapper treated rc0 as required; check_reboot_required + the API python treated rc1 as required): (1) the zypper-with-ps wrapper's __znh_pm_needs_reboot ALWAYS read 'no reboot required' here (plugin missing -> rc=2 -> false negative whenever a reboot was actually needed); (2) check_reboot_required (dashboard 'Reboot Required' status) fell through to a loose kernel heuristic that compared the rpm NVRA '7.3.4-1.1.x86_64' against uname '7.3.4-1-default' — a PERMANENT FALSE 'reboot required' on this box even while running the newest kernel; (3) the dashboard API python _reboot_required fell through to marker files -> always False. THE FIX, on every surface: call 'zypper needs-rebooting' (works unprivileged) — rc 102 => reboot required (definitive), rc 0 => libzypp saw no reboot flag BUT a rolling release can install a kernel without setting them, so a NEW kernel-comparison fallback still runs before concluding 'no reboot'; any other rc => straight to the fallback. The fallback (new znh_kernel_reboot_pending / __znh_kernel_reboot_pending / _kernel_reboot_pending, bash x2 + python) compares the RUNNING kernel against the NEWEST installed kernel of the same flavor, deriving each installed kernel's uname release from the FILE LIST of the kernel RPM (each kernel package owns /usr/lib/modules/<uname-r>/... — usrmerge records the canonical /usr path while /lib is a symlink; the extraction accepts both) so the comparison always uses identical uname format (rpm %RELEASE differs cosmetically: rpm 7.3.4-1.1 ships 7.3.4-1-default) and never trusts stale /lib/modules dirs — the usrmerge path detail was caught live: the first sed draft anchored ^/lib/modules and matched NOTHING on this box. LIVE-TESTED with extraction harnesses on all three surfaces: real system (running 7.3.4-1-default = the newest installed) => CURRENT / NO REBOOT everywhere (python False), and a faked running kernel of 7.3.3-1-default (still installed here, older than 7.3.4) => KERNEL PENDING / REBOOT REQUIRED everywhere (python True) — exactly the post-dup reality the old code reported wrongly in BOTH directions. — v97 TUMBLEWEED 'zypper up' BLOCK (the user's ask: 'make sure to put block on zypper update to block it and give via cli and webbui explain why block is present for tumbleweed is used for zypper dup command instead in that is bad practise'): the zypper-with-ps wrapper now REFUSES 'zypper up' / 'zypper update' on rolling openSUSE (Tumbleweed + Slowroll, detected via /etc/os-release ID/VARIANT_ID) with a full CLI explanation — Tumbleweed moves in full SNAPSHOT CHAINS and the only officially supported way between them is 'zypper dup' (dist-upgrade); 'zypper up' does a PARTIAL upgrade (skips vendor/arch changes, can split dependency chains across snapshot boundaries, can leave the system in a mixed unsupported state — the classic 'fixed it by running dup afterwards' scenario) — and points at 'zypper dup' as the command to run (which through the same wrapper also gets service-restart checks, reboot detection, optional Flatpak/Snap/Soar/brew/pipx updates and duplicate-RPM cleanup). The guard handles global flags before the verb (--non-interactive update), fires BEFORE the update flow, and covers every surface that routes through the wrapper: the fish zypper function (update/up already in its routing list), the bash/zsh aliases, the fish sudo handler ('sudo zypper up'), and direct invocations; known pre-existing gap: 'sudo zypper up' in bash/zsh bypasses (no sudo wrapper there, same as the post-update checks). Non-update commands pass through untouched. WebUI: the dashboard gains an explainer card ('Why zypper up is blocked on this system') rendered ONLY on rolling openSUSE at generation time, with the same reasoning + the dup recommendation; the install flow logs a one-line note on Tumbleweed so the block is visible at install time too. — v96 SUDOEDIT EDITOR PICKER v96 ADDITIONS (the user-approved follow-up to v95: a menu status view + a scripting list flag): (1) the interactive --set-sudo-editor menu gains an 's) status' option that prints the ACTIVE editor (read from the managed fish conf.d file, falling back to the .bashrc managed block), the persisted ZNH_SUDO_EDITOR config key, and whether both managed config files are present — then re-prompts; an out-of-range number now gets a one-line hint + re-prompt (bounded, 5 tries) instead of a hard exit, while empty/EOF and other non-numeric input still cancel immediately; the prompt shows the full option set [1-N/a/s]. (2) new --set-sudo-editor --list (alias: 'list') for scripts: the installed editor candidates on STDOUT one-per-line in smart-pick order (pipeable; rc=1 when no known editor is installed so scripts can detect it) with the status block on STDERR — backed by the same EARLY stdout/stderr fd swap the repo-key-doctor --json mode uses (before the startup banner, list printed on the saved fd 3 = the real stdout) so the banner/logs can never pollute the list. Help text documents both. — v95 SUDOEDIT EDITOR CHOICE FOR THE 'sk' ALIAS (--set-sudo-editor / --remove-sudo-editor; the user's ask: 'add this as optional editor chouce menu make also user chooce wich one should picked editor instead of kate' for fish AND bash + 'make button make them chouse what editor tey want to edit files in webb ui or flag with smart editor picker so it is easy for them'): sudoedit now uses a USER-CHOSEN editor instead of a hardcoded one — the interactive menu (run with no argument) lists every INSTALLED editor, GUI editors with a block/wait flag first (kate -b, kwrite, gedit, gnome-text-editor, xed, mousepad, pluma, featherpad, geany, code --wait, code-oss --wait, emacs) then terminal editors (micro, nano, nvim, vim, vi), plus an 'a) auto' smart-pick option (first installed editor from that order); a direct pick accepts any editor command and multi-word commands work even unquoted because the dispatch joins the remaining args (--set-sudo-editor kate -b == --set-sudo-editor "kate -b"); 'auto' goes straight to the smart pick; non-interactive contexts (WebUI quick action, piped runs) fall back config -> auto so nothing hangs. Persistence: new ZNH_SUDO_EDITOR config key with FULL 6-surface wiring (config template block + dashboard-schema string row with presets + both load_config validator passes (max 60 chars) + _mark_missing_key + the missing-key feature description + the debug print) and a WebUI Settings drawer row (advanced, presets + free entry). What gets written (an improvement over the naive echo >> config.fish recipe, which accumulates one duplicate line per run): fish gets a MANAGED conf.d file ~/.config/fish/conf.d/zz-sudo-editor.fish with 'set -gx SUDO_EDITOR "<editor>"' + 'alias sk \'SUDO_EDITOR="<editor>" sudoedit\'' (whole-file rewrite = idempotent); bash gets a MARKED block in ~/.bashrc between '# >>> zypper-auto-helper sudoedit editor (SUDO_EDITOR + sk) >>>' / '<<<' markers holding 'export SUDO_EDITOR="<editor>"' + 'alias sk="SUDO_EDITOR=\"<editor>\" sudoedit"' (the previous managed block is sed-removed first, so re-runs REPLACE it, never append duplicates); both files are syntax-checked after every write (fish -n on the conf.d file, bash -n on .bashrc) and a failed check rolls the write back; under sudo the files are chown'd back to SUDO_USER (SUDO_USER_HOME-aware like the installer). Uninstaller (per the always-update-the-uninstaller rule): --remove-sudo-editor removes the managed fish file, ONLY the marked .bashrc block (nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR conf key. The install flow applies a configured ZNH_SUDO_EDITOR right after the shell-alias step (or logs a one-line discovery hint). WebUI: two new allowlisted quick actions — 'sudo-editor' (no-arg = config/smart-pick, non-interactive-safe, needs_dash_user_env so the root job writes the DESKTOP user's fish/bash configs instead of root's) and 'sudo-editor-remove' (confirm phrase) — plus two buttons in the Quick Actions grid. Completions: the new flags added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (also backfilled --repo-key-doctor, which had been missing from all three). — v94 OPENSUSE/TUMBLEWEED KEY-TRUST FIX (caught live on a Tumbleweed install: every URL-keyed repo classified UNTRUSTED and the installer reported UNHEALTHY because openSUSE/SUSE rpm stores gpg-pubkey VERSION as the 8-hex SHORT key ID while Fedora stores the full 40-hex fingerprint — trust matching now goes through znh_repo_key_doctor_fpr_matches (full 40-hex | 16-hex long ID | 8-hex short ID, case-insensitive), verified live: insync UNTRUSTED->OK and google-chrome UNTRUSTED->ROTATED (a real vendor rotation) ->repaired; UNTRUSTED is now INFORMATIONAL and never fails verification (exit 3 from fix-all, WARN lines + a normal-urgency dedup'd notification, a separate 'untrusted' count in --json/state file, badge tooltip note); and a v94 keys cache archives every key the engine imports so repaired URL-only-key repos re-classify OK on the next scan (the rpmdb ID alone can never match their imported SUBKEYS — google-chrome was repaired yet still ROTATED before this; verified live: total=14 ok=4 attention=0 untrusted=0 after one fix-all) — v93 UNIVERSAL REPO KEY DOCTOR (new --repo-key-doctor engine: detects + repairs GPG signing-key problems for ANY RPM repo — scans every enabled gpgcheck=1 repo in /etc/yum.repos.d + /etc/zypp/repos.d, fetches each gpgkey URL, classifies OK / ROTATED (trusted primary, new subkeys — the vendor key-rotation case caught live on Warp's 2026-11-04 warpdotdev subkey rotation that broke warp-terminal transactions and offline upgrades) / RPMDB-DRIFT / MISSING-FILE / UNTRUSTED (a fetched key whose primary is NOT already trusted is refused — never auto-imported; --import-new is the explicit opt-in) / UNREACHABLE; repairs use a timestamped .bak backup, a Fedora-version-aware rpm import, a per-repo cache clean, and a functional makecache / zypper-refresh verification; subcommands status|scan|fix [repo-id]|fix-all|autoheal|rollback with --dry-run/--json/--yes/--import-new; --json emits machine-readable status and every run persists /var/lib/zypper-auto/repo-key-doctor.json for tooling; file-only-key repos are probed via their repomd.xml signature so vendor rotations are caught even without a gpgkey URL (the new STALE-KEY classification); autoheal is wired in as verification CHECK 54 (TOTAL_CHECKS 53 -> 54) so the periodic zypper-auto-verify.timer auto-detects + self-heals signing-key problems and fails verification on attention states; a Repo Key Doctor copy-to-run quick-action button was added to the WebUI commands section, a Repo Keys health badge (OK/ATTN/UNKNOWN/N/A, fed by the state file, self-updating on every periodic verify cycle) was added to the dashboard feature badges, --json now includes an escaped per-repo detail field, and the STALE-KEY hint names the rpm package that OWNS the key file with the one-command 'sudo dnf reinstall <owner>' fix; the Repo Keys badge is now CLICKABLE like Media Repos (green = info overlay, yellow = opens the fix quick action, gray = opens it too) backed by two new server-side quick actions (repo-key-doctor fix-all with the REPOKEYFIX confirm phrase + repo-key-doctor-status read-only); --flat emits NDJSON (one JSON object per repo, jq-friendly, implies --json); and verification Check 54 now sends a CRITICAL desktop notification naming the affected repos when attention states are found; repo-file variables ($releasever/$basearch/$arch/$contentdir, bare + braced) are now expanded in gpgkey paths and baseurls exactly like dnf — caught live on a Fedora 44 host where every stock Fedora/RPM Fusion/Terra repo classified MISSING-FILE because the engine treated RPM-GPG-KEY-fedora-$releasever-$basearch as a literal filename; the Check 54 attention notification is now DEDUP'd — once per changed repo set + a cooldown reminder + a resolved notice, with VERIFY_REPO_KEY_NOTIFY_ENABLED / _COOLDOWN_HOURS config keys and WebUI Settings rows, fixing a live ~100-popup spam storm from a persistent attention repo on the 30-minute verify timer) — v92 DESKTOP SHORTCUT SYNC (the user's ask: 'now make it synch with shortcuts' — the follow-up to the v91 port autopilot): the generated desktop shortcut now embeds X-ZypperAuto-Shortcuts-Version, and the Smart Update check rewrites the shortcut whenever the installed copy's marker differs from the generator's — the marker is the source of truth, so shortcuts always match the deployed helper (actions, DASHBOARD_PORT behavior, translations, icons) instead of relying on the fragile legacy content heuristics (kept as belt-and-braces; pre-marker files always rewrite); the Desktop-surface copy re-syncs whenever its own marker drifts from the master; a rewrite now prints a one-line sync note; and the notification 'Open Dashboard' action's last-resort URL fallback is PORT-AWARE (reads the dashboard-http.port file v91 writes on every server start, 8765 fallback) instead of a hardcoded 8765 URL that would 404 on a moved/pinned port. The main shortcut already launches 'zypper-auto-helper --dash-open' (port-correct by construction), which the regression now pins with a drift guard against hardcoded-URL Exec lines. New focused regression regressions/test_dashboard_shortcut_sync_regression.sh with SANDBOXED runtime fixtures: first call creates the shortcut + Desktop copy with the marker, a drifted marker (90) triggers a resync with the sync note, and an up-to-date call is a no-op. — v91 DASHBOARD PORT AUTOPILOT (the user's ask: 'create config for port choose i should auto pick free port that has not conflict it should detect that. auto or manually set' + 'it should detect if a app tries use port that dashboard have it should change automatic and give user notification about that'): new DASHBOARD_PORT config key — auto (the default) or a fixed 1024-65535 port, with full wiring (shell default + /etc/zypper-auto.conf template block + dashboard-schema string row with an 'auto' preset + load_config validator that falls back to auto with a config warning on typos + missing-key registration/doc + a Settings drawer row whose Custom... field accepts any port); every dashboard server-start path (the non-root --dash-open fast path, the root run_dash_open_only, and the --dash-bg background service) now resolves the preferred port from the config, and when another application already holds it DETECTS the occupying process (ss -lptnH best-effort pid/name), MOVES to the next free port (foreground 8765-8790; the BG service keeps its own 8791-8800 range), and sends the user a desktop notification with the new URL (notify-send as the desktop user, or sudo -u + the session bus when root) — a taken manual port falls back with a clear warning so a conflict never breaks the launch, and an all-ports-busy range is an explicit warning too; the localhost Settings API's CORS origin gate now accepts ANY localhost port (was the fixed 8765-8790 range — remote origins stay rejected) so a pinned DASHBOARD_PORT can never lock the Settings drawer out; and the WebUI 'Open Live URL' button builds its URL from location.port so it always points at the port the dashboard actually serves on. — v90 media-repos VERIFY-SCHEDULE SELF-HEAL + QUIET SKEW LOGS + SKEW-RESILIENT FFMPEG SWAP (implements all four v89 follow-up suggestions: the libheif-freeworld best-effort step now lives in the shared znh_media_repos_libheif_freeworld_heal helper that ALSO runs from the periodic verification — so the freeworld complement lands the moment RPM Fusion publishes the matching build, without waiting for the next --media-repos run — and it gained a QUIET resolvability pre-check (dnf install --assumeno under LC_ALL=C, locale-proof markers 'Problem:'/'Failed to resolve') so the known-skew state logs only a friendly WARN instead of a scary EXECUTE_GUARDED FAILURE banner (the user's ask after seeing the v89 log); the ffmpeg swap gained the same skew resilience — a failed swap retries via the documented plain 'install -y ffmpeg --allowerasing' form (verified online: unlike a skewed swap transaction it can NEVER remove ffmpeg-free without installing the replacement) and both Step 5 branches now verify 'rpm -q ffmpeg' afterwards so a skipped-but-successful transaction is an honest error; and scripts/syntax-check.sh now runs shellcheck at the documented repo standard --severity=warning, overridable via SYNTAX_SHELLCHECK_SEVERITY, so the suite preflight is green again instead of failing on the 17 pre-existing style-level notes in untouched legacy regions) — v89 media-repos RPM-FUSION SKEW-PROOF MULTIMEDIA GROUP (live-caught on the user's Fedora 44 host via the WebUI quick action: 'dnf5 install @multimedia' failed as a WHOLE transaction because RPM Fusion's libheif-freeworld-1.23.6 pins libheif = 1.23.6 while Fedora updates ships libheif/libheif-ffmpeg 1.23.7 — the classic recurring freeworld-lag skew, dnf5's own hint being --skip-broken; v89 retries the group with --skip-broken so one skewed package can no longer fail the whole run, RE-PROBES the freeworld GStreamer set to verify it actually landed (rc=1 if the resolver skipped it), adds a best-effort libheif-freeworld step (the HEIC H.264/HEVC complement; non-fatal while RPM Fusion lags, retried on every run until the matching build is published), and keeps the non-interactive fully-set-up no-op OFF while libheif is installed without its freeworld complement so quick actions self-heal the gap) — v88 media-repos INTERACTIVE OFFERS (the user's ask: 'it should ask if i want to enable/install' — caught live on the fully-set-up Fedora 44 host: the run showed 'Terra Mesa override : NOT ENABLED <-- did not ask' and exited with the no-op shortcut, so the OPTIONAL component was never offered; and 'ffmpeg-free (base build) : NOT INSTALLED <-- did not ask' read like a missing component when ffmpeg-free being ABSENT is the CORRECT state whenever the full-codec ffmpeg is in use — installing it would REPLACE the full build) — v88 makes the fully-set-up no-op shortcut apply ONLY to non-interactive runs (WebUI quick actions, scripts, piped stdin keep the fast no-op; the Mesa override stays opt-in only there), so interactive runs (and dry-runs) proceed through the idempotent flow and the optional Terra Mesa prompt is shown/previewed even when the standard set is complete, plus the best-effort final refresh steps; the ffmpeg-free probe line now labels its state honestly (NOT PRESENT — expected, the full-codec ffmpeg is in use / INSTALLED — will be swapped / NOT INSTALLED — the run installs the full-codec ffmpeg directly) + arch-repos NO DUPLICATE KEY RETRIES (the second webui-faster round; live-caught from the user's v85 Garuda run, 7m2s end-to-end: the run re-ran coderkun-aur's doomed ~75s capped-HKP import chain a SECOND time in the loop after the pre-loop sync had already failed it, and re-ran ~15s of redundant gpg finger/lsign calls per already-enabled repo) — v87 adds pre-loop failure memory (a repo whose key the pre-loop sync could not import is never retried in the loop; fresh enables fail fast WITHOUT a duplicate ~75s chain, already-enabled repos log the no-retry note), and the in-loop already-enabled key-sync branch now only installs KEYRING-PACKAGE keyrings (archlinuxcn/blackarch — an already-enabled section resolves their chicken-and-egg) instead of re-running the importer for every hex key the pre-loop pass just verified + media-repos FULLY-SET-UP FIX (live-caught on the user's own Fedora 44 host: running --media-repos printed 'Terra multimedia : MISSING' in the pre-run probe, then the idempotency shortcut declared 'already fully set up (RPM Fusion + Terra + codec set present)' and exited — because the shortcut never required the Terra MULTIMEDIA subrepo, so terra-release-multimedia was never installed on a release that HAS it (verified: dnf repoquery answers terra-release-multimedia-0:44-11.noarch); the fix makes the shortcut require the subrepo WHEN it is published for the release (a repoquery publishability check, same probe Step 2 already used; releases where it is not published keep the honest no-op, and dry-run treats it as possibly-published so the preview lists the 'would probe + enable' step instead of a false no-op) + arch-repos FAIL-FAST KEYS + PRE-LOOP KEY SYNC (the webui-faster round; live-caught from the user's v84 Garuda run: the blackarch keyring install failed rc=124 — its pacman -Sy burned the whole 90s budget on pacman's OWN auto-import of coderkun-aur's unobtainable key over the broken HKP path — because the blackarch install ran at target #8 while the coderkun key sync sat unrun at #14; AND the DB03... key is verified published NOWHERE: keyserver.ubuntu.com + keys.openpgp.org + keys.mailvelope.com all miss it and every upstream keyfile link is a dead 404, so the HKP keyserver loop burned minutes per unobtainable key) — enable-all --import-keys now key-syncs EVERY importable hex-key target BEFORE the loop (local pacman-key --add from the batch pre-fetched .arm files, so no module sync ever needs pacman's keyserver import at all), every HKP pacman-key --recv-keys attempt is capped (timeout 25 per keyserver — the uncapped loop dominated the bulk run's wall-clock), and every module pacman sync adds --ask=64 (verified from pacman's alpm.h: bit 6 = the IMPORT_KEY question and --ask INVERTS the matched default — the import prompt's default Y becomes an instant REFUSAL, so a sync-time import attempt of an unobtainable key — always futile since obtainable keys were already imported by the helper's web chain — fails fast with an attributed 'key unknown' db error instead of stalling for the full timeout window); the coderkun-aur catalog note now documents the live-verified unobtainable-key situation (keep it disabled until the maintainer publishes the key) + arch-repos PROCESS-TREE-SAFE SYNCS (live-caught on the Garuda VM: an enable-all run sat FROZEN at the '[webui] stage: arch-repos archlinuxcn (5/15)' stage line even though the 90s sync timeout had already fired — when timeout SIGTERMs pacman, an orphaned pacman-key/gpg child spawned by pacman's own db-key auto-import over the slow HKP path keeps holding the $(...) command-substitution output PIPE, and the capture waits on that orphan forever; classic orphan-holds-pipe) — new znh_arch_repos_pacman_sync helper routes EVERY module pacman -Sy (single-enable FC9 validation, bulk final validation, health, keyring-package installs) through one hardened path: output captured to a TEMP FILE (orphans cannot hold a file hostage), timeout -k 15 (SIGTERM then SIGKILL follow-up), LC_ALL=C (deterministic English wording for the attribution greps on every locale), --noconfirm (auto-answers the unknown-db-key import prompt with its default Y), rc reporting via ZNH_ARCH_REPOS_SYNC_RC for direct callers, and a dirmngr flush on timeout (rc 124/137) so a pinned keyserver state cannot poison later syncs + arch-repos KEY AUTO-IMPORT + BlackArch (live-caught from the user's Garuda run: a plain sudo pacman -Sy stalled on 'fel: coderkun-aur: nyckel DB03E36F7F2BD6C3EDBF30DDC1A4F1C3A5397243 är okänd / Importera PGP-nyckel?' — the maintainer ROTATED the signing key, the wiki Key-ID is stale, AND the Swedish locale hid the failure from the old error|fail greps) — the coderkun-aur catalog key fixed to the live 40-char fingerprint; enable-all --import-keys KEY-SYNCs already-enabled repos whose catalog key is missing (heals rotated keys; warn-only, the section stays); the keyring-package flow generalized + made idempotent via pacman -Q (archlinuxcn-keyring + blackarch-keyring); BlackArch (blackarch.org, verified from the official strap.sh: direct Server https://blackarch.org/blackarch/blackarch/os/$arch + blackarch-keyring package) added to the catalog with the same chicken-and-egg write-first handling; --ask semantics verified from pacman sources (the import-key question bit is 64 and INVERTS the default, so --noconfirm is the correct auto-import mechanism) + arch-repos INCLUDE-FILE HYBRID (the user's idea) — every managed repository stanza now lives in /etc/pacman.d/zypper-auto-repos.conf and pacman.conf only ever carries ONE managed Include line for it (verified from pacman.conf(5): Include files can contain repositories; written once, idempotently); pre-v82 managed blocks in pacman.conf are auto-MIGRATED into the include file on the next enable run (python mover + pacman-conf --repo-list before/after validation with full restore on any mismatch; plain user-added sections like a pre-existing chaotic-aur are never touched); ALL read probes (section_exists FC3, ALHP level detection, list/badge enablement) check BOTH locations so unmigrated systems keep working; remove_section now removes only the NAMED repository's managed block from BOTH files (fixes a pre-v82 latent bug where the managed pass dropped EVERY managed block — nuking all other helper-enabled repos when one was removed) and the single-enable FC9 rollback switched to the bulk-style per-section removal with migration-aware conservative restore; disable/disable-all/health previews + post-removal checks + backups cover both locations; ZNH_ARCH_INCLUDE_FILE test override hook added; regression script synced (new v82 wiring assertions + include-file runtime fixtures + a drift guard that append_block never writes to pacman.conf again) + arch-repos URL states + health watchdog — dead-host vs URL-dead distinction ([HOST DOWN — key trusted] marker in list/WebUI when the key imported fine but the host is down; enable-all rollbacks log 'host down — key trusted'; health-run bug fixed: 'unreachable' used to fall through to 'unknown' in the url-state TSV) + http-only catalog URLs (the 'ada' case: permanently plain-http server) moved OUT of the enable-all bulk targets into a separate 'Refused (http-only catalog URL)' list so the failed summary only shows genuine surprises, plus [HTTP-ONLY — refused by the HTTPS failcheck] markers in list text / list --json (url_state=http-refused) / WebUI (Copy-CLI button instead of a dead-end Enable) + opt-in ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS watchdog (hours; 0=off default): installs zypper-arch-repos-health.service + .timer running '--arch-repos health --auto-disable --yes' on a schedule (pacman.conf-guarded so non-Arch hosts exit cleanly; setting it back to 0 removes the units; full config wiring: template + schema + validators + missing-key desc + Settings drawer + settings dump; the uninstaller removes the units) + archlinuxcn chicken-and-egg fixed (keyring-package repos write the section FIRST, then install the keyring from the now-existing repo, rolling back on failure — caught live: 'target not found: archlinuxcn-keyring' under import-before-write) + arch-repos WebUI key-doctor + Check-host-liveness toolbar buttons (read-only quick actions), --probe-urls CLI flag (parallel catalog URL probe, 4 concurrent — refreshes [URL DEAD]), and a compact key-health sub-badge on the Arch Repos badge (keys: present/total + keyserver state, via new status-data.json fields) + key-doctor read-only diagnostics, batch parallel key pre-fetch, URL-liveness markers (keyserver config state + repair status, live WEB#1/WEB#2 endpoint tests, keyfile config, catalog keys present/missing in the pacman keyring), batch parallel key pre-fetch (3 concurrent xargs web downloads before the enable-all loop — in-loop imports become local pacman-key --add), and URL-liveness markers ([URL DEAD] in list/WebUI from the enable/enable-all/health validation outcomes — dead hosts visible BEFORE a run) + arch-repos key import REPAIRS the system keyserver config after a web import (gpg.conf/dirmngr.conf -> keyserver hkps://keyserver.ubuntu.com, backup + dirmngr restart, once per run — makes pacman-key --refresh-keys + makepkg/AUR helpers work system-wide again), gains web#2 keys.openpgp.org VKS (40-char fingerprints) + a configurable raw-keyfile fallback (ZNH_ARCH_REPOS_KEYFILES=name=url), and the bulk run emits progressive [webui] stage lines (repo x/N) for live WebUI feedback + key import via keyserver WEB endpoint first (bypasses broken dirmngr), import-before-write, ONE final pacman -Sy (14 syncs -> 1) + nemesis_repo (erikdubois, verified from the upstream README) added to the catalog + arch-repos key import iterates known-good keyservers (pacman-key --keyserver list, dirmngr flush between attempts — kills the dead-SKS "Server indicated a failure" failures; strict 8/16/40-hex key-ID sanity; coderkun-aur catalog Key-ID typo fixed) + ALL Arch-family distros detect as pacman (expanded IDs + /etc/pacman.conf filesystem hint) + arch-repos non-Arch apply attempts are clear errors with distro-aware guidance (CLI rc=1 + WebUI always-visible Arch-only card + badge-click explanation) + enable-all bulk setup (--import-keys auto key import + smart per-repo failure handling) + per-repo SigLevel choices in CLI/WebUI + arch unofficial repo manager with hard safety checks + Arch-only WebUI (enable/disable + health + auto-disable failsafe) + notifier dedupe + stale-cache guard + copr-search TUI + media-repos all-distro + changelog title+message view + universal Flatpak remotes + dashboard + diagnostics + hardened self-update + turbo/rollback hygiene
 # This installer deploys the zypper auto-helper stack (downloader + notifier +
 # verification/auto-repair tooling), with:
 # - a live HTML "Command Center" dashboard (optional)
@@ -3599,6 +3599,16 @@ VERIFY_TIMER_INTERVAL_MINUTES=30
 # Arch-family hosts only — the unit exits cleanly elsewhere).
 ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS=0
 
+# My Tools (v107): vfio edition tracking. 'rolling' = main branch (tracked by
+# git commit), 'stable' = latest GitHub release (the default).
+ZNH_MY_TOOLS_VFIO_EDITION=stable
+
+# My Tools update notifications (v107): verification Check 55 probes the vfio
+# upstream on the verify schedule; these mirror the repo-key-doctor notify keys
+# (off-switch + reminder cooldown hours; 0 = change-only notifications).
+VERIFY_MY_TOOLS_NOTIFY_ENABLED=true
+VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS=24
+
 # Low-noise diagnostics/live-log caps (count of service logs to follow).
 # Used by the diagnostics follower and interactive live-log fallback paths.
 ZNH_DIAG_MAX_SERVICE_LOGS=6
@@ -4573,6 +4583,9 @@ __znh_write_dashboard_schema_json() {
     "NT_TIMER_INTERVAL_MINUTES": {"type": "interval", "allowed": ["1","5","10","15","30","60"], "default": "60"},
     "VERIFY_TIMER_INTERVAL_MINUTES": {"type": "interval", "allowed": ["1","5","10","15","30","60"], "default": "30"},
     "ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "0"},
+    "ZNH_MY_TOOLS_VFIO_EDITION": {"type": "enum", "allowed": ["rolling","stable"], "default": "stable"},
+    "VERIFY_MY_TOOLS_NOTIFY_ENABLED": {"type": "bool", "default": "true"},
+    "VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
     "VERIFY_LOW_IMPACT_ENABLED": {"type": "bool", "default": "true"},
     "VERIFY_LOW_IMPACT_FAIL_STREAK": {"type": "int", "min": 1, "max": 20, "step": 1, "default": "2"},
     "VERIFY_LOW_IMPACT_HEAVY_CHECK_COOLDOWN_MINUTES": {"type": "int", "min": 5, "max": 720, "step": 5, "default": "45"},
@@ -10995,6 +11008,27 @@ VERIFY_TIMER_INTERVAL_MINUTES=30
 # so this setting is safe to leave set on multi-distro fleets.
 ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS=0
 
+# ZNH_MY_TOOLS_VFIO_EDITION (v107)
+# Which vfio edition the My Tools module tracks + installs. The tool script is
+# NEVER baked into this helper — it is always fetched fresh from
+# github.com/FreddeITsupport98/VFIO-passthrough:
+#   stable  = latest GitHub release (tag + release asset; the default)
+#   rolling = main branch, tracked by git commit SHA (always latest)
+# The choice is remembered here and honored by --my-tools vfio install/update
+# and by verification Check 55 (the periodic update probe + notification).
+ZNH_MY_TOOLS_VFIO_EDITION=stable
+
+# VERIFY_MY_TOOLS_NOTIFY_ENABLED (v107)
+# When true (default), verification Check 55 sends a desktop notification
+# when a newer vfio upstream (commit/release) appears for the chosen edition
+# ('My tools: vfio update available'). Set false to silence them entirely.
+VERIFY_MY_TOOLS_NOTIFY_ENABLED=true
+
+# VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS (v107)
+# While the same vfio update stays unapplied, re-remind at most every N hours
+# (0 = only notify when the update signature changes). Default: 24.
+VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS=24
+
 # VERIFY_LOW_IMPACT_ENABLED
 # Smart adaptive mode for background verification runs.
 # When true, repeated failing verify cycles become less aggressive:
@@ -11939,6 +11973,11 @@ EOF
     # v81 Arch repos health watchdog (hours; 0 = disabled by default)
     validate_nonneg_int_bounded_optional ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS 0 0 720
 
+    # v107 My Tools (vfio edition + update notifications)
+    validate_allowed_set ZNH_MY_TOOLS_VFIO_EDITION stable "rolling,stable"
+    validate_bool_flag VERIFY_MY_TOOLS_NOTIFY_ENABLED true
+    validate_nonneg_int_bounded_optional VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS 24 0 720
+
     # Enums
     validate_allowed_set DOWNLOADER_DOWNLOAD_MODE full "full,detect-only"
     validate_bool_flag DOWNLOADER_INCLUDE_DISTRO_UPGRADE true
@@ -12179,6 +12218,9 @@ EOF
     log_debug "  VERIFY_REPO_KEY_NOTIFY_ENABLED=${VERIFY_REPO_KEY_NOTIFY_ENABLED:-true}"
     log_debug "  VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS=${VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS:-24}"
     log_debug "  ZNH_SUDO_EDITOR=${ZNH_SUDO_EDITOR:-<unset>}"
+    log_debug "  ZNH_MY_TOOLS_VFIO_EDITION=${ZNH_MY_TOOLS_VFIO_EDITION:-stable}"
+    log_debug "  VERIFY_MY_TOOLS_NOTIFY_ENABLED=${VERIFY_MY_TOOLS_NOTIFY_ENABLED:-true}"
+    log_debug "  VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS=${VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS:-24}"
     # Use parameter expansion defaults here so set -u does not trip on
     # configs that do not yet define these keys; validation and
     # missing-key handling below will still normalise them.
@@ -12341,6 +12383,11 @@ EOF
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_ENABLED"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS"
     _mark_missing_key "ZNH_SUDO_EDITOR"
+
+    # v107 My Tools (external GitHub tools; vfio first)
+    _mark_missing_key "ZNH_MY_TOOLS_VFIO_EDITION"
+    _mark_missing_key "VERIFY_MY_TOOLS_NOTIFY_ENABLED"
+    _mark_missing_key "VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS"
 
     # Snapper retention optimizer knobs
     _mark_missing_key "SNAP_RETENTION_OPTIMIZER_ENABLED"
@@ -12559,6 +12606,15 @@ EOF
                     ;;
                 ZNH_SUDO_EDITOR)
                     log_info "  - ZNH_SUDO_EDITOR: optional editor for sudoedit (SUDO_EDITOR + the 'sk' alias), applied by --set-sudo-editor / the install flow / the WebUI; empty default, 'auto' = smart pick."
+                    ;;
+                ZNH_MY_TOOLS_VFIO_EDITION)
+                    log_info "  - ZNH_MY_TOOLS_VFIO_EDITION: which vfio edition the My Tools module tracks + installs (rolling = main-branch commits, stable = latest GitHub release); the tool is fetched fresh from github.com/FreddeITsupport98/VFIO-passthrough, never baked into this helper."
+                    ;;
+                VERIFY_MY_TOOLS_NOTIFY_ENABLED)
+                    log_info "  - VERIFY_MY_TOOLS_NOTIFY_ENABLED: when true, verification Check 55 sends a desktop notification when a newer vfio upstream appears for the chosen edition ('My tools: vfio update available')."
+                    ;;
+                VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS)
+                    log_info "  - VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS: reminder cadence (hours) while the same vfio update stays unapplied (0 = change-only notifications)."
                     ;;
                 SNAP_RETENTION_OPTIMIZER_ENABLED)
                     log_info "  - SNAP_RETENTION_OPTIMIZER_ENABLED: when true, enabling snapper timers also caps overly aggressive retention limits in /etc/snapper/configs/* to safer maxima."
@@ -15523,6 +15579,49 @@ generate_dashboard() {
         <div id="arch-repos-nosig-banner" style="margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(239,68,68,0.55); background: rgba(239,68,68,0.16); color: var(--text); font-size: 0.88rem; font-weight: 850; display:none;"></div>
         <div id="arch-repos-list" style="margin-top: 10px; max-height: 340px; overflow-y: auto; display:grid; gap: 8px; color: var(--muted); font-size: 0.88rem; font-weight: 800;">(loading the repository list…)</div>
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Catalog + warning text from the Arch Wiki page; enable/disable jobs run via the localhost API (127.0.0.1:8766) with confirmation phrases.</div>
+      </details>
+
+      <!-- My tools (v107): external GitHub tools, NEVER baked into the helper. -->
+      <details id="my-tools-drawer" style="margin-top: 16px;">
+        <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ My Tools (downloaded from GitHub, run as external commands)</summary>
+        <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
+          Tools in this section are NEVER baked into the helper: every install fetches the tool script
+          fresh from its upstream GitHub repository, saves it to the safe managed cache
+          (/usr/local/lib/zypper-auto/my-tools/), sanity-checks it, and then — Download complete —
+          runs the tool's OWN 'vfio --install-self' as an EXTERNAL command, which deploys it
+          system-wide as the linked 'vfio' command. Pick an edition first (stable = latest GitHub
+          release, the default; rolling = main branch, tracked by git commit), then Install.
+          When a new upstream commit/release appears, verification Check 55 notifies you and the
+          Update button brings in the newest build for your chosen edition.
+        </div>
+        <div id="my-tools-vfio-state" style="margin-top: 10px; color: var(--muted); font-size: 0.88rem; font-weight: 800;">(loading the vfio state…)</div>
+        <div style="margin-top: 10px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <select id="my-tools-vfio-edition" title="vfio edition: stable = latest GitHub release (default) • rolling = main branch, tracked by git commit — your choice is remembered after install" style="padding:6px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,0.04);color:var(--text);font-size:0.82rem;font-weight:800;">
+            <option value="stable" selected>stable (latest release)</option>
+            <option value="rolling">rolling (main branch)</option>
+          </select>
+          <button class="cmd-btn" type="button" id="my-tools-vfio-install-btn" data-qa="my-tools-vfio-install" data-qa-copy="sudo zypper-auto-helper --my-tools vfio install --edition stable --yes" title="Download the newest vfio.sh for the selected edition from github.com/FreddeITsupport98/VFIO-passthrough (never baked into this helper), save it to the managed cache, then — Download complete — run its OWN 'vfio --install-self' as an external command, deploying the linked 'vfio' command system-wide. VFIOINSTALL confirmation required.">
+            <span class="cmd-label">Install vfio</span>
+            <span class="cmd-desc">Fetch from GitHub → --install-self → linked 'vfio' command</span>
+            <div class="cmd-copy-feedback">Running…</div>
+          </button>
+          <button class="cmd-btn" type="button" id="my-tools-vfio-update-btn" data-qa="my-tools-vfio-update" data-qa-copy="sudo zypper-auto-helper --my-tools vfio update --yes" title="Install the newest upstream vfio for the remembered edition (or the one selected here) — the same fetch + --install-self flow, skipping nothing. VFIOINSTALL confirmation required.">
+            <span class="cmd-label">Update vfio</span>
+            <span class="cmd-desc">Newest upstream for the chosen edition</span>
+            <div class="cmd-copy-feedback">Running…</div>
+          </button>
+          <button class="cmd-btn" type="button" id="my-tools-vfio-check-btn" data-qa="my-tools-vfio-check" data-qa-copy="sudo zypper-auto-helper --my-tools vfio status --probe --json" title="Probe the vfio upstream live (GitHub API) for the chosen edition and refresh the update-available state. Read-only.">
+            <span class="cmd-label">Check for update</span>
+            <span class="cmd-desc">Live upstream probe • read-only</span>
+            <div class="cmd-copy-feedback">Running…</div>
+          </button>
+          <button class="cmd-btn" type="button" id="my-tools-vfio-remove-btn" data-qa="my-tools-vfio-remove" data-qa-copy="sudo zypper-auto-helper --my-tools vfio remove --yes" data-qa-danger="1" title="Run vfio's OWN --uninstall-self (external command) to remove the deployed tool, then drop the helper's cache + state. VFOREMOVE confirmation required.">
+            <span class="cmd-label">Remove vfio</span>
+            <span class="cmd-desc">Its own --uninstall-self + helper cleanup</span>
+            <div class="cmd-copy-feedback">Running…</div>
+          </button>
+        </div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">The vfio state refreshes from the localhost API (127.0.0.1:8766) on every data cycle, plus one live upstream probe per dashboard open (v108); install/update/remove run via allowlisted quick actions with confirmation phrases.</div>
       </details>
 
       <div style="margin-top: 14px;">
@@ -35692,6 +35791,139 @@ generate_dashboard() {
         });
     } catch (eAR2) {}
 
+
+    // v107: My Tools drawer — external GitHub tool manager (vfio first).
+    var _znhMyToolsData = null;
+    function _znhMyToolsEscapeHtml(s) {
+        return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function _znhMyToolsRender() {
+        var el = document.getElementById('my-tools-vfio-state');
+        if (!el) return;
+        var d = _znhMyToolsData || {};
+        if (!d.installed) {
+            el.innerHTML = 'vfio: <strong>NOT INSTALLED</strong> — pick an edition above (stable = latest GitHub release; rolling = main branch, tracked by commit) and click Install. The tool is fetched fresh from github.com/FreddeITsupport98/VFIO-passthrough; its own --install-self deploys the linked vfio command.';
+            return;
+        }
+        var upd = String(d.update_available || 'false') === 'true';
+        var html = 'vfio: <strong>' + _znhMyToolsEscapeHtml(d.edition) + '</strong> @ ' + _znhMyToolsEscapeHtml(d.ref)
+            + ' (SCRIPT_REVISION ' + _znhMyToolsEscapeHtml(d.revision) + ')';
+        if (upd) {
+            html += ' — <strong style="color: rgba(250,204,21,0.95);">UPDATE AVAILABLE → ' + _znhMyToolsEscapeHtml(d.update_ref) + '</strong> (click Update, or: sudo zypper-auto-helper --my-tools vfio update)';
+        } else {
+            html += ' — up to date';
+        }
+        el.innerHTML = html;
+    }
+    function _znhMyToolsFetch() {
+        var el = document.getElementById('my-tools-vfio-state');
+        if (!el) return;
+        if (typeof _api !== 'function') return;
+        _api('/api/my-tools/vfio').then(function(r) {
+            _znhMyToolsData = r || {};
+            _znhMyToolsRender();
+        }).catch(function(err) {
+            var msg = (err && err.message) ? err.message : 'API not reachable';
+            el.textContent = '(failed to load the vfio state: ' + msg + ' — start the API with: sudo zypper-auto-helper --dash-api-on)';
+        });
+    }
+    try { _znhMyToolsFetch(); } catch (eMT0) {}
+    // v108: ONE live upstream probe per dashboard open (fire-and-forget):
+    // the verify timer probes periodically; this makes the drawer state
+    // fresh the moment the dashboard is opened. The probe runs server-side
+    // through the helper's own check + dedup'd notification machinery.
+    try {
+        if (!window._znhMyToolsProbedOnce) {
+            window._znhMyToolsProbedOnce = true;
+            _api('/api/my-tools/vfio/probe').then(function(r) {
+                if (r && typeof r === 'object') {
+                    _znhMyToolsData = r;
+                    _znhMyToolsRender();
+                }
+            }).catch(function() {});
+        }
+    } catch (eMT3) {}
+    try {
+        window.addEventListener('znh-data-updated', function() {
+            try { _znhMyToolsFetch(); } catch (eMT1) {}
+        });
+    } catch (eMT2) {}
+    // Edition select + buttons: install/update route to the per-edition
+    // allowlisted quick actions (mirrors the arch-repos SigLevel select).
+    try {
+        var _mtSel = document.getElementById('my-tools-vfio-edition');
+        var _mtInstallBtn = document.getElementById('my-tools-vfio-install-btn');
+        var _mtUpdateBtn = document.getElementById('my-tools-vfio-update-btn');
+        var _mtCheckBtn = document.getElementById('my-tools-vfio-check-btn');
+        var _mtRemoveBtn = document.getElementById('my-tools-vfio-remove-btn');
+        var _mtEdition = function() {
+            var v = _mtSel ? String(_mtSel.value || 'stable') : 'stable';
+            return (v === 'rolling') ? 'rolling' : 'stable';
+        };
+        if (_mtInstallBtn) _mtInstallBtn.addEventListener('click', function(ev) {
+            try { if (ev) addRipple(_mtInstallBtn, ev.clientX, ev.clientY); } catch (eR0) {}
+            var ed = _mtEdition();
+            if (typeof quickActionOpen === 'function') {
+                quickActionOpen({
+                    action: 'my-tools-vfio-install:' + ed,
+                    title: 'Install vfio (' + ed + ')',
+                    desc: 'Download the newest vfio.sh for the ' + ed + ' edition from github.com/FreddeITsupport98/VFIO-passthrough (NEVER baked into this helper), then — Download complete — run its OWN --install-self (external command), deploying the linked vfio command system-wide.',
+                    copy_cmd: 'sudo zypper-auto-helper --my-tools vfio install --edition ' + ed + ' --yes',
+                    danger: false,
+                    interactive: false
+                });
+            } else {
+                copyCmd('sudo zypper-auto-helper --my-tools vfio install --edition ' + ed + ' --yes', _mtInstallBtn);
+            }
+        });
+        if (_mtUpdateBtn) _mtUpdateBtn.addEventListener('click', function(ev) {
+            try { if (ev) addRipple(_mtUpdateBtn, ev.clientX, ev.clientY); } catch (eR1) {}
+            var ed = _mtEdition();
+            if (typeof quickActionOpen === 'function') {
+                quickActionOpen({
+                    action: 'my-tools-vfio-update',
+                    title: 'Update vfio',
+                    desc: 'Install the newest upstream vfio for your chosen edition (' + ed + ') — the same fetch + own --install-self flow. The edition choice made here is remembered.',
+                    copy_cmd: 'sudo zypper-auto-helper --my-tools vfio update --yes',
+                    danger: false,
+                    interactive: false
+                });
+            } else {
+                copyCmd('sudo zypper-auto-helper --my-tools vfio update --yes', _mtUpdateBtn);
+            }
+        });
+        if (_mtCheckBtn) _mtCheckBtn.addEventListener('click', function(ev) {
+            try { if (ev) addRipple(_mtCheckBtn, ev.clientX, ev.clientY); } catch (eR2) {}
+            if (typeof quickActionOpen === 'function') {
+                quickActionOpen({
+                    action: 'my-tools-vfio-check',
+                    title: 'Check vfio for update',
+                    desc: 'Probe the vfio upstream (GitHub API) live for the chosen edition and refresh the update-available state. Read-only.',
+                    copy_cmd: 'sudo zypper-auto-helper --my-tools vfio status --probe --json',
+                    danger: false,
+                    interactive: false
+                });
+            } else {
+                copyCmd('sudo zypper-auto-helper --my-tools vfio status --probe --json', _mtCheckBtn);
+            }
+        });
+        if (_mtRemoveBtn) _mtRemoveBtn.addEventListener('click', function(ev) {
+            try { if (ev) addRipple(_mtRemoveBtn, ev.clientX, ev.clientY); } catch (eR3) {}
+            if (typeof quickActionOpen === 'function') {
+                quickActionOpen({
+                    action: 'my-tools-vfio-remove',
+                    title: 'Remove vfio',
+                    desc: "Run vfio's OWN --uninstall-self (external command) to remove the deployed tool, then drop the helper's cache + state.",
+                    copy_cmd: 'sudo zypper-auto-helper --my-tools vfio remove --yes',
+                    danger: true,
+                    interactive: false
+                });
+            } else {
+                copyCmd('sudo zypper-auto-helper --my-tools vfio remove --yes', _mtRemoveBtn);
+            }
+        });
+    } catch (eMTW) {}
+
     // Wire self-update UI (channel toggle + changelog fetch).
     _wireSelfUpdateUI();
     // Wire Snapper manager UI.
@@ -39755,7 +39987,7 @@ run_verification_only() {
     # Allow a wrapper to run verification multiple times while preserving a
     # cumulative repair counter across attempts.
     REPAIR_ATTEMPTS=${REPAIR_ATTEMPTS_BASE:-0}
-    local TOTAL_CHECKS=54
+    local TOTAL_CHECKS=55
 
     # Flags used to coordinate "later" repair stages so early checks don't
     # permanently fail verification when follow-up auto-repair can recover.
@@ -43127,6 +43359,20 @@ else
             znh_repo_key_doctor_maybe_notify "" 0 "${_vk_rkd_unames}" "${_vk_rkd_unatt}"
         fi
     fi
+fi
+
+# Check 55: My Tools upstream tracking (v107: vfio edition updates).
+# The helper NEVER bakes tool code into itself — it only tracks what upstream
+# published vs what is installed. Informational only: an available update
+# NEVER fails verification (the notification tells the user; --my-tools vfio
+# update applies it). Network-gated + heavy-check-gated like Check 54.
+log_debug "[55/${TOTAL_CHECKS}] Checking My Tools (vfio) upstream editions..."
+if ! declare -f znh_my_tools_vfio_check >/dev/null 2>&1; then
+    log_warn "⚠ my-tools engine unavailable (older embedded copy); skipping"
+elif verify_should_skip_heavy_check "my-tools upstream tracking"; then
+    log_info "ℹ Skipped this cycle (low-impact mode)"
+else
+    ZNH_NON_INTERACTIVE=1 znh_my_tools_vfio_check 1 || true
 fi
 
 VERIFICATION_LAST_PROBLEMS_FIXED=$PROBLEMS_FIXED
@@ -51269,7 +51515,10 @@ run_uninstall_helper_only() {
         echo "    /usr/local/bin/zypper-auto-diag-follow (diagnostics follower helper)" | tee -a "${LOG_FILE}"
         echo "    /usr/local/bin/zypper-auto-dashboard-perf-worker (dashboard perf worker)" | tee -a "${LOG_FILE}"
         echo "    /usr/local/bin/zypper-scrub-ghost + /usr/local/bin/scrub-ghost (boot entry scrubber)" | tee -a "${LOG_FILE}"
-        echo "  - Dashboard API state + history DB: /var/lib/zypper-auto/dashboard-history.sqlite3 (and -wal/-shm)" | tee -a "${LOG_FILE}"
+    echo "  - My Tools (v107): the helper's vfio state + cache (/var/lib/zypper-auto/my-tools-state.json" | tee -a "${LOG_FILE}"
+    echo "    + /usr/local/lib/zypper-auto/my-tools/) — the DEPLOYED vfio tool itself is kept;" | tee -a "${LOG_FILE}"
+    echo "    remove it with its own uninstaller (sudo vfio --uninstall-self) or --my-tools vfio remove" | tee -a "${LOG_FILE}"
+    echo "  - Dashboard API state + history DB: /var/lib/zypper-auto/dashboard-history.sqlite3 (and -wal/-shm)" | tee -a "${LOG_FILE}"
         echo "    plus: /var/lib/zypper-auto/dashboard-api.* /var/lib/zypper-auto/dashboard-schema.json" | tee -a "${LOG_FILE}"
         echo "    plus: /var/lib/zypper-auto/distro-upgrade.json (distro-upgrade detection state for the WebUI)" | tee -a "${LOG_FILE}"
         echo "    plus: /var/lib/zypper-auto/qgroups-preinstall.state (Btrfs qgroup pre-install state; qgroups restored to pre-install state)" | tee -a "${LOG_FILE}"
@@ -51411,8 +51660,18 @@ run_uninstall_helper_only() {
         /usr/local/bin/scrub-ghost \
         "${PM_RUNTIME_HELPER_PATH}" || true
 
+    # v107: My Tools helper-owned state (the DEPLOYED vfio tool itself is
+    # intentionally KEPT — it is the user's system tool; remove it via its own
+    # uninstaller: sudo vfio --uninstall-self, or the helper's
+    # '--my-tools vfio remove').
+    execute_guarded "Remove My Tools state files (deployed vfio tool kept)" rm -f \
+        /var/lib/zypper-auto/my-tools-state.json \
+        /var/lib/zypper-auto/my-tools-notify.state || true
+
     # Remove helper directory only when it is empty.
     execute_guarded "Remove shared PM helper directory if empty (${PM_RUNTIME_HELPER_DIR})" rmdir "${PM_RUNTIME_HELPER_DIR}" || true
+    # v107: same empty-only cleanup for the My Tools cache dir.
+    execute_guarded "Remove My Tools cache dir if empty (/usr/local/lib/zypper-auto/my-tools)" rmdir "/usr/local/lib/zypper-auto/my-tools" || true
 
     # Remove the compatibility symlink only when it points to the helper we installed.
     if [ -L /usr/bin/zypper-auto-helper ]; then
@@ -59065,6 +59324,661 @@ run_arch_repos_only() {
     return 1
 }
 
+# --- Helper: My Tools — external GitHub tool manager (v107; vfio first) ---
+#
+# `zypper-auto-helper --my-tools <tool> [subcommand...]` manages SELECTED
+# EXTERNAL tools that are downloaded from their upstream GitHub repositories
+# at install time and executed as EXTERNAL commands. Tool code is NEVER baked
+# into this script — the helper only probes, fetches, sanity-checks, tracks
+# and launches. First tool: vfio (github.com/FreddeITsupport98/VFIO-passthrough,
+# verified live 2026-12-18: the main branch is one self-contained bash script
+# 'vfio.sh' whose own '--install-self' deploys it system-wide as the linked
+# 'vfio' command, and whose '--uninstall-self' removes it again).
+#
+# EDITIONS (the user's choice, persisted in ZNH_MY_TOOLS_VFIO_EDITION):
+#   rolling — the main branch, tracked by git COMMIT SHA (always latest;
+#            fetched commit-pinned so what is validated is what was probed)
+#   stable  — the latest GitHub RELEASE (tag + the release-asset download;
+#            default when nothing is configured)
+#
+# INSTALL FLOW: probe the newest upstream ref for the chosen edition ->
+# fetch the exact vfio.sh for that ref into the managed cache dir ->
+# sanity-check it (bash -n + SCRIPT_REVISION marker + --install-self
+# support) -> 'Download complete' banner explaining that
+# 'vfio --install-self' will now run and deploys the linked 'vfio' command
+# -> run the fetched script as an EXTERNAL command -> verify the 'vfio'
+# command is linked -> persist edition/ref/revision/sha256 in the state JSON.
+# Updates follow the REMEMBERED edition; verification Check 55 probes the
+# upstream on the verify schedule and sends a DEDUP'd desktop notification
+# when a new commit/release appears ('My tools: vfio update available').
+#
+# Subcommands:
+#   list                    the managed tool catalog (read-only)
+#   vfio [status] [--probe] [--json]   installed state (+ --probe: live check)
+#   vfio install [--edition rolling|stable] [--dry-run] [--yes]
+#   vfio update            install the newest upstream for the chosen edition
+#   vfio remove           run vfio --uninstall-self + drop helper state
+#
+# Override hooks for regression/sandbox tests (never set in production):
+#   ZNH_MY_TOOLS_DIR (cache dir), ZNH_MY_TOOLS_STATE_DIR, ZNH_MY_TOOLS_VFIO_API,
+#   ZNH_MY_TOOLS_VFIO_RAW, ZNH_MY_TOOLS_VFIO_BIN (linkage probe),
+#   ZNH_MY_TOOLS_SUDO_MODE=never (fixture mode: no sudo prefixing)
+ZNH_MY_TOOLS_DIR="${ZNH_MY_TOOLS_DIR:-/usr/local/lib/zypper-auto/my-tools}"
+ZNH_MY_TOOLS_STATE_DIR="${ZNH_MY_TOOLS_STATE_DIR:-/var/lib/zypper-auto}"
+ZNH_MY_TOOLS_STATE_FILE="${ZNH_MY_TOOLS_STATE_DIR}/my-tools-state.json"
+ZNH_MY_TOOLS_VFIO_REPO="FreddeITsupport98/VFIO-passthrough"
+ZNH_MY_TOOLS_VFIO_API="${ZNH_MY_TOOLS_VFIO_API:-https://api.github.com/repos/${ZNH_MY_TOOLS_VFIO_REPO}}"
+ZNH_MY_TOOLS_VFIO_RAW="${ZNH_MY_TOOLS_VFIO_RAW:-https://raw.githubusercontent.com/${ZNH_MY_TOOLS_VFIO_REPO}}"
+ZNH_MY_TOOLS_VFIO_BIN="${ZNH_MY_TOOLS_VFIO_BIN:-/usr/local/bin/vfio}"
+# v108: fresh-probe result globals (set by znh_my_tools_vfio_check; consumed by
+# the status --probe/--json path so the JSON reflects the LIVE probe even
+# when the state file cannot be written, e.g. a non-root dashboard server).
+ZNH_MY_TOOLS_PROBE_ED=""
+ZNH_MY_TOOLS_PROBE_REF=""
+ZNH_MY_TOOLS_PROBE_UPD=""
+_ZNH_MT_AS_ROOT=()
+
+
+znh_my_tools_need_root() {
+    # Same contract as znh_arch_repos_need_root: populates
+    # _ZNH_MT_AS_ROOT ("" as root; "sudo" when elevation is available).
+    # Fixture mode (ZNH_MY_TOOLS_SUDO_MODE=never) never prefixes sudo.
+    _ZNH_MT_AS_ROOT=()
+    if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null; then return 0; fi
+    if [ "${ZNH_MY_TOOLS_SUDO_MODE:-auto}" = "never" ]; then return 0; fi
+    if command -v sudo >/dev/null 2>&1; then
+        _ZNH_MT_AS_ROOT=(sudo)
+        return 0
+    fi
+    log_error "Root privileges are required to ${1} and sudo is not available. Re-run with sudo."
+    return 1
+}
+
+znh_my_tools_state_read() {
+    # Args: <tool> <field> — prints one field of the tool's state record
+    # (empty string when the file/record/field is missing). Read-only.
+    local _mts_tool="$1" _mts_field="$2"
+    [ -r "${ZNH_MY_TOOLS_STATE_FILE}" ] || { printf '%s' ''; return 0; }
+    ZNH_MT_STATE_FILE="${ZNH_MY_TOOLS_STATE_FILE}" \
+    ZNH_MT_TOOL="${_mts_tool}" \
+    ZNH_MT_FIELD="${_mts_field}" \
+    python3 - <<'PYMTR' 2>/dev/null || printf '%s' ''
+import json, os, sys
+try:
+    with open(os.environ["ZNH_MT_STATE_FILE"], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    val = (data.get("tools") or {}).get(os.environ["ZNH_MT_TOOL"], {}).get(os.environ["ZNH_MT_FIELD"], "")
+    sys.stdout.write("" if val is None else str(val))
+except Exception:
+    pass
+PYMTR
+    return 0
+}
+
+znh_my_tools_state_set() {
+    # Args: <tool> <field> <value> — set ONE field on a tool's state record
+    # (record created when missing). Atomic tmp+rename, mode 0644 (the
+    # repo-key-doctor state pattern). Best-effort: never fails the caller.
+    local _mtss_tool="$1" _mtss_field="$2" _mtss_value="$3" _mtss_dir
+    [ -n "${_mtss_tool}" ] && [ -n "${_mtss_field}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    _mtss_dir="$(dirname "${ZNH_MY_TOOLS_STATE_FILE}")"
+    mkdir -p "${_mtss_dir}" 2>/dev/null || return 0
+    ZNH_MT_STATE_FILE="${ZNH_MY_TOOLS_STATE_FILE}" \
+    ZNH_MT_TOOL="${_mtss_tool}" \
+    ZNH_MT_FIELD="${_mtss_field}" \
+    ZNH_MT_VALUE="${_mtss_value}" \
+    python3 - <<'PYMTS' 2>/dev/null || true
+import json, os, tempfile
+path = os.environ["ZNH_MT_STATE_FILE"]
+tool = os.environ["ZNH_MT_TOOL"]
+field = os.environ["ZNH_MT_FIELD"]
+value = os.environ["ZNH_MT_VALUE"]
+data = {"tools": {}}
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        loaded = json.load(fh)
+    if isinstance(loaded, dict):
+        if isinstance(loaded.get("tools"), dict):
+            data = loaded
+except Exception:
+    data = {"tools": {}}
+rec = data["tools"].setdefault(tool, {})
+if not isinstance(rec, dict):
+    rec = {}
+    data["tools"][tool] = rec
+if field == "update_available":
+    value = "true" if str(value).strip().lower() in ("1", "true", "yes", "on") else "false"
+rec[field] = value
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False, mode="w", encoding="utf-8")
+try:
+    with tmp as fh:
+        json.dump(data, fh, ensure_ascii=True, indent=2)
+        fh.write("\n")
+    os.replace(tmp.name, path)
+    os.chmod(path, 0o644)
+except Exception:
+    try:
+        os.unlink(tmp.name)
+    except Exception:
+        pass
+PYMTS
+    return 0
+}
+
+znh_my_tools_state_write_record() {
+    # Args: <tool> <edition> <ref> <revision> <sha256> — write the full
+    # install record (installed_at = now; update_available = false).
+    local _mtsw_tool="$1" _mtsw_edition="$2" _mtsw_ref="$3" _mtsw_rev="$4" _mtsw_sha="$5"
+    znh_my_tools_state_set "${_mtsw_tool}" "edition" "${_mtsw_edition}"
+    znh_my_tools_state_set "${_mtsw_tool}" "ref" "${_mtsw_ref}"
+    znh_my_tools_state_set "${_mtsw_tool}" "revision" "${_mtsw_rev}"
+    znh_my_tools_state_set "${_mtsw_tool}" "sha256" "${_mtsw_sha}"
+    znh_my_tools_state_set "${_mtsw_tool}" "installed_at" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date 2>/dev/null || echo unknown)"
+    znh_my_tools_state_set "${_mtsw_tool}" "update_available" "0"
+    znh_my_tools_state_set "${_mtsw_tool}" "update_ref" ""
+    return 0
+}
+
+znh_my_tools_vfio_latest() {
+    # Args: <edition> — prints "ref<TAB>download_url" for the newest
+    # upstream vfio.sh of that edition. rolling = latest main-branch commit
+    # SHA (the download URL is commit-pinned so the bytes fetched are
+    # EXACTLY the commit that was probed); stable = latest release tag +
+    # the release-asset URL (raw-at-tag fallback when the release carries
+    # no vfio.sh asset). Returns 1 on any failure; prints nothing partial.
+    local _mtvl_edition="$1" _mtvl_json _mtvl_ref _mtvl_url _mtvl_pair
+    command -v curl >/dev/null 2>&1 || { log_error "[my-tools] curl is required to probe the vfio upstream (install it with: $(znh_install_hint_for_package curl))."; return 1; }
+    case "${_mtvl_edition}" in
+        rolling)
+            _mtvl_json="$(curl -sfL --max-time 20 -H 'Accept: application/vnd.github+json' "${ZNH_MY_TOOLS_VFIO_API}/commits/main" 2>/dev/null || true)"
+            [ -n "${_mtvl_json}" ] || { log_error "[my-tools] could not reach the GitHub API for the latest main-branch commit (${ZNH_MY_TOOLS_VFIO_API}/commits/main)."; return 1; }
+            _mtvl_ref="$(printf '%s' "${_mtvl_json}" | python3 -c '
+import json, sys
+try:
+    sys.stdout.write(json.load(sys.stdin).get("sha") or "")
+except Exception:
+    pass
+' 2>/dev/null || true)"
+            [ -n "${_mtvl_ref}" ] || { log_error "[my-tools] could not parse the latest main-branch commit SHA from the GitHub API."; return 1; }
+            _mtvl_url="${ZNH_MY_TOOLS_VFIO_RAW}/${_mtvl_ref}/vfio.sh"
+            ;;
+        stable)
+            _mtvl_json="$(curl -sfL --max-time 20 -H 'Accept: application/vnd.github+json' "${ZNH_MY_TOOLS_VFIO_API}/releases/latest" 2>/dev/null || true)"
+            [ -n "${_mtvl_json}" ] || { log_error "[my-tools] could not reach the GitHub API for the latest release (${ZNH_MY_TOOLS_VFIO_API}/releases/latest)."; return 1; }
+            _mtvl_pair="$(printf '%s' "${_mtvl_json}" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    tag = str(d.get("tag_name") or "")
+    url = ""
+    for a in d.get("assets") or []:
+        if str(a.get("name") or "") == "vfio.sh":
+            url = str(a.get("browser_download_url") or "")
+            break
+    sys.stdout.write(tag + "\t" + url)
+except Exception:
+    pass
+' 2>/dev/null || true)"
+            _mtvl_ref="$(printf '%s' "${_mtvl_pair}" | cut -f1)"
+            _mtvl_url="$(printf '%s' "${_mtvl_pair}" | cut -f2)"
+            [ -n "${_mtvl_ref}" ] || { log_error "[my-tools] could not parse the latest release tag from the GitHub API."; return 1; }
+            [ -n "${_mtvl_url}" ] || _mtvl_url="${ZNH_MY_TOOLS_VFIO_RAW}/${_mtvl_ref}/vfio.sh"
+            ;;
+        *)
+            log_error "[my-tools] unknown edition '${_mtvl_edition}' (allowed: rolling, stable)."
+            return 1
+            ;;
+    esac
+    printf '%s\t%s' "${_mtvl_ref}" "${_mtvl_url}"
+    return 0
+}
+
+znh_my_tools_vfio_fetch() {
+    # Args: <edition> <ref> <url> — download the EXACT upstream vfio.sh
+    # for that ref into the managed cache dir, sanity-check it (shebang,
+    # plausible size, bash -n, SCRIPT_REVISION marker, --install-self
+    # support) and print its sha256. Atomic (tmp+rename), mode 0644.
+    # The tool is NEVER baked into this script — the cached bytes always
+    # come fresh from upstream GitHub.
+    local _mtf_edition="$1" _mtf_ref="$2" _mtf_url="$3" _mtf_size _mtf_rev
+    local _mtf_dest="${ZNH_MY_TOOLS_DIR}/vfio.sh" _mtf_tmp
+    command -v curl >/dev/null 2>&1 || { log_error "[my-tools] curl is required to download vfio.sh."; return 1; }
+    mkdir -p "${ZNH_MY_TOOLS_DIR}" 2>/dev/null || { log_error "[my-tools] cannot create the cache dir ${ZNH_MY_TOOLS_DIR}."; return 1; }
+    _mtf_tmp="${_mtf_dest}.fetch.$$"
+    log_info "[my-tools] fetching vfio.sh (${_mtf_edition} @ ${_mtf_ref}) from upstream GitHub..."
+    if ! curl -sfL --max-time 120 -o "${_mtf_tmp}" "${_mtf_url}"; then
+        rm -f "${_mtf_tmp}" 2>/dev/null || true
+        log_error "[my-tools] download FAILED: ${_mtf_url}"
+        return 1
+    fi
+    _mtf_size="$(wc -c <"${_mtf_tmp}" 2>/dev/null || echo 0)"
+    if [ "${_mtf_size}" -lt 5000 ] 2>/dev/null; then
+        rm -f "${_mtf_tmp}" 2>/dev/null || true
+        log_error "[my-tools] downloaded vfio.sh is implausibly small (${_mtf_size} bytes) — refusing it (fail-safe)."
+        return 1
+    fi
+    # (v107 harness catch: the first draft's pattern '^#!/(usr/bin/|bin/)?bash'
+    # did NOT match '#!/usr/bin/env bash' — the optional 'env ' segment was
+    # missing, so the REAL upstream script would have been refused.)
+    if ! head -n 1 "${_mtf_tmp}" 2>/dev/null | grep -Eq '^#!/(.*/)?(env[[:space:]]+)?bash'; then
+        rm -f "${_mtf_tmp}" 2>/dev/null || true
+        log_error "[my-tools] downloaded file is not a bash script (missing shebang) — refusing it (fail-safe)."
+        return 1
+    fi
+    if ! bash -n "${_mtf_tmp}" 2>/dev/null; then
+        rm -f "${_mtf_tmp}" 2>/dev/null || true
+        log_error "[my-tools] downloaded vfio.sh failed 'bash -n' — refusing it (fail-safe)."
+        return 1
+    fi
+    if ! grep -q '^SCRIPT_REVISION=' "${_mtf_tmp}" 2>/dev/null; then
+        rm -f "${_mtf_tmp}" 2>/dev/null || true
+        log_error "[my-tools] downloaded script has no SCRIPT_REVISION marker (not the upstream vfio.sh) — refusing it (fail-safe)."
+        return 1
+    fi
+    if ! grep -q -- '--install-self' "${_mtf_tmp}" 2>/dev/null; then
+        rm -f "${_mtf_tmp}" 2>/dev/null || true
+        log_error "[my-tools] downloaded script does not support --install-self — refusing it (fail-safe)."
+        return 1
+    fi
+    _mtf_rev="$(grep -m1 -E '^SCRIPT_REVISION=' "${_mtf_tmp}" 2>/dev/null | sed -E 's/^[^"]*=[[:space:]]*"?([^"]*)"?.*$/\1/' | tr -d '[:space:]' || true)"
+    [ -n "${_mtf_rev}" ] || _mtf_rev="unknown"
+    mv -f "${_mtf_tmp}" "${_mtf_dest}" 2>/dev/null || { rm -f "${_mtf_tmp}" 2>/dev/null || true; return 1; }
+    chmod 0644 "${_mtf_dest}" 2>/dev/null || true
+    log_info "[my-tools] vfio.sh cached: ${_mtf_dest} (${_mtf_size} bytes, SCRIPT_REVISION ${_mtf_rev})."
+    printf '%s' "${_mtf_rev}"
+    return 0
+}
+
+znh_my_tools_vfio_maybe_notify() {
+    # DEDUP'd 'My tools' update notification (the repo-key-doctor model):
+    # fires ONCE when the update signature changes (normal urgency — an
+    # available update is informational, never a failed check), re-reminds
+    # at most every VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS while the same
+    # signature persists, sends ONE 'resolved' notice when it clears, and is
+    # fully disabled by VERIFY_MY_TOOLS_NOTIFY_ENABLED=false.
+    # Args: $1 update signature ("" = no update), $2 update ref label.
+    local _mtn_sig="$1" _mtn_label="$2" _mtn_now _mtn_old _mtn_last _mtn_state
+    local _mtn_enabled="${VERIFY_MY_TOOLS_NOTIFY_ENABLED:-true}"
+    local _mtn_cd="${VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS:-24}"
+    [[ "${_mtn_enabled,,}" == "true" ]] || return 0
+    command -v notify-send >/dev/null 2>&1 || return 0
+    [ -n "${SUDO_USER:-}" ] || return 0
+    [ -n "${USER_BUS_PATH:-}" ] || return 0
+    [[ "${_mtn_cd}" =~ ^[0-9]+$ ]] || _mtn_cd=24
+    _mtn_state="${ZNH_MY_TOOLS_STATE_DIR}/my-tools-notify.state"
+    _mtn_now="$(date +%s 2>/dev/null || echo 0)"
+    _mtn_old="" _mtn_last=0
+    if [ -r "${_mtn_state}" ]; then
+        _mtn_old="$(grep -m1 '^sig=' "${_mtn_state}" 2>/dev/null | cut -d= -f2- || true)"
+        _mtn_last="$(grep -m1 '^last_epoch=' "${_mtn_state}" 2>/dev/null | cut -d= -f2 || true)"
+    fi
+    [[ "${_mtn_last}" =~ ^[0-9]+$ ]] || _mtn_last=0
+    local _mtn_send=0 _mtn_title="" _mtn_body=""
+    if [ -n "${_mtn_sig}" ]; then
+        if [ "${_mtn_sig}" != "${_mtn_old}" ]; then
+            _mtn_send=1
+            _mtn_title="My tools: vfio update available"
+            _mtn_body="vfio ${_mtn_label} — update with: sudo zypper-auto-helper --my-tools vfio update (or the My tools drawer's Update button)"
+        elif [ "${_mtn_cd}" -gt 0 ] && [ $(( _mtn_now - _mtn_last )) -ge $(( _mtn_cd * 3600 )) ]; then
+            _mtn_send=1
+            _mtn_title="My tools: vfio update available — reminder"
+            _mtn_body="vfio ${_mtn_label} — still waiting for the Update (reminders at most every ${_mtn_cd}h; disable: VERIFY_MY_TOOLS_NOTIFY_ENABLED=false)"
+        else
+            log_debug "[my-tools] notify skipped (same update signature, cooldown active)"
+            return 0
+        fi
+    else
+        if [ -n "${_mtn_old}" ]; then
+            _mtn_send=1
+            _mtn_title="My tools: vfio up to date again"
+            _mtn_body="The previously announced vfio update has been applied."
+        else
+            return 0
+        fi
+    fi
+    if [ "${_mtn_send}" -eq 1 ]; then
+        execute_guarded "Send My tools vfio notification" \
+            sudo -u "${SUDO_USER}" DBUS_SESSION_BUS_ADDRESS="${USER_BUS_PATH}" \
+            notify-send -u normal -t 15000 -i "software-update-available" \
+            "${_mtn_title}" "${_mtn_body}" || true
+    fi
+    mkdir -p "$(dirname "${_mtn_state}")" 2>/dev/null || return 0
+    printf 'sig=%s\nlast_epoch=%s\n' "${_mtn_sig}" "${_mtn_now}" >"${_mtn_state}.tmp.$$" 2>/dev/null \
+        && mv -f "${_mtn_state}.tmp.$$" "${_mtn_state}" 2>/dev/null \
+        || rm -f "${_mtn_state}.tmp.$$" 2>/dev/null || true
+    chmod 644 "${_mtn_state}" 2>/dev/null || true
+    return 0
+}
+
+znh_my_tools_vfio_check() {
+    # v107 Check 55 worker: probe the vfio upstream for the CHOSEN edition
+    # (config ZNH_MY_TOOLS_VFIO_EDITION; default stable), refresh the
+    # state's update tracking fields, and fire the DEDUP'd notification when
+    # a new upstream ref appears. Informational — NEVER fails verification.
+    # Args: $1 quiet (1 = verify-cycle mode: state + notify side effects
+    # only, no status table). Returns 0 always.
+    local _mtc_quiet="${1:-0}" _mtc_ed _mtc_ref _mtc_url _mtc_pair _mtc_iref _mtc_uref
+    local _mtc_upd=0 _mtc_sig="" _mtc_label="" _mtc_lref
+    _mtc_ed="$(znh_my_tools_state_read vfio edition)"
+    [ -n "${_mtc_ed}" ] || _mtc_ed="${ZNH_MY_TOOLS_VFIO_EDITION:-stable}"
+    _mtc_pair="$(znh_my_tools_vfio_latest "${_mtc_ed}" 2>/dev/null || true)"
+    if [ -z "${_mtc_pair}" ]; then
+        [ "${_mtc_quiet}" -eq 1 ] || log_warn "[my-tools] could not probe the vfio ${_mtc_ed} upstream (network/API unreachable) — leaving the tracked state unchanged."
+        return 0
+    fi
+    _mtc_uref="$(printf '%s' "${_mtc_pair}" | cut -f1)"
+    _mtc_iref="$(znh_my_tools_state_read vfio ref)"
+    # v108: export the fresh probe results for the status --probe/--json
+    # consumer (they win over a possibly-unwritable state file; normalized
+    # to true/false so the JSON contract stays boolean-shaped).
+    ZNH_MY_TOOLS_PROBE_ED="${_mtc_ed}"
+    ZNH_MY_TOOLS_PROBE_REF="${_mtc_uref}"
+    ZNH_MY_TOOLS_PROBE_UPD="false"
+    znh_my_tools_state_set vfio "last_probe_${_mtc_ed}" "${_mtc_uref}"
+    if [ -n "${_mtc_iref}" ] && [ "${_mtc_iref}" != "${_mtc_uref}" ]; then
+        _mtc_upd=1
+        ZNH_MY_TOOLS_PROBE_UPD="true"
+        _mtc_sig="${_mtc_ed}:${_mtc_iref}->${_mtc_uref}"
+        _mtc_label="${_mtc_ed} ${_mtc_iref} -> ${_mtc_uref}"
+    fi
+    znh_my_tools_state_set vfio "update_available" "${_mtc_upd}"
+    znh_my_tools_state_set vfio "update_ref" "${_mtc_uref}"
+    znh_my_tools_vfio_maybe_notify "${_mtc_sig}" "${_mtc_label}"
+    if [ "${_mtc_quiet}" -eq 1 ]; then
+        if [ "${_mtc_upd}" -eq 1 ]; then
+            log_info "[my-tools] vfio update available: ${_mtc_label} (notification sent; update with --my-tools vfio update)"
+        else
+            log_debug "[my-tools] vfio ${_mtc_ed} is up to date (${_mtc_uref})"
+        fi
+    fi
+    return 0
+}
+
+znh_my_tools_vfio_install_flow() {
+    # Shared install/update engine. Args: <mode install|update> <dry> <yes> <edition-arg>
+    local _mti_mode="$1" _mti_dry="$2" _mti_yes="$3" _mti_edition="${4:-}"
+    local _mti_pair _mti_ref _mti_url _mti_rev _mti_sha _mti_cur_ed _mti_cur_ref _mti_vfio_ok
+    # Edition resolution: explicit --edition > remembered config/state > stable.
+    if [ -n "${_mti_edition}" ]; then
+        case "${_mti_edition}" in
+            rolling|stable) ;;
+            *) log_error "[my-tools] --edition needs 'rolling' or 'stable' (got '${_mti_edition}')."; return 1 ;;
+        esac
+    else
+        _mti_edition="${ZNH_MY_TOOLS_VFIO_EDITION:-stable}"
+    fi
+    _mti_cur_ed="$(znh_my_tools_state_read vfio edition)"
+    _mti_cur_ref="$(znh_my_tools_state_read vfio ref)"
+    if [ "${_mti_mode}" = "update" ] && [ -z "${_mti_cur_ref}" ]; then
+        log_info "[my-tools] vfio is not installed yet — running the INSTALL flow instead."
+        _mti_mode="install"
+    fi
+    echo "" | tee -a "${LOG_FILE}"
+    echo "My Tools — vfio (${_mti_mode}, edition: ${_mti_edition})" | tee -a "${LOG_FILE}"
+    echo "  Source   : ${ZNH_MY_TOOLS_VFIO_REPO} on GitHub (NEVER baked into this helper — always fetched fresh)" | tee -a "${LOG_FILE}"
+    echo "  Edition : ${_mti_edition} — $([ "${_mti_edition}" = "rolling" ] && printf 'main branch, tracked by git commit SHA' || printf 'latest GitHub release (tag + release asset)')" | tee -a "${LOG_FILE}"
+    echo "  Cache    : ${ZNH_MY_TOOLS_DIR}/vfio.sh (safe managed location)" | tee -a "${LOG_FILE}"
+    if [ "${_mti_mode}" = "update" ] && [ -n "${_mti_cur_ref}" ]; then
+        echo "  Installed: ${_mti_cur_ed} @ ${_mti_cur_ref}" | tee -a "${LOG_FILE}"
+    fi
+    _mti_pair="$(znh_my_tools_vfio_latest "${_mti_edition}" 2>/dev/null || true)"
+    if [ -z "${_mti_pair}" ]; then
+        log_error "[my-tools] could not determine the newest upstream for the ${_mti_edition} edition — aborting BEFORE any change."
+        update_status "FAILED: my-tools vfio ${_mti_mode} (upstream unreachable)"
+        return 1
+    fi
+    _mti_ref="$(printf '%s' "${_mti_pair}" | cut -f1)"
+    _mti_url="$(printf '%s' "${_mti_pair}" | cut -f2)"
+    echo "  Upstream : ${_mti_edition} @ ${_mti_ref}" | tee -a "${LOG_FILE}"
+    if [ "${_mti_mode}" = "update" ] && [ "${_mti_cur_ref}" = "${_mti_ref}" ] && [ "${_mti_cur_ed}" = "${_mti_edition}" ]; then
+        log_success "[my-tools] vfio ${_mti_edition} is already up to date (${_mti_ref}). Nothing to do."
+        update_status "SUCCESS: My tools vfio already up to date (${_mti_edition} ${_mti_ref})"
+        znh_my_tools_state_set vfio "update_available" "0"
+        znh_my_tools_vfio_maybe_notify "" ""
+        return 0
+    fi
+    echo "  Steps   : fetch ${_mti_url} -> sanity-check (bash -n + SCRIPT_REVISION + --install-self) -> save to the cache -> 'vfio --install-self' runs (external command) -> the linked 'vfio' command is verified" | tee -a "${LOG_FILE}"
+    if [ "${_mti_dry}" -eq 1 ]; then
+        echo "[dry-run] Would download vfio.sh (${_mti_edition} @ ${_mti_ref}), verify it, save it to ${ZNH_MY_TOOLS_DIR}/vfio.sh, then run 'bash ${ZNH_MY_TOOLS_DIR}/vfio.sh --install-self' as an external command (it deploys the linked 'vfio' command system-wide)." | tee -a "${LOG_FILE}"
+        log_info "Dry-run mode: nothing was changed."
+        update_status "DRY-RUN: My tools vfio ${_mti_mode} (${_mti_edition} ${_mti_ref}; no changes made)"
+        return 0
+    fi
+    local _mti_interactive=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _mti_interactive=0; fi
+    if [ "${_mti_interactive}" -eq 1 ]; then
+        local _mti_c=""
+        read -r -p "Type VFIOINSTALL to download the ${_mti_edition} vfio.sh and run its own 'vfio --install-self': " _mti_c || true
+        echo ""
+        if [ "${_mti_c}" != "VFIOINSTALL" ]; then
+            log_error "Not confirmed (expected VFIOINSTALL); aborting. Nothing was changed."
+            return 1
+        fi
+    else
+        if [ "${_mti_yes}" -ne 1 ]; then
+            log_error "FAILCHECK (no silent defaults): non-interactive ${_mti_mode} requires --yes."
+            return 1
+        fi
+        log_info "[my-tools] non-interactive ${_mti_mode} confirmed via --yes."
+    fi
+    znh_my_tools_need_root "${_mti_mode} vfio" || return 1
+    _mti_rev="$(znh_my_tools_vfio_fetch "${_mti_edition}" "${_mti_ref}" "${_mti_url}")" || return 1
+    _mti_sha="$(sha256sum "${ZNH_MY_TOOLS_DIR}/vfio.sh" 2>/dev/null | awk '{print $1}' || echo unknown)"
+    echo "" | tee -a "${LOG_FILE}"
+    echo "Download complete: ${ZNH_MY_TOOLS_DIR}/vfio.sh (SCRIPT_REVISION ${_mti_rev}, ${_mti_edition} @ ${_mti_ref})." | tee -a "${LOG_FILE}"
+    echo "  NEXT: 'vfio --install-self' will now run (the tool's OWN installer, executed as an" | tee -a "${LOG_FILE}"
+    echo "       EXTERNAL command) — it deploys the script system-wide as the linked 'vfio' command." | tee -a "${LOG_FILE}"
+    echo "       The helper itself only fetched and verified the bytes; vfio's own installer does the rest." | tee -a "${LOG_FILE}"
+    if ! ZNH_MY_TOOLS_VFIO_BIN="${ZNH_MY_TOOLS_VFIO_BIN}" \
+       ${_ZNH_MT_AS_ROOT[@]+"${_ZNH_MT_AS_ROOT[@]}"} bash "${ZNH_MY_TOOLS_DIR}/vfio.sh" --install-self; then
+        log_error "[my-tools] 'vfio --install-self' FAILED — the cached script is kept at ${ZNH_MY_TOOLS_DIR}/vfio.sh (run it manually to inspect: bash ${ZNH_MY_TOOLS_DIR}/vfio.sh --install-self)."
+        update_status "FAILED: My tools vfio ${_mti_mode} (--install-self error)"
+        return 1
+    fi
+    _mti_vfio_ok=0
+    if command -v vfio >/dev/null 2>&1 || [ -x "${ZNH_MY_TOOLS_VFIO_BIN}" ]; then
+        _mti_vfio_ok=1
+    fi
+    [ "${_mti_vfio_ok}" -eq 1 ] || { log_error "[my-tools] 'vfio --install-self' finished but the 'vfio' command is not linked (expected \\${ZNH_MY_TOOLS_VFIO_BIN} on PATH) — check its output above."; update_status "FAILED: My tools vfio ${_mti_mode} (vfio command not linked)"; return 1; }
+    znh_my_tools_state_write_record vfio "${_mti_edition}" "${_mti_ref}" "${_mti_rev}" "${_mti_sha}"
+    log_success "[my-tools] vfio ${_mti_edition} ${_mti_ref} (SCRIPT_REVISION ${_mti_rev}) installed — the 'vfio' command is linked and ready."
+    znh_my_tools_vfio_maybe_notify "" ""
+    echo "" | tee -a "${LOG_FILE}"
+    echo "vfio is installed from upstream GitHub (${_mti_edition} @ ${_mti_ref}) and linked as the 'vfio' command." | tee -a "${LOG_FILE}"
+    echo "Run 'sudo vfio --menu' for its interactive setup, or 'vfio --doctor' for a health check." | tee -a "${LOG_FILE}"
+    update_status "SUCCESS: My tools vfio ${_mti_mode} (${_mti_edition} ${_mti_ref})"
+    return 0
+}
+
+znh_my_tools_vfio_remove_flow() {
+    # Args: <dry> <yes> — run the upstream's own 'vfio --uninstall-self'
+    # (external command) when the tool is deployed, then drop the helper's
+    # own cache + state. The DEPLOYED tool is removed by its own uninstaller
+    # (never by the helper directly).
+    local _mtr_dry="$1" _mtr_yes="$2" _mtr_ed _mtr_ref _mtr_interactive _mtr_c
+    _mtr_ed="$(znh_my_tools_state_read vfio edition)"
+    _mtr_ref="$(znh_my_tools_state_read vfio ref)"
+    if [ -z "${_mtr_ref}" ] && ! command -v vfio >/dev/null 2>&1 && [ ! -x "${ZNH_MY_TOOLS_VFIO_BIN}" ]; then
+        log_info "[my-tools] vfio is not installed — nothing to remove."
+        return 0
+    fi
+    echo "" | tee -a "${LOG_FILE}"
+    echo "My Tools — vfio removal${_mtr_ed:+ (installed: ${_mtr_ed} @ ${_mtr_ref})}" | tee -a "${LOG_FILE}"
+    echo "  Steps: run the tool's OWN 'vfio --uninstall-self' (external command) -> remove the helper's cache + state (the tool itself is removed by its own uninstaller)" | tee -a "${LOG_FILE}"
+    if [ "${_mtr_dry}" -eq 1 ]; then
+        echo "[dry-run] Would run 'vfio --uninstall-self' and remove ${ZNH_MY_TOOLS_DIR}/vfio.sh + the my-tools state entry." | tee -a "${LOG_FILE}"
+        log_info "Dry-run mode: nothing was changed."
+        update_status "DRY-RUN: My tools vfio remove (no changes made)"
+        return 0
+    fi
+    _mtr_interactive=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _mtr_interactive=0; fi
+    if [ "${_mtr_interactive}" -eq 1 ]; then
+        read -r -p "Type VFOREMOVE to remove vfio (its own --uninstall-self runs, then the helper state/cache is dropped): " _mtr_c || true
+        echo ""
+        if [ "${_mtr_c}" != "VFOREMOVE" ]; then
+            log_info "Not confirmed (expected VFOREMOVE); aborting. Nothing was changed."
+            return 1
+        fi
+    else
+        if [ "${_mtr_yes}" -ne 1 ]; then
+            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes."
+            return 1
+        fi
+        log_info "[my-tools] non-interactive remove confirmed via --yes."
+    fi
+    znh_my_tools_need_root "remove vfio" || return 1
+    # Run the tool's OWN uninstaller as an external command. Prefer the
+    # bare 'vfio' command when it is on PATH (the production case:
+    # /usr/local/bin/vfio); fall back to the explicit ZNH_MY_TOOLS_VFIO_BIN
+    # path (sandbox/test runs where the managed bin dir is not on PATH).
+    local _mtr_bin="${ZNH_MY_TOOLS_VFIO_BIN}"
+    if command -v vfio >/dev/null 2>&1; then
+        if ! ${_ZNH_MT_AS_ROOT[@]+"${_ZNH_MT_AS_ROOT[@]}"} vfio --uninstall-self; then
+            log_warn "[my-tools] 'vfio --uninstall-self' reported a failure — the helper's cache/state is still cleaned below; remove the deployed tool manually if anything is left."
+        fi
+    elif [ -x "${_mtr_bin}" ]; then
+        # Distinct var name for the launcher so the env-prefix assignment
+        # does not collide with a same-line expansion (SC2097/SC2098).
+        if ! ZNH_MY_TOOLS_VFIO_BIN="${_mtr_bin}" \
+           ${_ZNH_MT_AS_ROOT[@]+"${_ZNH_MT_AS_ROOT[@]}"} bash "${_mtr_bin}" --uninstall-self; then
+            log_warn "[my-tools] 'vfio --uninstall-self' reported a failure — the helper's cache/state is still cleaned below; remove the deployed tool manually if anything is left."
+        fi
+    else
+        log_info "[my-tools] the 'vfio' command is not present — skipping its uninstaller, removing only the helper's own state."
+    fi
+    rm -f "${ZNH_MY_TOOLS_DIR}/vfio.sh" 2>/dev/null || true
+    rm -f "${ZNH_MY_TOOLS_STATE_FILE}" 2>/dev/null || true
+    rm -f "${ZNH_MY_TOOLS_STATE_DIR}/my-tools-notify.state" 2>/dev/null || true
+    log_success "[my-tools] vfio removed (upstream uninstaller run + helper cache/state cleaned)."
+    update_status "SUCCESS: My tools vfio removed"
+    return 0
+}
+
+run_my_tools_only() {
+    # CLI runner for --my-tools. Read-only subcommands (list/status) need no
+    # root; install/update/remove are confirm-gated and elevate via the
+    # sudo-aware helper. Never bakes tool code into this script.
+    local _mt_cmd="" _mt_tool="" _mt_dry=0 _mt_yes=0 _mt_json=0 _mt_probe=0 _mt_edition="" _mt_arg
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            list) _mt_cmd="list" ;;
+            vfio) _mt_tool="vfio"; [ -n "${_mt_cmd}" ] || _mt_cmd="status" ;;
+            status|install|update|remove|check)
+                [ -n "${_mt_tool}" ] || { log_error "Subcommand '$1' needs a tool first: --my-tools <tool> $1"; return 1; }
+                _mt_cmd="$1"
+                ;;
+            --edition)
+                shift || true
+                case "${1:-}" in
+                    rolling|stable) _mt_edition="$1" ;;
+                    *) log_error "--edition needs 'rolling' or 'stable' (got '${1:-}')."; return 1 ;;
+                esac
+                ;;
+            --edition=*)
+                _mt_edition="${1#--edition=}"
+                case "${_mt_edition}" in rolling|stable) ;; *) log_error "--edition needs 'rolling' or 'stable' (got '${_mt_edition}')."; return 1 ;; esac
+                ;;
+            --dry-run) _mt_dry=1 ;;
+            --yes|-y|--assume-yes|--non-interactive) _mt_yes=1; ZNH_NON_INTERACTIVE=1 ;;
+            --json) _mt_json=1 ;;
+            --probe) _mt_probe=1 ;;
+            *)
+                log_error "Unknown option for --my-tools: $1"
+                log_error "Usage: zypper-auto-helper --my-tools [list|vfio [status [--probe] [--json]|install [--edition rolling|stable]|update|remove] [--dry-run] [--yes]"
+                return 1
+                ;;
+        esac
+        shift || true
+    done
+    [ -n "${_mt_cmd}" ] || _mt_cmd="list"
+
+    # ---- list: the managed tool catalog (read-only) ----
+    if [ "${_mt_cmd}" = "list" ]; then
+        local _mtl_ed _mtl_ref _mtl_rev _mtl_upd
+        _mtl_ed="$(znh_my_tools_state_read vfio edition)"
+        _mtl_ref="$(znh_my_tools_state_read vfio ref)"
+        _mtl_rev="$(znh_my_tools_state_read vfio revision)"
+        _mtl_upd="$(znh_my_tools_state_read vfio update_available)"
+        echo ""
+        echo "My tools — external GitHub tools managed by this helper (never baked in; always fetched from upstream):"
+        echo ""
+        if [ -n "${_mtl_ref}" ]; then
+            echo "  vfio — multi-vendor GPU passthrough helper (github.com/${ZNH_MY_TOOLS_VFIO_REPO})"
+            echo "        Installed: ${_mtl_ed} @ ${_mtl_ref} (SCRIPT_REVISION ${_mtl_rev})${_mtl_upd:+ — UPDATE AVAILABLE}"
+        else
+            echo "  vfio — multi-vendor GPU passthrough helper (github.com/${ZNH_MY_TOOLS_VFIO_REPO})"
+            echo "        Not installed. Editions: rolling (main branch, tracked by commit) | stable (latest release, default)."
+        fi
+        echo ""
+        echo "  Usage: zypper-auto-helper --my-tools vfio [status [--probe] [--json]|install [--edition rolling|stable]|update|remove] [--dry-run] [--yes]"
+        echo "  Install runs the tool's OWN 'vfio --install-self' (external command) — the result is the linked 'vfio' command."
+        return 0
+    fi
+
+    # ---- vfio ----
+    if [ "${_mt_tool}" = "vfio" ]; then
+        case "${_mt_cmd}" in
+            status|check)
+                if [ "${_mt_probe}" -eq 1 ] || [ "${_mt_cmd}" = "check" ]; then
+                    znh_my_tools_vfio_check 0 || true
+                fi
+                local _mts_ed _mts_ref _mts_rev _mts_upd _mts_uref
+                _mts_ed="$(znh_my_tools_state_read vfio edition)"
+                _mts_ref="$(znh_my_tools_state_read vfio ref)"
+                _mts_rev="$(znh_my_tools_state_read vfio revision)"
+                _mts_upd="$(znh_my_tools_state_read vfio update_available)"
+                # v108: when a probe just ran, its FRESH values win over the
+                # (possibly unwritable) state file — the drawer/API answer
+                # reflects the live upstream, not a stale write.
+                if [ -n "${ZNH_MY_TOOLS_PROBE_REF:-}" ]; then
+                    _mts_ed="${ZNH_MY_TOOLS_PROBE_ED}"
+                    _mts_uref="${ZNH_MY_TOOLS_PROBE_REF}"
+                    _mts_upd="${ZNH_MY_TOOLS_PROBE_UPD}"
+                else
+                    _mts_uref="$(znh_my_tools_state_read vfio update_ref)"
+                fi
+                if [ "${_mt_json}" -eq 1 ]; then
+                    printf '{"tool":"vfio","installed":%s,"edition":"%s","ref":"%s","revision":"%s","update_available":%s,"update_ref":"%s"}\n' \
+                        "$([ -n "${_mts_ref}" ] && echo true || echo false)" \
+                        "${_mts_ed:-none}" "${_mts_ref:-}" "${_mts_rev:-}" \
+                        "${_mts_upd:-false}" "${_mts_uref:-}"
+                    return 0
+                fi
+                echo ""
+                echo "My tools — vfio status${_mts_ed:+ (edition ${_mts_ed})}:"
+                if [ -z "${_mts_ref}" ]; then
+                    echo "  Installed : NO (run --my-tools vfio install, or use the My tools drawer in the WebUI)"
+                else
+                    echo "  Installed : ${_mts_ed} @ ${_mts_ref} (SCRIPT_REVISION ${_mts_rev})"
+                    if [ "${_mts_upd}" = "true" ]; then
+                        echo "  Update   : AVAILABLE — ${_mts_uref} (run --my-tools vfio update)"
+                    else
+                        echo "  Update   : up to date"
+                    fi
+                fi
+                return 0
+                ;;
+            install)
+                znh_my_tools_vfio_install_flow install "${_mt_dry}" "${_mt_yes}" "${_mt_edition}"
+                return $?
+                ;;
+            update)
+                znh_my_tools_vfio_install_flow update "${_mt_dry}" "${_mt_yes}" "${_mt_edition}"
+                return $?
+                ;;
+            remove)
+                znh_my_tools_vfio_remove_flow "${_mt_dry}" "${_mt_yes}"
+                return $?
+                ;;
+        esac
+    fi
+
+    log_error "Unknown --my-tools target: '${_mt_tool}' (managed tools: vfio)"
+    return 1
+}
+
 # Show help if requested, or when invoked as the installed CLI with no arguments
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
    || ( $# -eq 0 && "$(basename "$0")" == "zypper-auto-helper" ) ]]; then
@@ -59256,6 +60170,24 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          runs '--arch-repos health --auto-disable --yes' on that schedule so a"
     echo "                          dead repository never blocks pacman -Sy (Arch-family only; the unit"
     echo "                          exits cleanly elsewhere and setting it back to 0 removes it)."
+    echo "  --my-tools [list|vfio [status|install|update|remove]]"
+    echo "                          My Tools: external GitHub tools, NEVER baked into this helper."
+    echo "                          'vfio' (github.com/FreddeITsupport98/VFIO-passthrough, the"
+    echo "                          multi-vendor GPU passthrough helper) is downloaded fresh from"
+    echo "                          upstream at install time, saved to the managed cache"
+    echo "                          (/usr/local/lib/zypper-auto/my-tools/), sanity-checked (bash -n +"
+    echo "                          SCRIPT_REVISION + --install-self support), and then — Download"
+    echo "                          complete — its OWN 'vfio --install-self' runs as an EXTERNAL"
+    echo "                          command, deploying the linked 'vfio' command system-wide."
+    echo "                          Editions (user's choice, remembered in ZNH_MY_TOOLS_VFIO_EDITION):"
+    echo "                          rolling = main branch tracked by git commit; stable = latest"
+    echo "                          GitHub release (default). 'update' installs the newest"
+    echo "                          upstream for the chosen edition; verification Check 55 probes"
+    echo "                          upstream periodically and notifies when an update appears"
+    echo "                          (snooze/off: VERIFY_MY_TOOLS_NOTIFY_ENABLED / _COOLDOWN_HOURS)."
+    echo "                          'remove' runs vfio's own --uninstall-self + drops the helper"
+    echo "                          cache/state. --dry-run + --json supported; --probe forces a"
+    echo "                          live upstream check in status."
     echo "  --reset-config          Reset /etc/zypper-auto.conf to documented defaults (with backup)"
     echo "  --stale-module-dirs     Audit/quarantine stale non-bootable /lib/modules dirs (safe helper)"
     echo "  --reset-downloads       Clear cached download/notifier state and restart timers (alias: --reset-state)"
@@ -59523,10 +60455,24 @@ elif [[ "${1:-}" == "--arch-repos" || "${1:-}" == "--setup-arch-repos" ]]; then
     shift || true
     # Like --copr-search: helper-only mode may intentionally return non-zero
     # (e.g. a refused failcheck), so disable set -e and the ERR trap while
-    # running and propagate the exit code directly.
+    # running and propagate the rc directly.
     trap - ERR
     set +e
     run_arch_repos_only "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--my-tools" ]]; then
+    # v107: My Tools — external GitHub tool manager (vfio first). The tool
+    # script is NEVER baked into this helper; install/update fetch it fresh
+    # from upstream GitHub and run its OWN --install-self as an external
+    # command. Read-only subcommands may return non-zero, so use the same
+    # trap - ERR / rc-propagation pattern as --arch-repos.
+    log_info "My Tools (external GitHub tools) helper-only mode requested"
+    shift || true
+    trap - ERR
+    set +e
+    run_my_tools_only "$@"
     rc=$?
     set -e
     exit $rc
@@ -64098,7 +65044,7 @@ install_shell_completions() {
     local ZNH_CLI_WORDS
     # Keep this as a single line so the generated completion scripts are
     # syntactically robust across distros/shells.
-ZNH_CLI_WORDS="install debug snapper scrub-ghost --verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback --soar --brew --pip-package --pipx --setup-SF --reset-config --stale-module-dirs --reset-downloads --reset-state --rm-conflict --logs --log --live-logs --analyze --health --test-notify --status --dashboard --generate-dashboard --dash-open --dash-stop --dash-install --dash-api-on --dash-api-off --dash-api-status --send-webhook --webhook --diag-logs-on --diag-logs-off --snapshot-state --diag-bundle --diag-logs-runner --show-logs --show-loggs --set-sudo-editor --remove-sudo-editor --repo-key-doctor --uninstall-zypper --debug --help -h help"
+ZNH_CLI_WORDS="install debug snapper scrub-ghost --verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback --soar --brew --pip-package --pipx --setup-SF --reset-config --stale-module-dirs --reset-downloads --reset-state --rm-conflict --logs --log --live-logs --analyze --health --test-notify --status --dashboard --generate-dashboard --dash-open --dash-stop --dash-install --dash-api-on --dash-api-off --dash-api-status --send-webhook --webhook --diag-logs-on --diag-logs-off --snapshot-state --diag-bundle --diag-logs-runner --show-logs --show-loggs --set-sudo-editor --remove-sudo-editor --repo-key-doctor --my-tools --uninstall-zypper --debug --help -h help"
 
     # Snapper submenu
     local ZNH_SNAPPER_SUB
@@ -64209,7 +65155,7 @@ _znh_cmds=(
   install debug snapper scrub-ghost
   --verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback
   --soar --brew --pip-package --pipx --setup-SF
-  --repo-key-doctor --set-sudo-editor --remove-sudo-editor
+  --repo-key-doctor --set-sudo-editor --remove-sudo-editor --my-tools
   --stale-module-dirs
   --reset-config --reset-downloads --reset-state --rm-conflict
   --logs --log --live-logs --analyze --health
@@ -64341,7 +65287,10 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from scrub-ghost' -f -
 # common option-like commands
 complete -c zypper-auto-helper -f -a "--verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback --debug"
 complete -c zypper-auto-helper -f -a "--soar --brew --pip-package --pipx --setup-SF"
-complete -c zypper-auto-helper -f -a "--repo-key-doctor --set-sudo-editor --remove-sudo-editor"
+complete -c zypper-auto-helper -f -a "--repo-key-doctor --set-sudo-editor --remove-sudo-editor --my-tools"
+# v107: My Tools submenu (vfio first: external GitHub tools, never baked in)
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --my-tools' -f -a "list vfio"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --my-tools; and __fish_seen_subcommand_from vfio' -f -a "status install update remove --probe --json --dry-run --yes --edition rolling --edition=rolling --edition stable --edition=stable"
 complete -c zypper-auto-helper -f -a "--stale-module-dirs"
 complete -c zypper-auto-helper -f -a "--reset-config --reset-downloads --reset-state --rm-conflict"
 complete -c zypper-auto-helper -f -a "--logs --log --live-logs --analyze --health"
@@ -72804,6 +73753,77 @@ def _quick_action_table() -> dict:
             "explain": "Removes the sudoedit editor configuration: the managed fish conf.d file, the marked .bashrc block (ONLY the managed block — nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR config key.",
             "warning": "The sk alias and SUDO_EDITOR export stop working after this. Re-run the Set sudoedit editor action (or --set-sudo-editor) to restore them.",
         },
+
+        # v107: My Tools — external GitHub tool manager (vfio first). The
+        # tool script is NEVER embedded in this helper: these actions fetch
+        # the newest vfio.sh from upstream GitHub per the selected/remembered
+        # edition, sanity-check it, save it to the managed cache, then —
+        # Download complete — run its OWN --install-self as an external
+        # command, which deploys the linked 'vfio' command system-wide.
+        "my-tools-vfio-install:stable": {
+            "title": "My Tools: Install vfio (stable)",
+            "cmd": [HELPER_BIN, "--my-tools", "vfio", "install", "--edition", "stable", "--yes"],
+            "timeout_s": 10 * 60,
+            "needs_confirm": True,
+            "phrase": "VFIOINSTALL",
+            "explain": (
+                "Download the newest vfio.sh for the STABLE edition (latest GitHub release) from "
+                "github.com/FreddeITsupport98/VFIO-passthrough — the tool is NEVER baked into this "
+                "helper. The script is saved to the safe managed cache (/usr/local/lib/zypper-auto/my-tools/), "
+                "sanity-checked (bash -n + SCRIPT_REVISION + --install-self support), then — Download "
+                "complete — its OWN 'vfio --install-self' runs as an EXTERNAL command and deploys the "
+                "linked 'vfio' command system-wide. After install: 'sudo vfio --menu' opens its "
+                "interactive setup; updates are tracked by verification Check 55."
+            ),
+            "warning": "This downloads and installs a third-party tool from GitHub and runs its own installer system-wide. Only proceed if you trust the upstream.",
+        },
+        "my-tools-vfio-install:rolling": {
+            "title": "My Tools: Install vfio (rolling)",
+            "cmd": [HELPER_BIN, "--my-tools", "vfio", "install", "--edition", "rolling", "--yes"],
+            "timeout_s": 10 * 60,
+            "needs_confirm": True,
+            "phrase": "VFIOINSTALL",
+            "explain": (
+                "Download the newest vfio.sh for the ROLLING edition (main branch, tracked by git "
+                "commit SHA — always the latest) from github.com/FreddeITsupport98/VFIO-passthrough — "
+                "the tool is NEVER baked into this helper. The script is saved to the safe managed "
+                "cache, sanity-checked, then — Download complete — its OWN 'vfio --install-self' runs "
+                "as an EXTERNAL command and deploys the linked 'vfio' command system-wide. The "
+                "rolling edition may be less tested than the stable release."
+            ),
+            "warning": "This downloads and installs a third-party tool from GitHub and runs its own installer system-wide. The rolling (main-branch) build may be less tested than the stable release; only proceed if you trust the upstream.",
+        },
+        "my-tools-vfio-update": {
+            "title": "My Tools: Update vfio",
+            "cmd": [HELPER_BIN, "--my-tools", "vfio", "update", "--yes"],
+            "timeout_s": 10 * 60,
+            "needs_confirm": True,
+            "phrase": "VFIOINSTALL",
+            "explain": (
+                "Install the newest upstream vfio for the edition you selected/remembered "
+                "(stable = latest GitHub release; rolling = main branch) — the same fetch + "
+                "sanity-check + own --install-self flow as a fresh install. Up to date already? "
+                "The run is an honest no-op."
+            ),
+            "warning": "This re-downloads and re-runs the tool's own installer; configuration you made inside the tool itself is kept by the tool.",
+        },
+        "my-tools-vfio-check": {
+            "title": "My Tools: Check vfio for update (read-only)",
+            "cmd": [HELPER_BIN, "--my-tools", "vfio", "status", "--probe", "--json"],
+            "timeout_s": 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Probe the vfio upstream (GitHub API) live for the chosen edition, compare against the installed ref, and refresh the update-available state shown in the My tools drawer. Read-only.",
+        },
+        "my-tools-vfio-remove": {
+            "title": "My Tools: Remove vfio",
+            "cmd": [HELPER_BIN, "--my-tools", "vfio", "remove", "--yes"],
+            "timeout_s": 5 * 60,
+            "needs_confirm": True,
+            "phrase": "VFOREMOVE",
+            "explain": "Run vfio's OWN --uninstall-self (external command) to remove the deployed tool, then drop the helper's cache + state. The removal itself is performed by the tool's own uninstaller.",
+            "warning": "This removes the deployed vfio tool from your system (via its own uninstaller). Re-install anytime from the My tools drawer.",
+        },
     }
 
     # Arch unofficial repositories (--arch-repos; Arch family only): static
@@ -73742,7 +74762,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
         # Snapper, self-update, system-update, scrub-ghost, quick-action, diag-logs, boot stats, history, AI, arch-repos, and streaming endpoints always require auth.
-        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/boot/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/events/"):
+        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/boot/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/") or path.startswith("/api/events/"):
             if not self._auth_ok():
                 try:
                     getattr(self.server, "_znh_log", lambda *_: None)("warn", f"Unauthorized GET {path} from {self.client_address[0]}")
@@ -76584,8 +77604,61 @@ class Handler(BaseHTTPRequestHandler):
                 return _json_response(self, 502, {"error": "arch-repos listing failed", "rc": rc}, origin)
             return _json_response(self, 200, data, origin)
 
+
+        # --- My Tools (v107): the vfio drawer state (read-only, LOCAL probes ---
+        # only — the state JSON + the last probed upstream refs; the live ---
+        # network probe is the separate my-tools-vfio-check quick action). ---
+        if path == "/api/my-tools/vfio":
+            rc, out = _run_cmd(
+                [HELPER_BIN, "--my-tools", "vfio", "status", "--json"],
+                timeout_s=25,
+                log=getattr(self.server, "_znh_log", None),
+            )
+            data = None
+            if rc == 0 and out:
+                for ln in (out or "").splitlines():
+                    s = ln.strip()
+                    if s.startswith("{"):
+                        try:
+                            cand = json.loads(s)
+                            if isinstance(cand, dict):
+                                data = cand
+                                break
+                        except Exception:
+                            continue
+            if data is None:
+                return _json_response(self, 502, {"error": "my-tools vfio status failed", "rc": rc}, origin)
+            return _json_response(self, 200, data, origin)
+
+        # v108: LIVE probe variant — refreshes the update-available state
+        # server-side ('--my-tools vfio status --probe --json') so the WebUI
+        # drawer is fresh on dashboard open, not only on the verify timer. The
+        # helper's own dedup'd notification machinery fires from this path
+        # when the server runs with a desktop session context.
+        if path == "/api/my-tools/vfio/probe":
+            rc, out = _run_cmd(
+                [HELPER_BIN, "--my-tools", "vfio", "status", "--probe", "--json"],
+                timeout_s=35,
+                log=getattr(self.server, "_znh_log", None),
+            )
+            data = None
+            if rc == 0 and out:
+                for ln in (out or "").splitlines():
+                    s = ln.strip()
+                    if s.startswith("{"):
+                        try:
+                            cand = json.loads(s)
+                            if isinstance(cand, dict):
+                                data = cand
+                                break
+                        except Exception:
+                            continue
+            if data is None:
+                return _json_response(self, 502, {"error": "my-tools vfio probe failed", "rc": rc}, origin)
+            return _json_response(self, 200, data, origin)
         # If we got here and the path is under an auth-required prefix, it's not implemented.
-        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/"):
+        # If we got here and the path is under an auth-required prefix, it's not implemented.
+        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/"):
             return _json_response(self, 404, {"error": "not found"}, origin)
 
         if path == "/api/ping":

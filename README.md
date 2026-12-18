@@ -35,7 +35,8 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 
 - Getting started
   - Reporting issues
-  - Feature highlights (v93–v106)
+  - Feature highlights (v93–v107)
+  - My tools (vfio — external GitHub tools)
   - The goal
   - Key features
   - How it works (architecture)
@@ -56,7 +57,8 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 ### Quick links (clickable)
 
 - [Reporting issues](#reporting-issues-top)
-- [Feature highlights (v93–v106)](#feature-highlights)
+- [Feature highlights (v93–v107)](#feature-highlights)
+- [My tools (vfio — external GitHub tools)](#my-tools)
 - [The goal](#goal)
 - [Key features](#key-features)
 - [How it works (architecture)](#architecture)
@@ -83,7 +85,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 -----
 
 <a id="feature-highlights"></a>
-## 🌟 Feature Highlights (v93–v106)
+## 🌟 Feature Highlights (v93–v107)
 
 The newest engine capabilities at a glance — moved here from the front page so the intro stays scannable. The full feature catalog lives in [Key features](#key-features) below.
 
@@ -100,7 +102,23 @@ The newest engine capabilities at a glance — moved here from the front page so
 - **Snapper number-cleanup preview fixed (v103):** the cleanup preview's `[number]` block claimed deletions snapper never makes — it just counted `cleanup=number` snapshots and subtracted the NUMBER_LIMIT max (on this box: "oldest 5 may be removed" while snapper deletes nothing). The real algorithm — verified against the snapper 0.13.1 sources — counts every pre and post snapshot **individually** against NUMBER_LIMIT (a pair is NOT one unit), keeps `important=yes` snapshots through a separate NUMBER_LIMIT_IMPORTANT allowance, protects candidates via NUMBER_MIN_AGE, and only ever deletes pre/post pairs **together** (a pair straddling the limit boundary is kept whole). The preview now models all of that end-to-end from snapper's CSV: pair-aware candidate lines (`#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]`), per-stage counts (beyond-limit / min-age-protected / pair-protected / final), and NOTE lines explaining the semantics — so the preview finally matches what `snapper cleanup number` actually deletes.
 - **Arch repos catalog expansion (v104):** the unofficial-Arch-repository catalog (and with it the WebUI drawer, `list`, `list --json` and the enable-all bulk flow) grew by 20 verified rows — ASUS-laptop support (**g14**, live-probed OK, plus its wiki successor **ogc** with the live-verified Server + Key-ID), security repos (**archstrike**, **AniNIX**, **CondorCore as [condor]** with the keyring-package flow extended), the devkitPro split (**dkp-libs** + **dkp-linux**, both dbs live-probed OK), dvzrv's **justpkg** (the live-wiki entry the catalog was missing), and 13 archived `see the wiki page` rows with honest off-the-live-wiki notes. Bonus fix: `--probe-urls` now expands the `$repo`/`$arch` template variables (it used to probe a literal `$arch` path and false-flag every templated URL as `[URL DEAD]`).
 - **Arch repos pacman-config permission floor (v106):** every pacman config file the helper writes — `/etc/pacman.conf` and everything it owns under `/etc/pacman.d/` (the managed include file) — is left **world-readable (0644 root:root)**, forced at write time instead of trusting the script's `umask 077` (which made the atomic rewriters leave both files 0600 root-only): makepkg and the AUR helpers (paru, yay) run pacman as a normal user that must read pacman.conf and every Include file, and a root-only file makes every user-level pacman fail with "config file ... could not be read: Permission denied". The python rewriters chmod the tmp file *before* the atomic rename; bash-level appends and every rollback restore re-apply the floor (a 0600 state left by an older run self-heals on the next enable); `/etc/pacman.d/gnupg` is never relaxed (keyring security — that tree stays 0700/0600 root-only). Bonus bug caught by the harness: the v82 migration mover's section regex was missing its character-class bracket, so the one-time migration had silently never moved a stanza — fixed, and the mover now actually migrates pre-v82 blocks out of pacman.conf.
+- **My tools: vfio from GitHub (v107):** a new "My Tools" section (CLI `--my-tools` + WebUI drawer) whose tools are **never baked into the helper** — vfio (the multi-vendor GPU passthrough helper) is downloaded fresh from its upstream GitHub repo, cached, sanity-checked, then — **Download complete** — installed by its own `vfio --install-self` as an external command, leaving the linked `vfio` command. Choose **stable** (latest GitHub release, default) or **rolling** (main branch, tracked by commit SHA); verification Check 55 notifies you when an update appears.
 - **Arch repos ZERO-SigLevel mode (v105):** a red **Enable ALL — no signature checks** button next to *Enable all + import keys* (CLI: `--arch-repos nosig-all`) sets the GLOBAL pacman `SigLevel = Never` (+ `LocalFileSigLevel`/`RemoteFileSigLevel` — so `pacman -U` installs too), comments out every per-repo SigLevel override (a repo-level SigLevel overrides the global one), and enables EVERY catalog repository with a stored URL — signed AND unsigned, no keys needed. Loudly marked as the security risk it is (signatures off for EVERYTHING pacman installs, official repos included; NOSIGALL confirmation), fully reversible via the banner's **Restore signature checks (safe)** button (`--arch-repos nosig-off` — your own values return verbatim from the `#ZNHNOSIG` markers), and the uninstaller auto-restores safe checking if the mode is still active.
+
+-----
+
+<a id="my-tools"></a>
+## 🧰 My Tools (vfio — external GitHub tools, never baked in)
+
+**vfio** is the first tool in the new **My Tools** section (`--my-tools`, plus a WebUI drawer titled *My Tools (downloaded from GitHub, run as external commands)*). Tools here are **never embedded in the helper**: every install downloads the real script fresh from its upstream GitHub repository — [FreddeITsupport98/VFIO-passthrough](https://github.com/FreddeITsupport98/VFIO-passthrough), the multi-vendor (AMD/NVIDIA/Intel) GPU passthrough helper — saves it to the safe managed cache (`/usr/local/lib/zypper-auto/my-tools/`), sanity-checks it (shebang, size floor, `bash -n`, its own `SCRIPT_REVISION` marker, and `--install-self` support — a truncated file or an HTML error page is refused before anything is written), and then — **Download complete** — runs the tool's **own** `vfio --install-self` as an **external command**, which deploys it system-wide as the linked `vfio` command (verified live; the helper then verifies the `vfio` command actually exists).
+
+**Editions** (your choice, remembered in the `ZNH_MY_TOOLS_VFIO_EDITION` config key + the WebUI edition select):
+- **stable** (default) — the latest **GitHub release** (tag + release asset; live-verified: tag `v9`)
+- **rolling** — the **main branch**, tracked by **git commit SHA** (always latest; fetched commit-pinned so the validated bytes are exactly the commit that was probed; live-verified: `R130`)
+
+**Update tracking:** verification Check 55 probes the upstream for your chosen edition on the verify schedule and sends a deduplicated desktop notification — and, since v108, the My tools drawer also fires **one live upstream probe per dashboard open** (server-side, via the new `/api/my-tools/vfio/probe` endpoint) so the state line is fresh the moment you open the WebUI, not just on the timer — *"My tools: vfio update available — stable v9 → v9.1"* — when a new release or commit appears (once per changed ref, cooldown reminders while it waits, a resolved notice when it clears; snooze/off via `VERIFY_MY_TOOLS_NOTIFY_ENABLED` / `VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS`). `--my-tools vfio update` (or the drawer's Update button) installs the newest upstream for your edition — already current is an honest no-op, and changing your edition choice switches editions on the next update.
+
+**CLI:** `zypper-auto-helper --my-tools [list|vfio [status [--probe] [--json]|install [--edition rolling|stable]|update|remove] [--dry-run] [--yes]` — `list` shows the catalog, `status` reads the local state (add `--probe` for a live upstream check), `install`/`update` run the fetch + own-installer flow (VFIOINSTALL confirmation), and `remove` runs the tool's own `--uninstall-self` plus drops only the helper's own cache/state. Shell completions updated for bash/zsh/fish.
 
 -----
 
