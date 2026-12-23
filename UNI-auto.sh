@@ -15846,6 +15846,25 @@ generate_dashboard() {
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">State refreshes from the localhost API (127.0.0.1:8766) on every data cycle; installs/removes run via allowlisted quick actions with confirmation phrases (ANDROIDINSTALL / ANDROIDREMOVE / MACOSINSTALL / MACOSREMOVE).</div>
       </details>
 
+      <!-- PM Bridge v2 (v119): detected containers — discovery + adoption. -->
+      <!-- JS-rendered from /api/pm-bridge/discover (see _znhPmBridgeRender). -->
+      <details id="pm-bridge-drawer" style="margin-top: 16px;">
+        <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ PM Bridge — detected containers (adopt yours; resolve duplicates)</summary>
+        <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
+          Every container in your rootless podman with the package manager it provides — the bridge
+          can USE your existing box instead of creating a twin bridge-* (adopt = read/route only: its
+          lifecycle stays yours, never destroyed by the bridge; shims are system-wide in
+          /usr/local/bin, so every shell AND 'sudo &lt;pm&gt;' are caught). When 2+ boxes provide the same
+          PM it is AMBIGUOUS and refuses to run until you pick a default. CLI:
+          zypper-auto-helper --pm-bridge [discover [--probe] | use &lt;pm&gt; &lt;box&gt; | adopt &lt;box&gt;].
+        </div>
+        <div style="margin-top: 10px; display:flex; gap:10px; flex-wrap:wrap;">
+          <button class="pill" type="button" id="pm-bridge-discover-btn" title="Re-run the container discovery (read-only; same as --pm-bridge discover)">Re-scan containers</button>
+        </div>
+        <div id="pm-bridge-containers" style="margin-top: 10px; max-height: 340px; overflow-y: auto; display:grid; gap: 8px; color: var(--muted); font-size: 0.88rem; font-weight: 800;">(loading the container discovery…)</div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the read-only /api/pm-bridge/discover endpoint; adopt/default-pick buttons run via allowlisted quick actions generated from the same discovery (PMBRIDGE phrase). --probe (starts unknown boxes once) is deliberately CLI-only.</div>
+      </details>
+
       <div style="margin-top: 14px;">
         <span class="stat-label" style="text-transform:none;">Self-Update Channel</span>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
@@ -36457,6 +36476,93 @@ generate_dashboard() {
             try { _znhAllAppsFetch(); } catch (eAA1) {}
         });
     } catch (eAA2) {}
+    // ---- /api/pm-bridge/discover (v119): the detected-containers table —
+    // ---- per-container PM + adopt buttons + duplicate default-picks, all
+    // ---- routed to discovery-generated quick actions. String concatenation
+    // ---- only (unquoted dashboard heredoc).
+    var _znhPmBridgeData = null;
+    function _znhPmBridgeRender() {
+        var el = document.getElementById('pm-bridge-containers');
+        if (!el) return;
+        var d = _znhPmBridgeData || {};
+        var rows = (d.containers && d.containers.length) ? d.containers : [];
+        var dups = (d.duplicates && d.duplicates.length) ? d.duplicates : [];
+        if (!rows.length) {
+            el.textContent = '(no containers found — create one or check podman; CLI: zypper-auto-helper --pm-bridge discover)';
+            return;
+        }
+        var html = [];
+        rows.forEach(function(c) {
+            var nm = String(c.name || '');
+            var pm = String(c.pm || '?');
+            var by = String(c.pm_detected_by || '');
+            var managed = c.managed ? '<span style="color: rgba(74,222,128,0.9); font-weight:900;">[bridge]</span>' : '<span style="color:var(--muted); font-weight:900;">[yours]</span>';
+            var nat = c.pm_native_on_host ? ' <span style="color: rgba(239,68,68,0.85); font-weight:900;">[native — not bridgeable]</span>' : '';
+            var btn = '';
+            if (!c.managed && pm && pm !== '?' && !c.pm_native_on_host) {
+                btn = ' <button class="pill" type="button" data-pb-adopt="' + _znhAppWorldsEscape(nm) + '" title="Register this container for its PM + write the shim (PMBRIDGE)">Adopt for ' + _znhAppWorldsEscape(pm) + '</button>';
+            }
+            html.push('<div style="padding:2px 0;">- <strong>' + _znhAppWorldsEscape(nm) + '</strong> <span style="color:var(--muted);">(' + _znhAppWorldsEscape(String(c.image || '')) + ')</span> ' + managed + ' — PM: <strong>' + _znhAppWorldsEscape(pm) + '</strong> <span style="color: rgba(148,163,184,0.8);">[' + _znhAppWorldsEscape(by) + ']</span>' + nat + btn + '</div>');
+        });
+        dups.forEach(function(x) {
+            var pm = String(x.pm || '');
+            var boxes = String(x.boxes || '').split(',');
+            var picks = '';
+            boxes.forEach(function(b) {
+                var bb = String(b || '').trim();
+                if (!bb) return;
+                picks += ' <button class="pill" type="button" data-pb-use="' + _znhAppWorldsEscape(pm) + ':' + _znhAppWorldsEscape(bb) + '" style="border-color: rgba(250,204,21,0.5);" title="Make this the default box for ' + _znhAppWorldsEscape(pm) + ' (PMBRIDGE)">default: ' + _znhAppWorldsEscape(bb) + '</button>';
+            });
+            html.push('<div style="padding:4px 0; color: rgba(250,204,21,0.95); font-weight:900;">DUPLICATE — ' + _znhAppWorldsEscape(pm) + ' is provided by ' + _znhAppWorldsEscape(String(x.boxes || '')) + '; pick a default:' + picks + '</div>');
+        });
+        el.innerHTML = html.join('');
+        el.querySelectorAll('[data-pb-adopt]').forEach(function(b) {
+            b.addEventListener('click', function(ev) {
+                try { if (ev) addRipple(b, ev.clientX, ev.clientY); } catch (eR) {}
+                var nm2 = String(b.getAttribute('data-pb-adopt') || '');
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen({ action: 'pm-bridge-adopt:' + nm2, title: 'Adopt ' + nm2, desc: 'Register this container for its PM + write the shim — the bridge uses YOUR box (PMBRIDGE confirmation).', copy_cmd: 'sudo zypper-auto-helper --pm-bridge adopt ' + nm2, danger: false, interactive: false });
+                } else { copyCmd('sudo zypper-auto-helper --pm-bridge adopt ' + nm2, b); }
+            });
+        });
+        el.querySelectorAll('[data-pb-use]').forEach(function(b) {
+            b.addEventListener('click', function(ev) {
+                try { if (ev) addRipple(b, ev.clientX, ev.clientY); } catch (eR) {}
+                var parts = String(b.getAttribute('data-pb-use') || '').split(':');
+                var pm2 = parts[0] || ''; var box2 = parts[1] || '';
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen({ action: 'pm-bridge-use:' + pm2 + ':' + box2, title: 'Default box for ' + pm2 + ' -> ' + box2, desc: 'Resolve the duplicate: pick the default box for this PM (PMBRIDGE confirmation).', copy_cmd: 'sudo zypper-auto-helper --pm-bridge use ' + pm2 + ' ' + box2, danger: false, interactive: false });
+                } else { copyCmd('sudo zypper-auto-helper --pm-bridge use ' + pm2 + ' ' + box2, b); }
+            });
+        });
+        var rs = document.getElementById('pm-bridge-discover-btn');
+        if (rs && !rs._znh_bound) {
+            rs._znh_bound = true;
+            rs.addEventListener('click', function() {
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen({ action: 'pm-bridge-discover', title: 'Re-scan containers', desc: 'Read-only: enumerate every container + the PM each provides.', copy_cmd: 'zypper-auto-helper --pm-bridge discover', danger: false, interactive: false });
+                } else { copyCmd('zypper-auto-helper --pm-bridge discover', rs); }
+            });
+        }
+    }
+    function _znhPmBridgeFetch() {
+        var el = document.getElementById('pm-bridge-containers');
+        if (!el) return;
+        if (typeof _api !== 'function') return;
+        _api('/api/pm-bridge/discover').then(function(r) {
+            _znhPmBridgeData = r || {};
+            _znhPmBridgeRender();
+        }).catch(function(err) {
+            var msg = (err && err.message) ? err.message : 'API not reachable';
+            el.textContent = '(failed to load the container discovery: ' + msg + ' — start the API with: sudo zypper-auto-helper --dash-api-on)';
+        });
+    }
+    try { _znhPmBridgeFetch(); } catch (ePB0) {}
+    try {
+        window.addEventListener('znh-data-updated', function() {
+            try { _znhPmBridgeFetch(); } catch (ePB1) {}
+        });
+    } catch (ePB2) {}
     function _znhAppWorldsFetch() {
         var el = document.getElementById('app-worlds-status');
         if (!el) return;
@@ -52290,10 +52396,20 @@ run_uninstall_helper_only() {
         /etc/systemd/system/zypper-auto-app-worlds.service \
         /etc/systemd/system/zypper-auto-app-worlds.timer \
         /etc/systemd/system/zypper-auto-failure@.service || true
+    # v119 Part A: the SYSTEM-WIDE /usr/local/bin shims (root-owned) — remove
+    # ONLY the ones that are OURS (the generated-shim marker); a foreign tool
+    # in /usr/local/bin is never touched. Self-contained (no forward function
+    # refs) because this flow runs before the module functions are defined.
+    for _pbu_pm in apt apt-get dpkg pacman paru yay apk zypper xbps-install xbps-remove xbps-query emerge pkg; do
+        if [ -f "/usr/local/bin/${_pbu_pm}" ] \
+           && grep -q -e '--pm-bridge run' -e '--pm-bridge pkg' "/usr/local/bin/${_pbu_pm}" 2>/dev/null; then
+            execute_guarded "Remove the pm-bridge shim /usr/local/bin/${_pbu_pm}" rm -f -- "/usr/local/bin/${_pbu_pm}" || true
+        fi
+    done
     # v117: PM bridge — the shims dir + the managed PATH snippets + the
     # state (the BOXES + their installed apps are KEPT, the repo convention;
     # remove them via --pm-bridge box <pm> destroy).
-    execute_guarded "Remove PM bridge shims + PATH snippets + state" rm -rf \
+    execute_guarded "Remove PM bridge shims + PATH snippets + state" rm -rf \"
         "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/pm-bridge" \
         "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/pm-bridge-state.json" \
         "${SUDO_USER_HOME:-${HOME:-}}/.config/fish/conf.d/zzz-uni-auto-pm-bridge.fish" \
@@ -64242,6 +64358,17 @@ znh_app_worlds_heal() {
 # --- linux world: the same rootless-podman desktop-user dispatch, the ---
 # --- same ensure-box engine provisioning, the same menu hygiene + heal ---
 # --- pruning — driven from generated host-PATH shims. ---
+# v119 Part A1: the shims are now SYSTEM-WIDE in /usr/local/bin — on every
+# user's PATH, inside sudo's secure_path on Fedora, and resolved by EVERY
+# shell through PATH alone (no per-shell rc wiring needed for capture), so
+# 'sudo apt install wine' is caught too (the live failure: sudo searches
+# secure_path, not the user PATH — the v117 per-user shims were invisible to
+# it). The v117 per-user dir (BIN_DIR) stays as the automatic NO-ROOT
+# FALLBACK (used only when /usr/local/bin is unwritable AND sudo -n fails —
+# it cannot catch sudo) and remains the fixture redirect for the harness.
+# NOTE: SHIM_DIR is computed BEFORE BIN_DIR gets its default so an explicit
+# BIN_DIR (the sandbox harness) wins as the fixture target.
+ZNH_PM_BRIDGE_SHIM_DIR="${ZNH_PM_BRIDGE_SHIM_DIR:-${ZNH_PM_BRIDGE_BIN_DIR:-/usr/local/bin}}"
 ZNH_PM_BRIDGE_BIN_DIR="${ZNH_PM_BRIDGE_BIN_DIR:-${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/pm-bridge/bin}"
 # v118 live-caught fix: the v117 default tied the bridge state to
 # ZNH_APP_WORLDS_STATE_DIR (/var/lib/zypper-auto) — but the bridge is a USER
@@ -64407,6 +64534,15 @@ znh_pm_bridge_registry_state_candidates() {
     return 0
 }
 
+znh_pm_bridge_shim_is_ours() {
+    # Args: <file> — TRUE when the file is one of OUR generated shims (every
+    # shim we generate execs the bridge dispatcher; v119 Part A3). Used by
+    # the native guard + disable/uninstall so a FOREIGN /usr/local/bin tool
+    # is never classified as ours (or deleted).
+    [ -f "$1" ] || return 1
+    grep -q -e '--pm-bridge run' -e '--pm-bridge pkg' "$1" 2>/dev/null
+}
+
 znh_pm_bridge_is_native_on_host() {
     # Args: <pm> — TRUE when <pm> is the HOST's own package manager (or a
     # native binary that resolves OUTSIDE the bridge dir): such a PM is
@@ -64424,17 +64560,290 @@ znh_pm_bridge_is_native_on_host() {
     # NATIVE, which would refuse enable/run. ANY path inside a zypper-auto
     # pm-bridge bin dir is ours by construction, never the host's PM.
     case "${_pbn_res}" in
-        "${ZNH_PM_BRIDGE_BIN_DIR}"/*|*/.local/share/zypper-auto/pm-bridge/bin/*) return 1 ;;
-        *) return 0 ;;
+        "${ZNH_PM_BRIDGE_SHIM_DIR}"/*|"${ZNH_PM_BRIDGE_BIN_DIR}"/*|*/.local/share/zypper-auto/pm-bridge/bin/*) return 1 ;;
+        *) : ;;
     esac
+    # v119 Part A3: our SYSTEM-WIDE shims (/usr/local/bin/<pm>) resolve
+    # OUTSIDE the bridge dirs — such a file is ours iff it carries the
+    # generated-shim marker, NEVER merely by being on PATH (a foreign
+    # user-installed /usr/local/bin tool stays native and is refused).
+    if znh_pm_bridge_shim_is_ours "${_pbn_res}"; then
+        return 1
+    fi
+    return 0
+}
+
+znh_pm_bridge_shim_present() {
+    # Args: <name> — prints the installed shim's path (the system dir first,
+    # then the per-user fallback); empty when absent (v119).
+    local _pbsp_f
+    for _pbsp_f in "${ZNH_PM_BRIDGE_SHIM_DIR}/${1}" "${ZNH_PM_BRIDGE_BIN_DIR}/${1}"; do
+        [ -x "${_pbsp_f}" ] && { printf '%s' "${_pbsp_f}"; return 0; }
+    done
+    return 0
+}
+
+znh_pm_bridge_remove_shim() {
+    # Args: <name> — remove OUR shim from BOTH locations (sudo -n for the
+    # root-owned system copy); a foreign file is never touched (v119).
+    local _pbrm_f
+    for _pbrm_f in "${ZNH_PM_BRIDGE_SHIM_DIR}/${1}" "${ZNH_PM_BRIDGE_BIN_DIR}/${1}"; do
+        [ -e "${_pbrm_f}" ] || continue
+        znh_pm_bridge_shim_is_ours "${_pbrm_f}" || continue
+        rm -f -- "${_pbrm_f}" 2>/dev/null \
+            || sudo -n rm -f -- "${_pbrm_f}" 2>/dev/null \
+            || log_warn "[pm-bridge] could not remove '${_pbrm_f}' (needs root) — re-run with sudo."
+    done
+    return 0
 }
 
 znh_pm_bridge_box_for() {
-    # Args: <pm> — prints "box|image" for the pm's catalog row.
-    local _pbb_spec
-    _pbb_spec="$(znh_pm_bridge_lookup "$1")"
-    [ -n "${_pbb_spec}" ] || { printf '%s' ''; return 0; }
-    printf '%s|%s' "$(printf '%s' "${_pbb_spec}" | cut -d'|' -f2)" "$(printf '%s' "${_pbb_spec}" | cut -d'|' -f3)"
+    # Args: <pm> — prints "box|image". v119 Part B5: the resolution order is
+    #   1. an explicit default_box (--pm-bridge use <pm> <box> / adopt)
+    #   2. the SINGLE discovered candidate (an existing box — used instead of
+    #      creating a redundant bridge-* twin; never auto-created)
+    #   3. the catalog bridge-* default (auto-created on first use, v117)
+    # rc=2 (AMBIGUOUS) when 2+ candidates exist and no default was chosen:
+    # the caller must refuse with the pick-one message (the plan's 'never
+    # guess' rule) — the candidates land in ZNH_PM_BRIDGE_AMBIGUOUS.
+    local _pbbf_pm="$1" _pbbf_spec _pbbf_box _pbbf_image _pbbf_def _pbbf_cand _pbbf_cimg
+    _pbbf_spec="$(znh_pm_bridge_lookup "${_pbbf_pm}")"
+    [ -n "${_pbbf_spec}" ] || { printf '%s' ''; return 1; }
+    _pbbf_box="$(printf '%s' "${_pbbf_spec}" | cut -d'|' -f2)"
+    _pbbf_image="$(printf '%s' "${_pbbf_spec}" | cut -d'|' -f3)"
+    _pbbf_def="$(znh_pm_bridge_state_read "${_pbbf_pm}" default_box)"
+    if [ -n "${_pbbf_def}" ]; then
+        _pbbf_cimg="$(znh_pm_bridge_state_read "box:${_pbbf_def}" image)"
+        [ -n "${_pbbf_cimg}" ] || _pbbf_cimg="${_pbbf_image}"
+        printf '%s|%s' "${_pbbf_def}" "${_pbbf_cimg}"
+        return 0
+    fi
+    _pbbf_cand="$(znh_pm_bridge_state_read "${_pbbf_pm}" candidates)"
+    case "${_pbbf_cand}" in
+        '')
+            printf '%s|%s' "${_pbbf_box}" "${_pbbf_image}"
+            return 0
+            ;;
+        *,*)
+            # v119 live-caught (harness): the candidates must be PRINTED, not
+            # set in a global — box_for runs inside a $(...) subshell at every
+            # call site, so a global never reached the caller and the unbound
+            # reference under set -u CRASHED the helper mid-refusal.
+            printf 'AMBIGUOUS:%s' "${_pbbf_cand}"
+            return 2
+            ;;
+        *)
+            # exactly one existing box provides this PM — use it (the plan's
+            # 'never create a redundant twin' rule); never auto-created.
+            _pbbf_cimg="$(znh_pm_bridge_state_read "box:${_pbbf_cand}" image)"
+            [ -n "${_pbbf_cimg}" ] || _pbbf_cimg="${_pbbf_image}"
+            printf '%s|%s' "${_pbbf_cand}" "${_pbbf_cimg}"
+            return 0
+            ;;
+    esac
+}
+
+znh_pm_bridge_state_boxes() {
+    # v119 Part B: prints "name|pm|image" for every recorded box:<name> row
+    # (the discovery cache / adoption records).
+    ZNH_PB_STATE_FILE="${ZNH_PM_BRIDGE_STATE_FILE}" python3 - <<'PYBOX' 2>/dev/null || true
+import json, os
+try:
+    with open(os.environ["ZNH_PB_STATE_FILE"], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    for key, rec in sorted((data.get("pms") or {}).items()):
+        if key.startswith("box:") and isinstance(rec, dict):
+            print("%s|%s|%s" % (key[4:], str(rec.get("pm", "")), str(rec.get("image", ""))))
+except Exception:
+    pass
+PYBOX
+    return 0
+}
+
+znh_pm_bridge_refresh_candidates() {
+    # v119 Part B3: rebuild pms[pm].candidates from the recorded boxes and set
+    # the per-PM ambiguous flag (>=2 candidates AND no default_box chosen).
+    local _pbrc_rows _pbrc_pm _pbrc_cand _pbrc_def
+    _pbrc_rows="$(znh_pm_bridge_state_boxes)"
+    while IFS= read -r _pbrc_pm; do
+        [ -n "${_pbrc_pm}" ] || continue
+        _pbrc_cand="$(printf '%s\n' "${_pbrc_rows}" | env LC_ALL=C awk -F'|' -v pm="${_pbrc_pm}" '$2==pm {print $1}' | paste -sd, -)"
+        znh_pm_bridge_state_set "${_pbrc_pm}" candidates "${_pbrc_cand}"
+        _pbrc_def="$(znh_pm_bridge_state_read "${_pbrc_pm}" default_box)"
+        case "${_pbrc_cand}" in
+            *,*)
+                if [ -n "${_pbrc_def}" ]; then
+                    znh_pm_bridge_state_set "${_pbrc_pm}" ambiguous false
+                else
+                    znh_pm_bridge_state_set "${_pbrc_pm}" ambiguous true
+                fi
+                ;;
+            *)
+                znh_pm_bridge_state_set "${_pbrc_pm}" ambiguous false
+                ;;
+        esac
+    done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+    return 0
+}
+
+znh_pm_bridge_infer_pm_from_image() {
+    # Args: <image> — prints the PM inferred from the image ref ('' unknown).
+    # Cheap first tier (no box start); custom images fall to the opt-in probe.
+    local _pii_img
+    _pii_img="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "${_pii_img}" in
+        *ubuntu*|*debian*)                    printf '%s' apt ;;
+        *arch*)                               printf '%s' pacman ;;
+        *alpine*)                             printf '%s' apk ;;
+        *opensuse*|*suse*|*tumbleweed*|*leap*) printf '%s' zypper ;;
+        *fedora*)                             printf '%s' dnf ;;
+        *void*)                               printf '%s' xbps-install ;;
+        *gentoo*)                             printf '%s' emerge ;;
+        *)                                    printf '%s' '' ;;
+    esac
+    return 0
+}
+
+znh_pm_bridge_discover() {
+    # Args: <probe 0|1> <json 0|1> — v119 Part B1/B2: enumerate EVERY
+    # container of the desktop user's rootless podman (not just our bridge-*
+    # boxes), classify distrobox-vs-plain + ours-vs-yours, detect each box's
+    # PM (cached > image-inferred > opt-in probe), cache it in the state, and
+    # rebuild the per-PM candidate sets. Read-only: no container is ever
+    # modified, started (unless --probe), or destroyed here.
+    local _pbd_probe="$1" _pbd_json="$2"
+    local _pbd_name _pbd_image _pbd_state _pbd_labels _pbd_pm _pbd_by _pbd_dbox _pbd_managed _pbd_native
+    local _pbd_n=0 _pbd_out="" _pbd_cand _pbd_pm2 _pbd_dupout="" _pbd_dupany=0
+    command -v podman >/dev/null 2>&1 || { log_error "[pm-bridge] podman is not available."; return 1; }
+    znh_app_worlds_user_cmd
+    if [ "${_pbd_json}" -ne 1 ]; then
+        echo ""
+        echo "PM bridge — container discovery (the desktop user's rootless podman)"
+        echo "====================================================================="
+        printf '  %-18s %-12s %-12s %-8s %-6s %s\n' CONTAINER PM DETECTED STATE OURS DISTROBOX
+    fi
+    while IFS=$'\t' read -r _pbd_name _pbd_image _pbd_state _pbd_labels; do
+        [ -n "${_pbd_name}" ] || continue
+        _pbd_dbox="no"
+        case "${_pbd_labels}" in *distrobox*) _pbd_dbox="yes" ;; esac
+        _pbd_managed="no"
+        case "${_pbd_name}" in bridge-*) _pbd_managed="yes" ;; esac
+        _pbd_pm="$(znh_pm_bridge_state_read "box:${_pbd_name}" pm)"
+        _pbd_by="cached"
+        if [ -z "${_pbd_pm}" ]; then
+            _pbd_pm="$(znh_pm_bridge_infer_pm_from_image "${_pbd_image}")"
+            _pbd_by="image"
+        fi
+        if [ -z "${_pbd_pm}" ] && [ "${_pbd_probe}" -eq 1 ] && [ "${_pbd_dbox}" = "yes" ]; then
+            # v119: this STARTS the box — strictly opt-in (--probe), first
+            # discovery of an image-inferable-unknown box only, cached after.
+            _pbd_pm="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbd_name}" -- sh -lc 'for p in apt pacman apk zypper dnf xbps-install emerge; do command -v "$p" >/dev/null 2>&1 && printf "%s\n" "$p"; done' 2>/dev/null | head -n1 || true)"
+            _pbd_by="probe"
+        fi
+        znh_pm_bridge_state_set "box:${_pbd_name}" image "${_pbd_image}"
+        if [ -n "${_pbd_pm}" ]; then
+            znh_pm_bridge_state_set "box:${_pbd_name}" pm "${_pbd_pm}"
+            znh_pm_bridge_state_set "box:${_pbd_name}" pm_detected_by "${_pbd_by}"
+        fi
+        _pbd_native="no"
+        [ -n "${_pbd_pm}" ] && znh_pm_bridge_is_native_on_host "${_pbd_pm}" && _pbd_native="yes"
+        _pbd_n=$((_pbd_n + 1))
+        _pbd_out="${_pbd_out:+${_pbd_out},}$(printf '{"name":"%s","image":"%s","state":"%s","distrobox":%s,"managed":%s,"pm":"%s","pm_detected_by":"%s","pm_native_on_host":%s}' \
+            "${_pbd_name}" "${_pbd_image}" "${_pbd_state}" \
+            "$([ "${_pbd_dbox}" = "yes" ] && printf true || printf false)" \
+            "$([ "${_pbd_managed}" = "yes" ] && printf true || printf false)" \
+            "${_pbd_pm}" "${_pbd_by}" \
+            "$([ "${_pbd_native}" = "yes" ] && printf true || printf false)")"
+        [ "${_pbd_json}" -eq 1 ] || printf '  %-18s %-12s %-12s %-8s %-6s %s\n' \
+            "${_pbd_name}" "${_pbd_pm:-?}" "${_pbd_by}" "${_pbd_state}" "${_pbd_managed}" "${_pbd_dbox}"
+    done < <(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Labels}}' 2>/dev/null || true)
+    znh_pm_bridge_refresh_candidates
+    # v119 Part B3: the duplicate report (>=2 boxes provide the same PM and
+    # no default chosen -> AMBIGUOUS; the run path refuses until 'use').
+    while IFS= read -r _pbd_pm2; do
+        [ -n "${_pbd_pm2}" ] || continue
+        _pbd_cand="$(znh_pm_bridge_state_read "${_pbd_pm2}" candidates)"
+        case "${_pbd_cand}" in
+            *,*)
+                if [ -z "$(znh_pm_bridge_state_read "${_pbd_pm2}" default_box)" ]; then
+                    _pbd_dupany=$((_pbd_dupany + 1))
+                    _pbd_dupout="${_pbd_dupout:+,}$(printf '{"pm":"%s","boxes":"%s"}' "${_pbd_pm2}" "${_pbd_cand}")"
+                    [ "${_pbd_json}" -eq 1 ] || echo "  DUPLICATE: '${_pbd_pm2}' is provided by ${_pbd_cand} — pick one: zypper-auto-helper --pm-bridge use ${_pbd_pm2} <box>"
+                fi
+                ;;
+        esac
+    done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+    if [ "${_pbd_json}" -eq 1 ]; then
+        printf '{"module":"pm-bridge-discover","containers":[%s],"duplicates":[%s]}\n' "${_pbd_out}" "${_pbd_dupout}"
+        return 0
+    fi
+    echo ""
+    echo "  ${_pbd_n} container(s) discovered; ${_pbd_dupany} ambiguous PM(s)."
+    [ "${_pbd_dupany}" -eq 0 ] || log_warn "[pm-bridge] ambiguous PMs REFUSE to run until a default box is chosen (--pm-bridge use <pm> <box>)."
+    log_info "[pm-bridge] adopt an unbridged box with: --pm-bridge adopt <box>  (custom images: --pm-bridge discover --probe first)."
+    return 0
+}
+
+znh_pm_bridge_box_exists() {
+    # Args: <box> — TRUE when the container exists in the desktop user's
+    # rootless podman (fixture mode assumes yes — the harness shims podman).
+    if znh_pm_bridge_fixture_mode; then
+        return 0
+    fi
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "$1" 2>/dev/null
+}
+
+znh_pm_bridge_use() {
+    # Args: <pm> <box> — v119 Part B3: set the DEFAULT box for a PM (resolves
+    # the duplicate ambiguity; persisted as default_box).
+    local _pbu_pm="$1" _pbu_box="$2" _pbu_spec
+    [ -n "${_pbu_pm}" ] && [ -n "${_pbu_box}" ] \
+        || { log_error "usage: --pm-bridge use <pm> <box>  (see --pm-bridge discover)"; return 1; }
+    _pbu_spec="$(znh_pm_bridge_lookup "${_pbu_pm}")"
+    [ -n "${_pbu_spec}" ] || { log_error "[pm-bridge] unknown PM '${_pbu_pm}' (not in the bridge catalog)."; return 1; }
+    znh_pm_bridge_is_native_on_host "${_pbu_pm}" \
+        && { log_error "[pm-bridge] '${_pbu_pm}' is the HOST's own package manager — never bridged."; return 1; }
+    znh_pm_bridge_box_exists "${_pbu_box}" \
+        || { log_error "[pm-bridge] no container named '${_pbu_box}' exists (run --pm-bridge discover)."; return 1; }
+    znh_pm_bridge_state_set "${_pbu_pm}" default_box "${_pbu_box}"
+    znh_pm_bridge_state_set "${_pbu_pm}" ambiguous false
+    case "${_pbu_box}" in
+        bridge-*) ;;
+        *) znh_pm_bridge_state_set "box:${_pbu_box}" adopted true ;;
+    esac
+    log_success "[pm-bridge] '${_pbu_pm}' now runs in the box '${_pbu_box}'."
+    return 0
+}
+
+znh_pm_bridge_adopt() {
+    # Args: <box> — v119 Part B4: register an EXISTING container for its PM
+    # (+ write the shim) so the bridge USES it instead of creating a twin
+    # bridge-* box. Read/route only: the box's lifecycle stays the user's.
+    local _pba_box="$1" _pba_pm _pba_spec _pba_img
+    [ -n "${_pba_box}" ] || { log_error "usage: --pm-bridge adopt <box>  (run --pm-bridge discover [--probe] first)"; return 1; }
+    znh_pm_bridge_box_exists "${_pba_box}" \
+        || { log_error "[pm-bridge] no container named '${_pba_box}' exists (run --pm-bridge discover)."; return 1; }
+    _pba_pm="$(znh_pm_bridge_state_read "box:${_pba_box}" pm)"
+    if [ -z "${_pba_pm}" ]; then
+        _pba_img="$(znh_pm_bridge_state_read "box:${_pba_box}" image)"
+        _pba_pm="$(znh_pm_bridge_infer_pm_from_image "${_pba_img}")"
+    fi
+    [ -n "${_pba_pm}" ] \
+        || { log_error "[pm-bridge] the PM in '${_pba_box}' is unknown — run '--pm-bridge discover --probe' first (the probe starts the box once, then caches)."; return 1; }
+    _pba_spec="$(znh_pm_bridge_lookup "${_pba_pm}")"
+    [ -n "${_pba_spec}" ] || { log_error "[pm-bridge] '${_pba_box}' provides '${_pba_pm}' — not in the bridge catalog (the bridge covers apt/apt-get/dpkg/pacman/paru/yay/apk/zypper/xbps/emerge)."; return 1; }
+    znh_pm_bridge_is_native_on_host "${_pba_pm}" \
+        && { log_error "[pm-bridge] '${_pba_box}' provides '${_pba_pm}' — the HOST's own package manager is never bridged."; return 1; }
+    znh_pm_bridge_state_set "box:${_pba_box}" pm "${_pba_pm}"
+    znh_pm_bridge_state_set "box:${_pba_box}" adopted true
+    znh_pm_bridge_state_set "${_pba_pm}" default_box "${_pba_box}"
+    znh_pm_bridge_state_set "${_pba_pm}" ambiguous false
+    znh_pm_bridge_state_set "${_pba_pm}" enabled true
+    znh_pm_bridge_refresh_candidates
+    # The shim is the explicit user action's whole point — no extra confirm.
+    znh_pm_bridge_write_shim "${_pba_pm}" >/dev/null || return 1
+    log_success "[pm-bridge] adopted: '${_pba_pm}' now runs in YOUR box '${_pba_box}' (its lifecycle stays yours; the bridge never destroys it)."
     return 0
 }
 
@@ -64536,6 +64945,16 @@ znh_pm_bridge_ensure_box() {
         znh_pm_bridge_state_set "${_pbe_pm}" created true
         return 0
     fi
+    # v119 Part B8: a box the bridge does not OWN (an adopted/user box) is
+    # NEVER auto-created — it is the user's; if it is gone the bridge refuses
+    # with the re-pick hint instead of silently building a twin.
+    case "${_pbe_box}" in
+        bridge-*) ;;
+        *)
+            log_error "[pm-bridge] the box '${_pbe_box}' is not managed by the bridge and does not exist — pick another: --pm-bridge use ${_pbe_pm} <box> (or --pm-bridge discover)."
+            return 1
+            ;;
+    esac
     echo ""
     echo "PM bridge: the '${_pbe_pm}' command runs in its own distrobox ('${_pbe_box}' from ${_pbe_image})."
     echo "  First use — the box is created now (ONE confirm, remembered). Installs land INSIDE the box,"
@@ -64574,18 +64993,71 @@ znh_pm_bridge_ensure_box() {
     return 0
 }
 
+znh_pm_bridge_install_file() {
+    # Args: <tmpfile> <filename> — installs the prepared shim body into
+    # SHIM_DIR/<filename> (v119 Part A1): direct write when writable, else a
+    # NON-INTERACTIVE sudo elevation (sudo -n — never a surprise prompt
+    # mid-enable; re-run enable with sudo when a password is needed), else
+    # the per-user BIN_DIR fallback. Prints the final path (empty + rc=1 on
+    # total failure). A foreign existing file is NEVER overwritten.
+    local _pbi_tmp="$1" _pbi_name="$2" _pbi_target
+    _pbi_target="${ZNH_PM_BRIDGE_SHIM_DIR}/${_pbi_name}"
+    # v119 live-caught (harness): the dir must exist BEFORE the direct write
+    # — a fixture shim dir is rm -rf'd fresh each run, and the old write_shim
+    # mkdir'd it first (the draft here did not, so every write fell through
+    # to the sudo elevation path).
+    [ -d "${ZNH_PM_BRIDGE_SHIM_DIR}" ] || mkdir -p "${ZNH_PM_BRIDGE_SHIM_DIR}" 2>/dev/null || true
+    if [ -e "${_pbi_target}" ] && ! znh_pm_bridge_shim_is_ours "${_pbi_target}"; then
+        log_error "[pm-bridge] refusing to overwrite '${_pbi_target}' — it is not one of our shims."
+        return 1
+    fi
+    if cat "${_pbi_tmp}" >"${_pbi_target}" 2>/dev/null; then
+        chmod 755 "${_pbi_target}" 2>/dev/null || true
+        [ "${EUID:-$(id -u)}" -eq 0 ] && chown root:root "${_pbi_target}" 2>/dev/null || true
+        printf '%s' "${_pbi_target}"
+        return 0
+    fi
+    if command -v sudo >/dev/null 2>&1 \
+       && sudo -n install -m 755 -o root -g root "${_pbi_tmp}" "${_pbi_target}" 2>/dev/null; then
+        printf '%s' "${_pbi_target}"
+        return 0
+    fi
+    # Per-user fallback: PATH-wired, works in a new shell — but CANNOT catch
+    # 'sudo <pm>' (secure_path never sees it) — said out loud, never silent.
+    log_warn "[pm-bridge] cannot write ${_pbi_target} (no root, sudo -n failed) — using the per-user fallback ${ZNH_PM_BRIDGE_BIN_DIR} (NOTE: 'sudo ${_pbi_name}' will NOT be caught; re-run enable with sudo for that)."
+    mkdir -p "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || return 1
+    if cat "${_pbi_tmp}" >"${ZNH_PM_BRIDGE_BIN_DIR}/${_pbi_name}" 2>/dev/null; then
+        chmod 755 "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbi_name}" 2>/dev/null || true
+        printf '%s' "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbi_name}"
+        return 0
+    fi
+    return 1
+}
+
 znh_pm_bridge_write_shim() {
-    # Args: <pm> — generate the host-PATH shim (0755) for the pm.
-    local _pbw_pm="$1" _pbw_file
-    mkdir -p "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || { log_error "[pm-bridge] cannot create ${ZNH_PM_BRIDGE_BIN_DIR}"; return 1; }
-    _pbw_file="${ZNH_PM_BRIDGE_BIN_DIR}/${_pbw_pm}"
-    cat >"${_pbw_file}" <<EOF
+    # Args: <pm> — generate the shim for the pm (v119: SYSTEM-WIDE with the
+    # sudo-aware body) and print its final path. The body drops back to
+    # SUDO_USER when caught via 'sudo <pm> ...' — the bridge runs the PM
+    # INSIDE the box with the distrobox passwordless-sudo path, so host root
+    # is never needed and the run must target the INVOKING user's rootless
+    # podman, not root's.
+    local _pbw_pm="$1" _pbw_tmp _pbw_path
+    _pbw_tmp="$(mktemp 2>/dev/null)" || return 1
+    cat >"${_pbw_tmp}" <<EOF
 #!/usr/bin/env bash
-# UNI-auto PM bridge shim: ${_pbw_pm} -> its distrobox. Generated; do not edit.
+# UNI-auto pm-bridge shim: ${_pbw_pm} -> its distrobox (all shells + sudo). Generated; do not edit.
 # Remove with: zypper-auto-helper --pm-bridge disable ${_pbw_pm}
-exec zypper-auto-helper --pm-bridge run ${_pbw_pm} "\$@"
+pm="${_pbw_pm}"
+# v119 Part A2: caught via 'sudo ${_pbw_pm} ...' -> this shim runs as root;
+# drop back to the invoking user (their rootless podman owns the boxes).
+if [ "\${EUID:-\$(id -u)}" -eq 0 ] && [ -n "\${SUDO_USER:-}" ]; then
+    exec sudo -u "\${SUDO_USER}" -- zypper-auto-helper --pm-bridge run "\$pm" "\$@"
+fi
+exec zypper-auto-helper --pm-bridge run "\$pm" "\$@"
 EOF
-    chmod 755 "${_pbw_file}" 2>/dev/null || true
+    _pbw_path="$(znh_pm_bridge_install_file "${_pbw_tmp}" "${_pbw_pm}")" || { rm -f -- "${_pbw_tmp}" 2>/dev/null || true; return 1; }
+    rm -f -- "${_pbw_tmp}" 2>/dev/null || true
+    printf '%s' "${_pbw_path}"
     return 0
 }
 
@@ -64638,8 +65110,22 @@ znh_pm_bridge_run() {
         && { log_error "[pm-bridge] '${_pbrun_pm}' is the HOST's own package manager — the bridge never shadows it. Run it directly."; return 1; }
     _pbrun_spec="$(znh_pm_bridge_lookup "${_pbrun_pm}")"
     [ -n "${_pbrun_spec}" ] || { log_error "[pm-bridge] unknown PM '${_pbrun_pm}' (not in the bridge catalog)."; return 1; }
-    _pbrun_box="$(printf '%s' "${_pbrun_spec}" | cut -d'|' -f2)"
-    _pbrun_image="$(printf '%s' "${_pbrun_spec}" | cut -d'|' -f3)"
+    # v119 Part B5: the box resolves through the default/candidate logic —
+    # AMBIGUOUS:<candidates> means 2+ existing boxes provide this PM and no
+    # default was chosen: refuse with the pick-one message, never guess.
+    _pbrun_pair="$(znh_pm_bridge_box_for "${_pbrun_pm}")"
+    case "${_pbrun_pair}" in
+        AMBIGUOUS:*)
+            log_error "[pm-bridge] '${_pbrun_pm}' is provided by MULTIPLE containers (${_pbrun_pair#AMBIGUOUS:}) — pick one: zypper-auto-helper --pm-bridge use ${_pbrun_pm} <box> (see --pm-bridge discover)."
+            return 1
+            ;;
+        '')
+            log_error "[pm-bridge] cannot resolve the box for '${_pbrun_pm}'."
+            return 1
+            ;;
+    esac
+    _pbrun_box="$(printf '%s' "${_pbrun_pair}" | cut -d'|' -f1)"
+    _pbrun_image="$(printf '%s' "${_pbrun_pair}" | cut -d'|' -f2)"
     znh_pm_bridge_ensure_box "${_pbrun_pm}" "${_pbrun_box}" "${_pbrun_image}" 0 || return 1
     # The in-box script: snapshot .desktop ids -> run the real pm (sudo, the
     # distrobox passwordless path) -> snapshot again -> export NEW ids /
@@ -64824,7 +65310,7 @@ znh_pm_bridge_pick_best_pm() {
         _pbp_spec="$(znh_pm_bridge_lookup "${_pbp_pm}")"
         [ -n "${_pbp_spec}" ] || continue
         if [ "$(znh_pm_bridge_state_read "${_pbp_pm}" enabled)" = "true" ] \
-           || [ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbp_pm}" ]; then
+           || [ -n "$(znh_pm_bridge_shim_present "${_pbp_pm}")" ]; then
             unset IFS
             printf '%s' "${_pbp_pm}"
             return 0
@@ -64953,7 +65439,7 @@ znh_pm_bridge_detect() {
             _pbd_out="${_pbd_out:+${_pbd_out},}$(printf '{"pm":"%s","native":%s,"default_shim":%s,"box":"%s","shim_present":%s}' \
                 "${_pbd_pm}" "${_pbd_native}" "${_pbd_shim}" \
                 "$(printf '%s' "${_pbd_spec}" | cut -d'|' -f2)" \
-                "$([ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_pm}" ] && printf true || printf false)")"
+                "$([ -n "$(znh_pm_bridge_shim_present "${_pbd_pm}")" ] && printf true || printf false)")"
         done < <(znh_pm_bridge_pms_spec)
         printf '{"module":"pm-bridge-detect","host_pm":"%s","pms":[%s]}\n' "${SYSTEM_PKG_MANAGER}" "${_pbd_out}"
         return 0
@@ -64967,7 +65453,7 @@ znh_pm_bridge_detect() {
         _pbd_native="no"; znh_pm_bridge_is_native_on_host "${_pbd_pm}" && _pbd_native="YES"
         _pbd_shim="$(printf '%s' "${_pbd_spec}" | cut -d'|' -f6)"
         [ "${_pbd_native}" = "YES" ] && _pbd_shim="refused"
-        [ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_pm}" ] && _pbd_shim="installed"
+        [ -n "$(znh_pm_bridge_shim_present "${_pbd_pm}")" ] && _pbd_shim="installed"
         printf '  %-14s %-9s %-15s %s\n' "${_pbd_pm}" "${_pbd_native}" "$(printf '%s' "${_pbd_spec}" | cut -d'|' -f2)" "${_pbd_shim}"
     done < <(znh_pm_bridge_pms_spec)
     return 0
@@ -64992,7 +65478,8 @@ znh_pm_bridge_enable() {
     [ -n "${_pbe_list}" ] || { log_error "[pm-bridge] no foreign PMs matched (native PMs are never shimmed)."; return 1; }
     echo ""
     echo "PM bridge enable [${_pbe_list}]"
-    echo "  Host shims are generated in ${ZNH_PM_BRIDGE_BIN_DIR} (prepended to your PATH)."
+    echo "  Shims are generated in ${ZNH_PM_BRIDGE_SHIM_DIR} (SYSTEM-WIDE: every shell + 'sudo <pm>' — the"
+    echo "  shim drops back to you when caught via sudo; no host root is ever used)."
     echo "  Typing these PMs now runs them INSIDE their distrobox — installs are NOT added to"
     echo "  the ${SYSTEM_PKG_MANAGER} database; GUI apps are auto-exported to the KDE menu."
     echo "  Boxes are created on first use (one confirm each). Escape hatch: --pm-bridge disable."
@@ -65005,40 +65492,80 @@ znh_pm_bridge_enable() {
     else
         [ "${_pbe_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive enable requires --yes."; return 1; }
     fi
+    local _pbe_path _pbe_pair
     for _pbe_pm in ${_pbe_list}; do
-        znh_pm_bridge_write_shim "${_pbe_pm}" || return 1
+        _pbe_path="$(znh_pm_bridge_write_shim "${_pbe_pm}")" || return 1
         znh_pm_bridge_state_set "${_pbe_pm}" enabled true
-        znh_pm_bridge_state_set "${_pbe_pm}" box "$(znh_pm_bridge_box_for "${_pbe_pm}" | cut -d'|' -f1)"
-        znh_pm_bridge_state_set "${_pbe_pm}" image "$(znh_pm_bridge_box_for "${_pbe_pm}" | cut -d'|' -f2)"
+        znh_pm_bridge_state_set "${_pbe_pm}" shim_path "${_pbe_path}"
+        # v119 Part B5: the recorded box follows the default/candidate
+        # resolution; an ambiguous PM is enabled but flagged (run refuses
+        # until 'use' picks a default — never guess).
+        _pbe_pair="$(znh_pm_bridge_box_for "${_pbe_pm}")"
+        case "${_pbe_pair}" in
+            AMBIGUOUS:*)
+                log_warn "[pm-bridge] '${_pbe_pm}' is provided by MULTIPLE containers (${_pbe_pair#AMBIGUOUS:}) — pick one after this: zypper-auto-helper --pm-bridge use ${_pbe_pm} <box>"
+                ;;
+            *)
+                # covers the resolved pair AND the (impossible-after-lookup)
+                # empty case — a bare '*' arm, never '*|'')' (SC2222: the ''
+                # alternative can never match after '*').
+                znh_pm_bridge_state_set "${_pbe_pm}" box "$(printf '%s' "${_pbe_pair}" | cut -d'|' -f1)"
+                znh_pm_bridge_state_set "${_pbe_pm}" image "$(printf '%s' "${_pbe_pair}" | cut -d'|' -f2)"
+                ;;
+        esac
         znh_pm_bridge_state_set "${_pbe_pm}" installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' 'unknown')"
         _pbe_n=$((_pbe_n + 1))
     done
+    # v119 Part A4 migration: in SYSTEM mode the v117 per-user shims are
+    # obsolete (a PATH-PREPENDED per-user dir would SHADOW /usr/local/bin —
+    # and the old bodies are not sudo-aware) — remove them. The PATH
+    # snippets stay as harmless redundancy for stripped-PATH shells.
+    if [ "${ZNH_PM_BRIDGE_SHIM_DIR}" != "${ZNH_PM_BRIDGE_BIN_DIR}" ]; then
+        for _pbe_pm in ${_pbe_list} pkg; do
+            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbe_pm}" 2>/dev/null || true
+        done
+        rmdir "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true
+    fi
     # v118 (#3): enable also generates the unified 'pkg' front-door shim (the
     # Phase-E front end) ONCE — outside the per-PM loop (the first edit of
     # this block rewrote it once per enabled PM; same bytes, wasted writes) —
     # and only when 'pkg' itself is not native on the host.
     if [ "${_pbe_n}" -gt 0 ] && ! znh_pm_bridge_is_native_on_host "pkg"; then
-        mkdir -p "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true
-        cat >"${ZNH_PM_BRIDGE_BIN_DIR}/pkg" <<'PBPKGEOF'
+        _pbe_tmp="$(mktemp 2>/dev/null || true)"
+        if [ -n "${_pbe_tmp}" ]; then
+            cat >"${_pbe_tmp}" <<'PBPKGEOF'
 #!/usr/bin/env bash
-# UNI-auto PM bridge: the unified 'pkg' front door (Phase E) — routes to the
-# best ENABLED bridge PM (ZNH_PM_BRIDGE_PKG_ORDER). Generated; do not edit.
+# UNI-auto pm-bridge shim: pkg front door -> the best enabled bridge PM (all shells + sudo). Generated; do not edit.
 # Remove with: zypper-auto-helper --pm-bridge disable pkg
+if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    exec sudo -u "${SUDO_USER}" -- zypper-auto-helper --pm-bridge pkg "$@"
+fi
 exec zypper-auto-helper --pm-bridge pkg "$@"
 PBPKGEOF
-        chmod 755 "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
+            znh_pm_bridge_install_file "${_pbe_tmp}" "pkg" >/dev/null 2>/dev/null || true
+            rm -f -- "${_pbe_tmp}" 2>/dev/null || true
+        fi
     fi
     znh_pm_bridge_wire_path
     # v118 review-fix D: the old hint was bash-only — 'source ~/.bashrc' is
     # meaningless on a fish host (this user's shell); fish auto-loads the
     # conf.d snippet in a NEW shell and fish_add_path applies it NOW.
-    local _pbe_hint="open a NEW terminal (or 'source ~/.bashrc') and 'apt --version' proves it"
-    case "${SHELL:-}" in
-        *fish)
-            _pbe_hint="open a NEW terminal (fish auto-loads the conf.d snippet; or apply now: fish_add_path -p ~/.local/share/zypper-auto/pm-bridge/bin) and 'apt --version' proves it"
-            ;;
-    esac
-    log_success "[pm-bridge] ${_pbe_n} shim(s) enabled + PATH wired — ${_pbe_hint}; 'pkg install x' routes to the best enabled PM."
+    local _pbe_hint
+    if [ "${ZNH_PM_BRIDGE_SHIM_DIR}" = "/usr/local/bin" ]; then
+        _pbe_hint="'apt --version' works in EVERY shell RIGHT NOW (system-wide ${ZNH_PM_BRIDGE_SHIM_DIR}) — and 'sudo apt ...' too: the shim drops back to you, no host root is used"
+    else
+        # v118 review-fix D kept for the FALLBACK mode (the only mode where
+        # per-shell PATH wiring still matters): 'source ~/.bashrc' is
+        # meaningless on a fish host — fish auto-loads the conf.d snippet in
+        # a NEW shell and fish_add_path applies it NOW.
+        _pbe_hint="open a NEW terminal (or 'source ~/.bashrc') and 'apt --version' proves it"
+        case "${SHELL:-}" in
+            *fish)
+                _pbe_hint="open a NEW terminal (fish auto-loads the conf.d snippet; or apply now: fish_add_path -p ~/.local/share/zypper-auto/pm-bridge/bin) and 'apt --version' proves it"
+                ;;
+        esac
+    fi
+    log_success "[pm-bridge] ${_pbe_n} shim(s) enabled in ${ZNH_PM_BRIDGE_SHIM_DIR} — ${_pbe_hint}; 'pkg install x' routes to the best enabled PM."
     update_status "SUCCESS: pm-bridge enable (${_pbe_n} shims)"
     return 0
 }
@@ -65048,35 +65575,37 @@ znh_pm_bridge_disable() {
     # shims remain; the BOXES + their apps are KEPT (the repo convention).
     local _pbd_pm="${1:-all}" _pbd_f _pbd_left
     if [ "${_pbd_pm}" = "all" ]; then
-        rm -rf -- "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true
+        # v119: OUR shims are removed from BOTH locations (the system copy is
+        # root-owned — removed via sudo -n; a foreign file is never touched).
         while IFS= read -r _pbd_f; do
             [ -n "${_pbd_f}" ] || continue
+            znh_pm_bridge_remove_shim "${_pbd_f}"
             znh_pm_bridge_state_set "${_pbd_f}" enabled false
         done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+        znh_pm_bridge_remove_shim pkg
+        rm -rf -- "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true
         znh_pm_bridge_unwire_path
-        log_success "[pm-bridge] all shims removed + PATH unwired (the boxes + their apps are KEPT)."
+        log_success "[pm-bridge] all shims removed (both locations) + PATH unwired (the boxes + their apps are KEPT)."
     else
         # v118 (#3): the 'pkg' front door can be disabled on its own (the
         # per-PM shims stay); it is NOT a catalog PM, so no state record.
         if [ "${_pbd_pm}" = "pkg" ]; then
-            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
+            znh_pm_bridge_remove_shim pkg
             log_success "[pm-bridge] the 'pkg' front-door shim removed (the per-PM shims stay; --pm-bridge pkg still works from the CLI)."
         else
-            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_pm}" 2>/dev/null || true
+            znh_pm_bridge_remove_shim "${_pbd_pm}"
             znh_pm_bridge_state_set "${_pbd_pm}" enabled false
         fi
-        # v118 fix: the old 'is the bin dir empty' check never saw 'empty'
-        # once the pkg front-door shim existed — so unwiring never happened
-        # after the LAST real PM was disabled. Now it asks whether any REAL
-        # catalog PM shim survives (pkg does not count — it routes nowhere
-        # once every bridge PM is gone, so it goes away with the last one).
+        # v118 fix (kept): unwire only when NO real catalog PM shim survives
+        # in EITHER location (pkg does not count — it routes nowhere once
+        # every bridge PM is gone, so it goes away with the last one).
         _pbd_left=""
         while IFS= read -r _pbd_f; do
             [ -n "${_pbd_f}" ] || continue
-            [ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_f}" ] && _pbd_left="yes"
+            [ -n "$(znh_pm_bridge_shim_present "${_pbd_f}")" ] && _pbd_left="yes"
         done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
         if [ -z "${_pbd_left}" ]; then
-            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
+            znh_pm_bridge_remove_shim pkg
             znh_pm_bridge_unwire_path
         fi
         log_success "[pm-bridge] '${_pbd_pm}' shim removed (its box + apps are KEPT)."
@@ -65088,43 +65617,64 @@ znh_pm_bridge_disable() {
 znh_pm_bridge_status() {
     # Args: <json 0|1> — per-pm: enabled? box present? box running? shims.
     local _pbs_pm _pbs_spec _pbs_json="${1:-0}" _pbs_box _pbs_present _pbs_running _pbs_out
+    local _pbs_pair _pbs_cand _pbs_def _pbs_amb
     if [ "${_pbs_json}" -eq 1 ]; then
         _pbs_out=""
         while IFS= read -r _pbs_spec; do
             _pbs_pm="${_pbs_spec%%|*}"
-            _pbs_box="$(printf '%s' "${_pbs_spec}" | cut -d'|' -f2)"
+            # v119 Part B: the RESOLVED box (default/candidate logic; on
+            # ambiguity the catalog default is shown + the candidates field
+            # carries the boxes to choose from).
+            _pbs_pair="$(znh_pm_bridge_box_for "${_pbs_pm}" 2>/dev/null || true)"
+            case "${_pbs_pair}" in
+                AMBIGUOUS:*|'') _pbs_pair="$(printf '%s' "${_pbs_spec}" | cut -d'|' -f2)|$(printf '%s' "${_pbs_spec}" | cut -d'|' -f3)" ;;
+            esac
+            _pbs_box="$(printf '%s' "${_pbs_pair}" | cut -d'|' -f1)"
+            _pbs_cand="$(znh_pm_bridge_state_read "${_pbs_pm}" candidates)"
+            _pbs_def="$(znh_pm_bridge_state_read "${_pbs_pm}" default_box)"
+            _pbs_amb="$(znh_pm_bridge_state_read "${_pbs_pm}" ambiguous)"
             _pbs_present=false; _pbs_running=false
             if command -v podman >/dev/null 2>&1; then
                 znh_app_worlds_user_cmd
                 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_pbs_box}" 2>/dev/null && _pbs_present=true
                 [ "${_pbs_present}" = "true" ] && env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_pbs_box}" 2>/dev/null | grep -q true && _pbs_running=true
             fi
-            _pbs_out="${_pbs_out:+${_pbs_out},}$(printf '{"pm":"%s","enabled":%s,"shim_present":%s,"box":"%s","box_present":%s,"box_running":%s,"desktops":"%s"}' \
+            _pbs_out="${_pbs_out:+${_pbs_out},}$(printf '{"pm":"%s","enabled":%s,"shim_present":%s,"box":"%s","box_present":%s,"box_running":%s,"candidates":"%s","default_box":"%s","ambiguous":"%s","shim_path":"%s","desktops":"%s"}' \
                 "${_pbs_pm}" \
                 "$([ "$(znh_pm_bridge_state_read "${_pbs_pm}" enabled)" = "true" ] && printf true || printf false)" \
-                "$([ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbs_pm}" ] && printf true || printf false)" \
+                "$([ -n "$(znh_pm_bridge_shim_present "${_pbs_pm}")" ] && printf true || printf false)" \
                 "${_pbs_box}" "${_pbs_present}" "${_pbs_running}" \
+                "${_pbs_cand}" "${_pbs_def}" "${_pbs_amb}" \
+                "$(znh_pm_bridge_shim_present "${_pbs_pm}")" \
                 "$(znh_pm_bridge_state_read "${_pbs_pm}" desktops)")"
         done < <(znh_pm_bridge_pms_spec)
-        printf '{"module":"pm-bridge","host_pm":"%s","bin_dir":"%s","pms":[%s]}\n' "${SYSTEM_PKG_MANAGER}" "${ZNH_PM_BRIDGE_BIN_DIR}" "${_pbs_out}"
+        printf '{"module":"pm-bridge","host_pm":"%s","shim_dir":"%s","pms":[%s]}\n' "${SYSTEM_PKG_MANAGER}" "${ZNH_PM_BRIDGE_SHIM_DIR}" "${_pbs_out}"
         return 0
     fi
     echo ""
-    echo "PM bridge status (host PM: ${SYSTEM_PKG_MANAGER}; shims: ${ZNH_PM_BRIDGE_BIN_DIR})"
+    echo "PM bridge status (host PM: ${SYSTEM_PKG_MANAGER}; shims: ${ZNH_PM_BRIDGE_SHIM_DIR})"
     echo "=================================================================="
-    printf '  %-14s %-8s %-15s %-8s %-8s %s\n' PM ENABLED BOX PRESENT RUNNING APPS
+    printf '  %-14s %-8s %-15s %-8s %-8s %-22s %s\n' PM ENABLED BOX PRESENT RUNNING CANDIDATES APPS
     while IFS= read -r _pbs_spec; do
         _pbs_pm="${_pbs_spec%%|*}"
-        _pbs_box="$(printf '%s' "${_pbs_spec}" | cut -d'|' -f2)"
+        _pbs_pair="$(znh_pm_bridge_box_for "${_pbs_pm}" 2>/dev/null || true)"
+        case "${_pbs_pair}" in
+            AMBIGUOUS:*|'') _pbs_pair="$(printf '%s' "${_pbs_spec}" | cut -d'|' -f2)|$(printf '%s' "${_pbs_spec}" | cut -d'|' -f3)" ;;
+        esac
+        _pbs_box="$(printf '%s' "${_pbs_pair}" | cut -d'|' -f1)"
+        _pbs_cand="$(znh_pm_bridge_state_read "${_pbs_pm}" candidates)"
+        _pbs_def="$(znh_pm_bridge_state_read "${_pbs_pm}" default_box)"
+        [ -n "${_pbs_def}" ] && _pbs_cand="${_pbs_def} (default)${_pbs_cand:+, rest: ${_pbs_cand}}"
         _pbs_present="no"; _pbs_running="no"
         if command -v podman >/dev/null 2>&1; then
             znh_app_worlds_user_cmd
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_pbs_box}" 2>/dev/null && _pbs_present="yes"
             [ "${_pbs_present}" = "yes" ] && env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_pbs_box}" 2>/dev/null | grep -q true && _pbs_running="yes"
         fi
-        printf '  %-14s %-8s %-15s %-8s %-8s %s\n' "${_pbs_pm}" \
+        printf '  %-14s %-8s %-15s %-8s %-8s %-22s %s\n' "${_pbs_pm}" \
             "$([ "$(znh_pm_bridge_state_read "${_pbs_pm}" enabled)" = "true" ] && printf '%s' 'yes' || printf '%s' 'no')" \
             "${_pbs_box}" "${_pbs_present}" "${_pbs_running}" \
+            "${_pbs_cand:--}" \
             "$(znh_pm_bridge_state_read "${_pbs_pm}" desktops)"
     done < <(znh_pm_bridge_pms_spec)
     return 0
@@ -65153,8 +65703,35 @@ znh_pm_bridge_box() {
     local _pbb_pm="$1" _pbb_action="${2:-}" _pbb_box _pbb_image _pbb_spec
     _pbb_spec="$(znh_pm_bridge_lookup "${_pbb_pm}")"
     [ -n "${_pbb_spec}" ] || { log_error "[pm-bridge] unknown PM '${_pbb_pm}'."; return 1; }
-    _pbb_box="$(printf '%s' "${_pbb_spec}" | cut -d'|' -f2)"
-    _pbb_image="$(printf '%s' "${_pbb_spec}" | cut -d'|' -f3)"
+    # v119 Part B5: resolve through the default/candidate logic (refuses on
+    # ambiguity like the run path — the candidates come back in the output,
+    # never a subshell-lost global).
+    _pbb_pair="$(znh_pm_bridge_box_for "${_pbb_pm}")"
+    case "${_pbb_pair}" in
+        AMBIGUOUS:*)
+            log_error "[pm-bridge] '${_pbb_pm}' is provided by MULTIPLE containers (${_pbb_pair#AMBIGUOUS:}) — pick one: zypper-auto-helper --pm-bridge use ${_pbb_pm} <box>."
+            return 1
+            ;;
+        '')
+            log_error "[pm-bridge] cannot resolve the box for '${_pbb_pm}'."
+            return 1
+            ;;
+    esac
+    _pbb_box="$(printf '%s' "${_pbb_pair}" | cut -d'|' -f1)"
+    _pbb_image="$(printf '%s' "${_pbb_pair}" | cut -d'|' -f2)"
+    case "${_pbb_action}" in
+        recreate|destroy)
+            # v119 Part B8: the bridge only ever destroys/recreates ITS OWN
+            # bridge-* boxes — a user container is untouchable from here.
+            case "${_pbb_box}" in
+                bridge-*) ;;
+                *)
+                    log_error "[pm-bridge] '${_pbb_box}' is not a bridge-managed box — the bridge never destroys user containers (do it yourself: distrobox rm ${_pbb_box})."
+                    return 1
+                    ;;
+            esac
+            ;;
+    esac
     case "${_pbb_action}" in
         recreate)
             znh_app_worlds_user_cmd
@@ -65197,7 +65774,7 @@ run_pm_bridge_only() {
     # files (the shims + PATH snippets); run needs no host root at all
     # (the PM runs with the box's passwordless sudo as the desktop user).
     local _pb_cmd="${1:-detect}" _pb_cmd_set=0; shift || true
-    local _pb_target="" _pb_json=0 _pb_yes=0 _pb_arg _pb_rest=""
+    local _pb_target="" _pb_json=0 _pb_yes=0 _pb_probe=0 _pb_arg _pb_rest=""
     # v118 fix (harness-caught): the subcommand alternation used to re-match
     # EVERY positional token — 'disable pkg' had its second word hijack the
     # command (cmd became 'pkg', the target stayed empty, the run degenerated
@@ -65206,11 +65783,11 @@ run_pm_bridge_only() {
     # word is just a target/argument — which is exactly what 'pkg' is in
     # 'disable pkg' / 'enable pkg'.
     case "${_pb_cmd}" in
-        detect|enable|disable|run|status|box|list|pkg) _pb_cmd_set=1 ;;
+        detect|enable|disable|run|status|box|list|pkg|discover|use|adopt) _pb_cmd_set=1 ;;
     esac
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            detect|enable|disable|run|status|box|list|pkg)
+            detect|enable|disable|run|status|box|list|pkg|discover|use|adopt)
                 if [ "${_pb_cmd_set}" -eq 0 ]; then
                     _pb_cmd="$1"; _pb_cmd_set=1
                 elif [ -z "${_pb_target}" ]; then
@@ -65220,6 +65797,7 @@ run_pm_bridge_only() {
                 fi
                 ;;
             --json) _pb_json=1 ;;
+            --probe) _pb_probe=1 ;;
             --yes|-y|--assume-yes|--non-interactive)
                 _pb_yes=1; ZNH_NON_INTERACTIVE=1
                 # v118 live-caught fix: for 'run'/'pkg' the -y is the PM's OWN
@@ -65254,6 +65832,20 @@ run_pm_bridge_only() {
         disable) znh_pm_bridge_disable "${_pb_target:-all}" ;;
         status) znh_pm_bridge_status "${_pb_json}" ;;
         list) znh_pm_bridge_list ;;
+        discover)
+            # v119 Part B1: enumerate every container + its PM(s).
+            znh_pm_bridge_discover "${_pb_probe}" "${_pb_json}"
+            ;;
+        use)
+            # v119 Part B3: set the default box for a PM (resolves duplicates).
+            [ -n "${_pb_target}" ] || { log_error "use needs a PM + a box: --pm-bridge use <pm> <box>"; return 1; }
+            znh_pm_bridge_use "${_pb_target}" "${_pb_rest}"
+            ;;
+        adopt)
+            # v119 Part B4: register an existing container for its PM + shim.
+            [ -n "${_pb_target}" ] || { log_error "adopt needs a box: --pm-bridge adopt <box>"; return 1; }
+            znh_pm_bridge_adopt "${_pb_target}"
+            ;;
         box)
             [ -n "${_pb_target}" ] || { log_error "box needs a PM: --pm-bridge box <pm> [recreate|destroy]"; return 1; }
             znh_pm_bridge_box "${_pb_target}" "${_pb_rest}"
@@ -66066,9 +66658,19 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          xbps-install; native host PMs are never picked). 'pkg remove x'"
     echo "                          maps to the PM's own verb; other verbs pass through verbatim"
     echo "                          ('pkg search x'). Enable also installs a 'pkg' shim on PATH."
+    echo "  --pm-bridge discover [--probe] [--json]"
+    echo "                          v119: enumerate EVERY container in your rootless podman + the PM each"
+    echo "                          provides (image-inferred; --probe STARTS unknown boxes once, then"
+    echo "                          caches). Reports DUPLICATE PMs (2+ boxes) — resolve with 'use'."
+    echo "  --pm-bridge use <pm> <box> / adopt <box>"
+    echo "                          use: set the DEFAULT box for a PM (until chosen, an ambiguous PM"
+    echo "                          refuses to run — never guesses). adopt: register an EXISTING"
+    echo "                          container for its PM + write the shim — the bridge uses YOUR box"
+    echo "                          instead of creating a twin bridge-* (its lifecycle stays yours;"
+    echo "                          the bridge never destroys or creates it)."
     echo "  --pm-bridge status [--json] / list / box <pm> [recreate|destroy]"
-    echo "                          status: per-pm enabled/box-present/box-running; list: the exported"
-    echo "                          apps; box: manage the backing distrobox."
+    echo "                          status: per-pm enabled/box-present/box-running/candidates; list: the"
+    echo "                          exported apps; box: manage the backing distrobox (bridge-* only)."
     echo "  --systemd [status|reconcile|unmesh|enable-all|disable-all|harden|unharden|verify]"
     echo "                          THE MESH: zypper-auto.slice (one resource budget) +"
     echo "                          zypper-auto.target (one switch for the fleet) + the"
@@ -71434,8 +72036,8 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from app' -f -a "list 
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --systemd' -f -a "status reconcile unmesh enable-all disable-all harden unharden verify"
 
 # v117/v118: the PM bridge surface (+ the v118 pkg front door)
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge' -f -a "detect enable disable run status list box pkg --json --yes"
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from pkg' -f -a "install remove search"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge' -f -a "detect enable disable run status list box pkg discover use adopt --json --yes --probe"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from pkg' -f -a "install remove search update"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from box' -f -a "recreate destroy"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from run' -f -a "apt apt-get pacman paru yay apk zypper xbps-install emerge"
 complete -c zypper-auto-helper -f -a "--stale-module-dirs"
@@ -79804,6 +80406,76 @@ def _app_registry_quick_actions() -> dict:
     return out
 
 
+def _pm_bridge_quick_actions() -> dict:
+    """v119: container-discovery quick actions generated from the helper's
+    own '--pm-bridge discover --json' — an Adopt action for every unmanaged
+    container with a bridgeable PM, and a default-pick action for every box
+    in a DUPLICATE PM set. 100% derived from the helper's own CLI output;
+    the browser can never inject arbitrary box or PM names.
+    """
+    out: dict = {}
+    try:
+        rc, out_raw = _run_cmd([HELPER_BIN, "--pm-bridge", "discover", "--json"], timeout_s=90, log=None)
+        data = None
+        if rc == 0 and out_raw:
+            for ln in (out_raw or "").splitlines():
+                s = ln.strip()
+                if s.startswith("{"):
+                    try:
+                        cand = json.loads(s)
+                        if isinstance(cand, dict) and isinstance(cand.get("containers"), list):
+                            data = cand
+                            break
+                    except Exception:
+                        continue
+        for c in (data or {}).get("containers") or []:
+            if not isinstance(c, dict):
+                continue
+            name = str(c.get("name") or "").strip()
+            pm = str(c.get("pm") or "").strip()
+            if not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+                continue
+            if c.get("managed") or c.get("pm_native_on_host") or not pm:
+                continue
+            out[f"pm-bridge-adopt:{name}"] = {
+                "title": f"PM bridge: adopt {name} for {pm}",
+                "cmd": [HELPER_BIN, "--pm-bridge", "adopt", name],
+                "timeout_s": 5 * 60,
+                "needs_confirm": True,
+                "phrase": "PMBRIDGE",
+                "explain": (
+                    f"Register your existing container '{name}' as the box the bridge uses for '{pm}' "
+                    "and write its shim — the bridge will NOT create a twin bridge-* box. Read/route "
+                    "only: the container's lifecycle stays yours; the bridge never modifies or destroys it."
+                ),
+                "warning": f"Typing '{pm} ...' runs inside '{name}' from now on (installs land in the box, NOT the host rpm database).",
+            }
+        for x in (data or {}).get("duplicates") or []:
+            if not isinstance(x, dict):
+                continue
+            pm = str(x.get("pm") or "").strip()
+            if not pm or not re.fullmatch(r"[A-Za-z0-9_.-]+", pm):
+                continue
+            for b in str(x.get("boxes") or "").split(","):
+                box = b.strip()
+                if not box or not re.fullmatch(r"[A-Za-z0-9_.-]+", box):
+                    continue
+                out[f"pm-bridge-use:{pm}:{box}"] = {
+                    "title": f"PM bridge: default box for {pm} -> {box}",
+                    "cmd": [HELPER_BIN, "--pm-bridge", "use", pm, box],
+                    "timeout_s": 60,
+                    "needs_confirm": True,
+                    "phrase": "PMBRIDGE",
+                    "explain": (
+                        f"Resolve the duplicate: '{pm}' is provided by multiple containers — make '{box}' "
+                        f"the default the bridge uses for '{pm}'. Until a default is chosen, '{pm}' refuses to run (never guesses)."
+                    ),
+                }
+    except Exception:
+        out = {}
+    return out
+
+
 def _quick_action_table() -> dict:
     """Return allowlisted quick actions.
 
@@ -80232,7 +80904,15 @@ def _quick_action_table() -> dict:
             "timeout_s": 60,
             "needs_confirm": True,
             "phrase": "PMBRIDGE",
-            "explain": "Remove every PM bridge shim + the PATH snippets. The boxes and their installed apps are KEPT (remove them via --pm-bridge box <pm> destroy). PMBRIDGE confirmation.",
+            "explain": "Remove every PM bridge shim (both the system-wide /usr/local/bin copies and the per-user fallback) + the PATH snippets. The boxes and their installed apps are KEPT. PMBRIDGE confirmation.",
+        },
+        "pm-bridge-discover": {
+            "title": "PM bridge: container discovery (read-only)",
+            "cmd": [HELPER_BIN, "--pm-bridge", "discover"],
+            "timeout_s": 90,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Read-only: enumerate EVERY container in the desktop user's rootless podman + the package manager each provides (image-inferred; --probe — which starts unknown boxes once — is CLI-only by design). Reports duplicate PMs and the boxes you can adopt. Nothing is modified, started, or destroyed.",
         },
         "systemd-mesh-harden": {
             "title": "Systemd mesh: apply the opt-in hardening drop-in",
@@ -80264,6 +80944,14 @@ def _quick_action_table() -> dict:
     # remove, each routed through the owning world with its confirm phrase.
     try:
         tbl.update(_app_registry_quick_actions())
+    except Exception:
+        pass
+
+    # v119: per-container actions generated from the helper's own discovery
+    # ('--pm-bridge discover --json') — adopt for unmanaged boxes with a
+    # bridgeable PM + default-pick for every box in a duplicate PM set.
+    try:
+        tbl.update(_pm_bridge_quick_actions())
     except Exception:
         pass
     return tbl
@@ -84126,6 +84814,30 @@ class Handler(BaseHTTPRequestHandler):
         # --- read-only 'app list --json' (rebuilds the registry from every
         # --- live source: flatpak list, the Android .desktop launchers, the
         # --- linux/mac state) and returns it as JSON for the WebUI drawer.
+        if path == "/api/pm-bridge/discover":
+            # v119 Part B7: read-only container discovery for the WebUI drawer
+            # (the same one-line JSON the quick-action generator consumes).
+            rc, out = _run_cmd(
+                [HELPER_BIN, "--pm-bridge", "discover", "--json"],
+                timeout_s=60,
+                log=getattr(self.server, "_znh_log", None),
+            )
+            data = None
+            if rc == 0 and out:
+                for ln in (out or "").splitlines():
+                    s = ln.strip()
+                    if s.startswith("{"):
+                        try:
+                            cand = json.loads(s)
+                            if isinstance(cand, dict) and isinstance(cand.get("containers"), list):
+                                data = cand
+                                break
+                        except Exception:
+                            continue
+            if data is None:
+                return _json_response(self, 502, {"error": "pm-bridge discover failed", "rc": rc}, origin)
+            return _json_response(self, 200, data, origin)
+
         if path == "/api/pm-bridge/status":
             rc, out = _run_cmd(
                 [HELPER_BIN, "--pm-bridge", "status", "--json"],
