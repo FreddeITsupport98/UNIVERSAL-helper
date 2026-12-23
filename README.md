@@ -167,6 +167,20 @@ A new **App Worlds** drawer (right after *My Tools*) renders live state from the
 
 Every world aggregates into **`/var/lib/zypper-auto/app-registry.json`** — flatpak apps live from `flatpak list --app --json`, Android apps live from the `*aydroid*.desktop` launchers, Linux/macOS from the module state — each entry carrying world/id/name/version/**isolation label** (the plan's honest trust model). A new top **All Apps** drawer renders it via the read-only `GET /api/apps` endpoint, with per-row Update/Remove buttons routed through **registry-generated allowlisted quick actions** (the browser can never inject commands).
 
+### 🔄 Auto-updating Linux apps + the opt-in Waydroid upgrade (v114)
+
+- **`--app-worlds linux addrepo <name> <key-url> "<sources-line>" <package>`** (Phase 3) registers a **vendor apt repo + dearmored key inside the box** (the sources-line is written verbatim with its own `signed-by=` path), installs the package, exports its menu entries, and persists the full repo spec — so **`--app-worlds linux update`** (apt update + upgrade in the box) keeps the app current. `delrepo <name>` removes repo + key (installed packages stay). **`check --all` now also probes the in-box upgradable count** (honest "not probed" when no box exists).
+- **`--app-worlds check --all --apply-waydroid`** (opt-in; the daily timer never passes it) runs `sudo waydroid upgrade` so the Android images follow the OTA channels.
+
+### 🧰 Portability: app export / import (v114 — Phase 8)
+
+- **`app export [--output FILE]`** dumps a portability manifest: the world specs (linux box/image/**repos with their full key-url + sources-line**, the Android image type, the Darling build) plus every app classified by source — `flathub` | `apt-repo:<name>` | `file` | `android-apk` | `manual`.
+- **`app import FILE [--dry-run] [--yes]`** (APPINSTALL-gated) rebuilds the **fetchable** parts (the flatpaks in one batched install + every vendor repo through the addrepo flow) and lists file-based apps **honestly as "needs the original file"** — bought `.deb`/`.apk`/`.exe`/`.dmg` artifacts cannot be re-fetched; they are recorded, never silently dropped.
+
+### 🕸️ The systemd mesh: `--systemd` (v114 — the master plan's Section 5)
+
+**`zypper-auto-helper --systemd [status|reconcile|unmesh|enable-all|disable-all|harden|unharden|verify]`** turns the fleet into one hardened mesh: **`zypper-auto.slice`** (one shared resource budget: CPUWeight/IOWeight 20, MemoryMax 2G), **`zypper-auto.target`** (ONE switch — Wants every fleet timer, so starting it arms the whole maintenance stack), and the **`OnFailure=zypper-auto-failure@%n.service`** router wired onto every managed service via an idempotent **managed drop-in** (`Slice=` + `OnFailure=`; user drop-ins never touched; fully reversible via `unmesh`) — a failed run becomes a **visible desktop notification** instead of silent timer rot. **`harden`** applies the opt-in per-unit hardening drop-in (PrivateTmp / NoNewPrivileges / ProtectHome=read-only **only** — strict/SystemCallFilter are deliberately excluded because rpm/pacman post-scripts need them, per the plan's own risk list) and prints `systemd-analyze security` per unit. `status`/`verify` are read-only (no root needed); the uninstaller removes all mesh artifacts.
+
 ### ⏱️ The app-integrations systemd service (v113 — the user's ask)
 
 The new **`zypper-auto-app-worlds.service` + `.timer`** run **`--app-worlds check --all`** on a schedule — default **daily** (`ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS`, 0 = off + units removed; full config wiring incl. the WebUI Settings drawer): the flatpak update probe (`flatpak remote-ls --updates`), the Darling nightly probe, an app-registry rebuild, and **one dedup'd desktop notification** when the update set changes. The unit is hardened like the rest of the fleet, and a failed run routes through the new **`OnFailure=zypper-auto-failure@%n.service`** template + **`--notify-failure`** flag (logs + a critical desktop notification) so a silently-failing timer becomes visible — the first piece of the master plan's hardened systemd mesh.
