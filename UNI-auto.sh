@@ -52289,6 +52289,7 @@ run_uninstall_helper_only() {
     # remove them via --pm-bridge box <pm> destroy).
     execute_guarded "Remove PM bridge shims + PATH snippets + state" rm -rf \
         "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/pm-bridge" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/pm-bridge-state.json" \
         "${SUDO_USER_HOME:-${HOME:-}}/.config/fish/conf.d/zzz-uni-auto-pm-bridge.fish" \
         /var/lib/zypper-auto/pm-bridge-state.json || true
     for _pbu_rc in "${SUDO_USER_HOME:-}/.bashrc" "${SUDO_USER_HOME:-}/.zshrc"; do
@@ -61766,7 +61767,7 @@ znh_app_worlds_darling_remove() {
 # helper runs as root every box operation is dispatched as the desktop user
 # (znh_app_worlds_user_cmd) so the box context is never root's podman.
 ZNH_APP_WORLDS_LINUX_BOX="${ZNH_APP_WORLDS_LINUX_BOX:-appworlds-linux}"
-ZNH_APP_WORLDS_LINUX_IMAGE="${ZNH_APP_WORLDS_LINUX_IMAGE:-quay.io/toolbx-images/ubuntu-toolbox:24.04}"
+ZNH_APP_WORLDS_LINUX_IMAGE="${ZNH_APP_WORLDS_LINUX_IMAGE:-docker.io/library/ubuntu:24.04}"
 ZNH_APP_WORLDS_FLATHUB_API="${ZNH_APP_WORLDS_FLATHUB_API:-https://flathub.org/api/v2}"
 # The stage dir MUST live under the shared HOME (distrobox containers see
 # the user's home, not /var/cache) — the .deb + the in-box script are placed
@@ -62365,6 +62366,7 @@ znh_app_registry_build() {
     ZNH_AW_REG_ANDROID="${_argb_tmp_and}" \
     ZNH_AW_REG_OUT="${ZNH_APP_REGISTRY_FILE}" \
     ZNH_AW_REG_UPDATES="${ZNH_APP_WORLDS_FLATPAK_UPDATES}" \
+    ZNH_AW_REG_PB_CANDS="$(znh_pm_bridge_registry_state_candidates | paste -sd: -)" \
     python3 - <<'PYARB' 2>/dev/null || true
 import json, os, tempfile, time
 
@@ -62438,22 +62440,31 @@ if str(mac.get("installed", "")).lower() == "true":
         "update_available": str(mac.get("update_available", "false")).lower() == "true",
         "isolation": "translation layer",
     })
-# v117: the PM bridge's exported apps (pm-bridge-state.json, same dir).
-try:
-    pb_path = os.path.join(os.path.dirname(os.environ.get("ZNH_AW_REG_STATE", "")) or ".", "pm-bridge-state.json")
-    with open(pb_path, "r", encoding="utf-8") as fh:
-        pb = json.load(fh)
-    for pm, rec in (pb.get("pms") or {}).items():
-        if not isinstance(rec, dict):
-            continue
-        for did in [x for x in str(rec.get("desktops", "")).split(",") if x]:
-            apps.append({
-                "world": "bridge", "id": did, "name": did, "version": "",
-                "origin": "pm-bridge " + str(pm), "box": str(rec.get("box", "")),
-                "update_available": False, "isolation": "rootless podman (strong)",
-            })
-except Exception:
-    pass
+# v117/v118: the PM bridge's exported apps. v118: the bridge state moved
+# to the USER's ~/.local/share (user-run bridge commands could never write
+# /var/lib), so this reader now MERGES every candidate state file (effective
+# path, legacy /var/lib copy, desktop-user home copy for root services —
+# ':'-separated from znh_pm_bridge_registry_state_candidates).
+pb_pms = {}
+for pb_path in [x for x in str(os.environ.get("ZNH_AW_REG_PB_CANDS", "")).split(":") if x]:
+    try:
+        with open(pb_path, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if isinstance(loaded, dict) and isinstance(loaded.get("pms"), dict):
+            for pm, rec in loaded["pms"].items():
+                if isinstance(rec, dict):
+                    pb_pms.setdefault(pm, {}).update(rec)
+    except Exception:
+        pass
+for pm, rec in pb_pms.items():
+    if not isinstance(rec, dict):
+        continue
+    for did in [x for x in str(rec.get("desktops", "")).split(",") if x]:
+        apps.append({
+            "world": "bridge", "id": did, "name": did, "version": "",
+            "origin": "pm-bridge " + str(pm), "box": str(rec.get("box", "")),
+            "update_available": False, "isolation": "rootless podman (strong)",
+        })
 out = {
     "module": "app-registry",
     "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -64200,14 +64211,29 @@ znh_app_worlds_heal() {
 # --- same ensure-box engine provisioning, the same menu hygiene + heal ---
 # --- pruning — driven from generated host-PATH shims. ---
 ZNH_PM_BRIDGE_BIN_DIR="${ZNH_PM_BRIDGE_BIN_DIR:-${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/pm-bridge/bin}"
-ZNH_PM_BRIDGE_STATE_DIR="${ZNH_PM_BRIDGE_STATE_DIR:-${ZNH_APP_WORLDS_STATE_DIR}}"
+# v118 live-caught fix: the v117 default tied the bridge state to
+# ZNH_APP_WORLDS_STATE_DIR (/var/lib/zypper-auto) — but the bridge is a USER
+# surface (shims in the user home, runs as the desktop user, no root needed),
+# so EVERY user-run enable/run silently failed to persist state (mkdir/replace
+# in /var/lib needs root; state_set is best-effort by design). Result on the
+# live host: no state file existed at all, 'apt enabled' was never recorded,
+# and pkg routing only worked via the shim-exists fallback. The state now
+# lives beside the shims in the USER's ~/.local/share/zypper-auto; readers
+# (the registry builder) merge every candidate location — see
+# znh_pm_bridge_registry_state_candidates below.
+ZNH_PM_BRIDGE_STATE_DIR="${ZNH_PM_BRIDGE_STATE_DIR:-${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto}"
 ZNH_PM_BRIDGE_STATE_FILE="${ZNH_PM_BRIDGE_STATE_DIR}/pm-bridge-state.json"
-ZNH_PM_BRIDGE_IMAGE_DEBIAN="${ZNH_PM_BRIDGE_IMAGE_DEBIAN:-quay.io/toolbx-images/ubuntu-toolbox:24.04}"
+# v118 live-fix: the old default quay.io/toolbx-images/ubuntu-toolbox:24.04 is now AUTH-LOCKED (live-caught: "unauthorized" on pull) — the plain Docker Hub ubuntu:24.04 is the live-verified pullable default (distrobox completes its own setup on first enter).
+ZNH_PM_BRIDGE_IMAGE_DEBIAN="${ZNH_PM_BRIDGE_IMAGE_DEBIAN:-docker.io/library/ubuntu:24.04}"
 ZNH_PM_BRIDGE_IMAGE_ARCH="${ZNH_PM_BRIDGE_IMAGE_ARCH:-docker.io/library/archlinux:latest}"
 ZNH_PM_BRIDGE_IMAGE_ALPINE="${ZNH_PM_BRIDGE_IMAGE_ALPINE:-docker.io/library/alpine:latest}"
 ZNH_PM_BRIDGE_IMAGE_SUSE="${ZNH_PM_BRIDGE_IMAGE_SUSE:-registry.opensuse.org/opensuse/tumbleweed:latest}"
 ZNH_PM_BRIDGE_IMAGE_VOID="${ZNH_PM_BRIDGE_IMAGE_VOID:-ghcr.io/void-linux/void-linux:latest}"
 ZNH_PM_BRIDGE_IMAGE_GENTOO="${ZNH_PM_BRIDGE_IMAGE_GENTOO:-docker.io/library/gentoo/stage3:latest}"
+# v118 (#3, Phase E): the pkg front-end routes 'pkg install x' to the first
+# ENABLED bridge PM in this order (config-overridable; native PMs are never
+# in the chain — pkg is for the foreign worlds; the host's own PM stays).
+ZNH_PM_BRIDGE_PKG_ORDER="${ZNH_PM_BRIDGE_PKG_ORDER:-apt,pacman,apk,zypper,xbps-install}"
 
 znh_pm_bridge_pms_spec() {
     # Prints the PM catalog, one spec per line:
@@ -64320,6 +64346,33 @@ znh_pm_bridge_state_desktops_set() {
     return 0
 }
 
+znh_pm_bridge_registry_state_candidates() {
+    # v118: prints the bridge-state candidate paths for READERS (the registry
+    # builder feeds them to python as ':'-separated ZNH_AW_REG_PB_CANDS), one
+    # per line. Order:
+    #   1. the effective ZNH_PM_BRIDGE_STATE_FILE (the env override — the
+    #      ONLY candidate when ZNH_PM_BRIDGE_STATE_DIR is explicitly set, so
+    #      redirected/sandbox runs stay hermetic and never read real files)
+    #   2. the legacy v117 /var/lib location (older installs)
+    #   3. the DESKTOP USER's home copy — the root-service case (SUDO_USER
+    #      unset, HOME=/root; same lazy discovery as the v116 apps-dir fix:
+    #      SUDO_USER_HOME, then getent on the loginctl-discovered session user)
+    printf '%s\n' "${ZNH_PM_BRIDGE_STATE_FILE}"
+    if [ -n "${ZNH_PM_BRIDGE_STATE_DIR:-}" ] && [ "${ZNH_PM_BRIDGE_STATE_DIR}" != "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto" ] && [ "${ZNH_PM_BRIDGE_STATE_DIR}" != "/var/lib/zypper-auto" ]; then
+        return 0
+    fi
+    printf '%s\n' "/var/lib/zypper-auto/pm-bridge-state.json"
+    local _pbrs_home="${SUDO_USER_HOME:-}" _pbrs_user
+    if [ -z "${_pbrs_home}" ]; then
+        _pbrs_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+        if [ -n "${_pbrs_user}" ]; then
+            _pbrs_home="$(getent passwd "${_pbrs_user}" 2>/dev/null | cut -d: -f6 || true)"
+        fi
+    fi
+    [ -n "${_pbrs_home}" ] && printf '%s\n' "${_pbrs_home}/.local/share/zypper-auto/pm-bridge-state.json"
+    return 0
+}
+
 znh_pm_bridge_is_native_on_host() {
     # Args: <pm> — TRUE when <pm> is the HOST's own package manager (or a
     # native binary that resolves OUTSIDE the bridge dir): such a PM is
@@ -64331,8 +64384,13 @@ znh_pm_bridge_is_native_on_host() {
     _pbn_res="$(command -v "${_pbn_pm}" 2>/dev/null || true)"
     [ -z "${_pbn_res}" ] && return 1
     # Resolves on the host — native UNLESS it is one of OUR OWN shims.
+    # v118 fix: the first draft matched ONLY the current ZNH_PM_BRIDGE_BIN_DIR
+    # prefix — a shim left in the DEFAULT dir while the env var is redirected
+    # (the sandbox harness does exactly that) misclassified our own shim as
+    # NATIVE, which would refuse enable/run. ANY path inside a zypper-auto
+    # pm-bridge bin dir is ours by construction, never the host's PM.
     case "${_pbn_res}" in
-        "${ZNH_PM_BRIDGE_BIN_DIR}"/*) return 1 ;;
+        "${ZNH_PM_BRIDGE_BIN_DIR}"/*|*/.local/share/zypper-auto/pm-bridge/bin/*) return 1 ;;
         *) return 0 ;;
     esac
 }
@@ -64426,6 +64484,24 @@ znh_pm_bridge_ensure_box() {
         return 1
     fi
     znh_pm_bridge_state_set "${_pbe_pm}" created true
+    # v118 (#2, the plan §9 AUR note): the ARCH box provisions base-devel
+    # ONCE after creation — AUR builds (paru/yay/makepkg) need it, and
+    # makepkg must never run as root: in a distrobox the default user IS
+    # the mapped host user (non-root), so the build user requirement is
+    # satisfied by construction; only the build tooling was missing.
+    # Best-effort + one-time (state-gated); UNTESTED against a real Arch
+    # image pull — marked so per the plan's honesty rule.
+    case "${_pbe_box}" in
+        bridge-arch)
+            if [ "$(znh_pm_bridge_state_read "${_pbe_pm}" arch_provisioned)" != "true" ]; then
+                log_info "[pm-bridge] provisioning base-devel in '${_pbe_box}' (AUR build tooling; one-time)..."
+                znh_app_worlds_user_cmd
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbe_box}" -- \
+                    sudo pacman -S --needed --noconfirm base-devel 2>&1 | tee -a "${LOG_FILE}" 2>/dev/null || true
+                znh_pm_bridge_state_set "${_pbe_pm}" arch_provisioned true
+            fi
+            ;;
+    esac
     return 0
 }
 
@@ -64448,7 +64524,11 @@ znh_pm_bridge_wire_path() {
     # Managed, reversible PATH wiring: a fish conf.d file + MARKED blocks in
     # .bashrc/.zshrc (the sudo-editor pattern — whole-file/marked rewrites,
     # never blind appends).
-    local _pbwp_home="${SUDO_USER_HOME:-${HOME:-}}" _pbwp_fish _pbwp_bash _pbwp_zsh
+    # v118: ZNH_PM_BRIDGE_HOME_DIR is a fixture-only hook (never set in
+    # production) so the sandbox harness can prove wire/unwire WITHOUT
+    # touching the real user's rc files — without it, a harness 'disable all'
+    # would delete a REAL machine's PATH snippet.
+    local _pbwp_home="${ZNH_PM_BRIDGE_HOME_DIR:-${SUDO_USER_HOME:-${HOME:-}}}" _pbwp_fish _pbwp_bash _pbwp_zsh
     _pbwp_fish="${_pbwp_home}/.config/fish/conf.d/zzz-uni-auto-pm-bridge.fish"
     mkdir -p "$(dirname "${_pbwp_fish}")" 2>/dev/null || true
     printf 'fish_add_path -p $HOME/.local/share/zypper-auto/pm-bridge/bin\n' >"${_pbwp_fish}" 2>/dev/null || true
@@ -64464,7 +64544,8 @@ znh_pm_bridge_wire_path() {
 }
 
 znh_pm_bridge_unwire_path() {
-    local _pbuw_home="${SUDO_USER_HOME:-${HOME:-}}" _pbuw_fish _pbuw_rc
+    # v118: same fixture-only hook as wire_path (see there).
+    local _pbuw_home="${ZNH_PM_BRIDGE_HOME_DIR:-${SUDO_USER_HOME:-${HOME:-}}}" _pbuw_fish _pbuw_rc
     _pbuw_fish="${_pbuw_home}/.config/fish/conf.d/zzz-uni-auto-pm-bridge.fish"
     rm -f "${_pbuw_fish}" 2>/dev/null || true
     for _pbuw_rc in "${_pbuw_home}/.bashrc" "${_pbuw_home}/.zshrc"; do
@@ -64494,6 +64575,11 @@ znh_pm_bridge_run() {
     # The in-box script: snapshot .desktop ids -> run the real pm (sudo, the
     # distrobox passwordless path) -> snapshot again -> export NEW ids /
     # delete GONE ids (distrobox-export runs INSIDE the box) -> markers.
+    # v118 live-fix: the stage dir is created FIRST — on a genuinely fresh
+    # host the first-ever bridge run hit "cat: .../_pm_bridge_run.sh: No such
+    # file or directory" because nothing had made the cache dir yet (the
+    # linux-world install path always mkdir'd it; the bridge run did not).
+    mkdir -p "${ZNH_APP_WORLDS_STAGE_DIR}" 2>/dev/null || { log_error "[pm-bridge] cannot create the stage dir ${ZNH_APP_WORLDS_STAGE_DIR}."; return 1; }
     _pbrun_script="${ZNH_APP_WORLDS_STAGE_DIR}/_pm_bridge_run.sh"
     cat >"${_pbrun_script}" <<'PBRUN_EOF'
 #!/usr/bin/env bash
@@ -64524,7 +64610,10 @@ PBRUN_EOF
     chmod 700 "${_pbrun_script}" 2>/dev/null || true
     znh_app_worlds_user_cmd
     _pbrun_out="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbrun_box}" -- bash "${_pbrun_script}" "${_pbrun_pm}" "$@" 2>&1 || true)"
-    printf '%s\n' "${_pbrun_out}" | tee -a "${LOG_FILE}" || true
+    # v118 live-fix: bridge runs need no root, so LOG_FILE (/var/log) may be
+    # unwritable for the desktop user — the tee append is best-effort (the
+    # terminal passthrough stays; the permission complaint is silenced).
+    printf '%s\n' "${_pbrun_out}" | tee -a "${LOG_FILE}" 2>/dev/null || true
     _pbrun_rc="$(printf '%s\n' "${_pbrun_out}" | sed -n 's/^BRIDGE_RC://p' | tail -n1)"
     _pbrun_new="$(printf '%s\n' "${_pbrun_out}" | sed -n 's/^BRIDGE_NEW://p' | tail -n1)"
     _pbrun_gone="$(printf '%s\n' "${_pbrun_out}" | sed -n 's/^BRIDGE_GONE://p' | tail -n1)"
@@ -64552,6 +64641,90 @@ PBRUN_EOF
     fi
     znh_pm_bridge_state_set "${_pbrun_pm}" last_rc "${_pbrun_rc}"
     return "${_pbrun_rc}"
+}
+
+znh_pm_bridge_pick_best_pm() {
+    # Prints the first ENABLED foreign PM from ZNH_PM_BRIDGE_PKG_ORDER that
+    # is in the catalog + not native (empty when none is enabled).
+    local _pbp_pm _pbp_spec
+    local IFS=','
+    # shellcheck disable=SC2086
+    for _pbp_pm in ${ZNH_PM_BRIDGE_PKG_ORDER}; do
+        [ -n "${_pbp_pm}" ] || continue
+        znh_pm_bridge_is_native_on_host "${_pbp_pm}" && continue
+        _pbp_spec="$(znh_pm_bridge_lookup "${_pbp_pm}")"
+        [ -n "${_pbp_spec}" ] || continue
+        if [ "$(znh_pm_bridge_state_read "${_pbp_pm}" enabled)" = "true" ] \
+           || [ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbp_pm}" ]; then
+            unset IFS
+            printf '%s' "${_pbp_pm}"
+            return 0
+        fi
+    done
+    unset IFS
+    printf '%s' ''
+    return 0
+}
+
+znh_pm_bridge_pkg() {
+    # v118 Phase E: 'pkg <verb> <args...>' — the unified front door that
+    # routes to the best available (enabled) bridge PM. install/remove go
+    # through the full znh_pm_bridge_run (guard + box + in-box sudo + the
+    # launcher export/prune); anything else passes through to the picked
+    # PM verbatim so 'pkg search x' etc. keep working.
+    local _pkg_verb="${1:-}"; shift || true
+    local _pkg_best _pkg_spec _pkg_inst _pkg_rem
+    [ -n "${_pkg_verb}" ] || { echo "usage: pkg <install|remove|search|...> <args> (routes to the best enabled bridge PM)"; return 1; }
+    _pkg_best="$(znh_pm_bridge_pick_best_pm)"
+    [ -n "${_pkg_best}" ] \
+        || { log_error "[pm-bridge] no bridge PM is enabled yet — run: zypper-auto-helper --pm-bridge enable (then 'pkg install x' routes to it)."; return 1; }
+    _pkg_spec="$(znh_pm_bridge_lookup "${_pkg_best}")"
+    _pkg_inst="$(printf '%s' "${_pkg_spec}" | cut -d'|' -f4)"
+    _pkg_rem="$(printf '%s' "${_pkg_spec}" | cut -d'|' -f5)"
+    echo "[pm-bridge] pkg -> routing to '${_pkg_best}' (the first enabled bridge PM; order: ${ZNH_PM_BRIDGE_PKG_ORDER})"
+    # v118 fix (caught in self-review before any run): the first edit of this
+    # mapping used '%,*' (which keeps every verb except the LAST — so pacman
+    # dispatched '-S,-Sy,-Syu' as ONE argument) and shifted the package names
+    # away before the dispatch. '%%,*' takes the PM's FIRST verb and the
+    # packages are passed through UNTOUCHED.
+    case "${_pkg_verb}" in
+        install)
+            # Generic verb -> the PM's own first install verb (apt 'install',
+            # pacman '-S', apk 'add', zypper 'in'); xbps-install/emerge take
+            # packages BARE (their catalog field is '*'), so no verb is
+            # prepended for them.
+            case "${_pkg_inst%%,*}" in
+                ''|'*')
+                    znh_pm_bridge_run "${_pkg_best}" "$@"
+                    ;;
+                *)
+                    znh_pm_bridge_run "${_pkg_best}" "${_pkg_inst%%,*}" "$@"
+                    ;;
+            esac
+            ;;
+        remove)
+            # Same mapping for removal (apt 'remove', pacman '-R', apk 'del',
+            # zypper 'rm'). xbps/emerge have NO safe generic remove —
+            # xbps-remove is a DIFFERENT binary and emerge cleans with
+            # --depclean — so those get an honest refusal, never a wrong
+            # dispatch.
+            case "${_pkg_rem%%,*}" in
+                ''|'*')
+                    log_error "[pm-bridge] the generic 'pkg remove' has no verb map for '${_pkg_best}' — run its own form inside the box: --pm-bridge run ${_pkg_best} -- <xbps-remove -R x | emerge --depclean ...>"
+                    return 1
+                    ;;
+                *)
+                    znh_pm_bridge_run "${_pkg_best}" "${_pkg_rem%%,*}" "$@"
+                    ;;
+            esac
+            ;;
+        *)
+            # search/show/info/... — passed through VERBATIM to the picked PM
+            # ('pkg search x' for apt; pacman users type 'pkg -Ss x').
+            znh_pm_bridge_run "${_pkg_best}" "${_pkg_verb}" "$@"
+            ;;
+    esac
+    return $?
 }
 
 znh_pm_bridge_detect() {
@@ -64627,8 +64800,23 @@ znh_pm_bridge_enable() {
         znh_pm_bridge_state_set "${_pbe_pm}" installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' 'unknown')"
         _pbe_n=$((_pbe_n + 1))
     done
+    # v118 (#3): enable also generates the unified 'pkg' front-door shim (the
+    # Phase-E front end) ONCE — outside the per-PM loop (the first edit of
+    # this block rewrote it once per enabled PM; same bytes, wasted writes) —
+    # and only when 'pkg' itself is not native on the host.
+    if [ "${_pbe_n}" -gt 0 ] && ! znh_pm_bridge_is_native_on_host "pkg"; then
+        mkdir -p "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true
+        cat >"${ZNH_PM_BRIDGE_BIN_DIR}/pkg" <<'PBPKGEOF'
+#!/usr/bin/env bash
+# UNI-auto PM bridge: the unified 'pkg' front door (Phase E) — routes to the
+# best ENABLED bridge PM (ZNH_PM_BRIDGE_PKG_ORDER). Generated; do not edit.
+# Remove with: zypper-auto-helper --pm-bridge disable pkg
+exec zypper-auto-helper --pm-bridge pkg "$@"
+PBPKGEOF
+        chmod 755 "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
+    fi
     znh_pm_bridge_wire_path
-    log_success "[pm-bridge] ${_pbe_n} shim(s) enabled + PATH wired — open a NEW terminal (or 'source ~/.bashrc') and 'apt --version' proves it."
+    log_success "[pm-bridge] ${_pbe_n} shim(s) enabled + PATH wired — open a NEW terminal (or 'source ~/.bashrc') and 'apt --version' proves it; 'pkg install x' routes to the best enabled PM."
     update_status "SUCCESS: pm-bridge enable (${_pbe_n} shims)"
     return 0
 }
@@ -64636,7 +64824,7 @@ znh_pm_bridge_enable() {
 znh_pm_bridge_disable() {
     # Args: <pm|all|''> — remove shim(s); the PATH snippet unwires when no
     # shims remain; the BOXES + their apps are KEPT (the repo convention).
-    local _pbd_pm="${1:-all}" _pbd_f
+    local _pbd_pm="${1:-all}" _pbd_f _pbd_left
     if [ "${_pbd_pm}" = "all" ]; then
         rm -rf -- "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true
         while IFS= read -r _pbd_f; do
@@ -64646,9 +64834,27 @@ znh_pm_bridge_disable() {
         znh_pm_bridge_unwire_path
         log_success "[pm-bridge] all shims removed + PATH unwired (the boxes + their apps are KEPT)."
     else
-        rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_pm}" 2>/dev/null || true
-        znh_pm_bridge_state_set "${_pbd_pm}" enabled false
-        if [ -z "$(ls -A "${ZNH_PM_BRIDGE_BIN_DIR}" 2>/dev/null || true)" ]; then
+        # v118 (#3): the 'pkg' front door can be disabled on its own (the
+        # per-PM shims stay); it is NOT a catalog PM, so no state record.
+        if [ "${_pbd_pm}" = "pkg" ]; then
+            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
+            log_success "[pm-bridge] the 'pkg' front-door shim removed (the per-PM shims stay; --pm-bridge pkg still works from the CLI)."
+        else
+            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_pm}" 2>/dev/null || true
+            znh_pm_bridge_state_set "${_pbd_pm}" enabled false
+        fi
+        # v118 fix: the old 'is the bin dir empty' check never saw 'empty'
+        # once the pkg front-door shim existed — so unwiring never happened
+        # after the LAST real PM was disabled. Now it asks whether any REAL
+        # catalog PM shim survives (pkg does not count — it routes nowhere
+        # once every bridge PM is gone, so it goes away with the last one).
+        _pbd_left=""
+        while IFS= read -r _pbd_f; do
+            [ -n "${_pbd_f}" ] || continue
+            [ -x "${ZNH_PM_BRIDGE_BIN_DIR}/${_pbd_f}" ] && _pbd_left="yes"
+        done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+        if [ -z "${_pbd_left}" ]; then
+            rm -f -- "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
             znh_pm_bridge_unwire_path
         fi
         log_success "[pm-bridge] '${_pbd_pm}' shim removed (its box + apps are KEPT)."
@@ -64765,14 +64971,32 @@ znh_pm_bridge_box() {
 
 run_pm_bridge_only() {
     # v117: --pm-bridge [detect|enable|disable|run|status|box|list] — the
-    # CLI runner. Read-only subcommands need no root; enable writes USER
+    # CLI runner. v118 adds 'pkg' (the Phase-E unified front door). Read-only subcommands need no root; enable writes USER
     # files (the shims + PATH snippets); run needs no host root at all
     # (the PM runs with the box's passwordless sudo as the desktop user).
-    local _pb_cmd="${1:-detect}"; shift || true
+    local _pb_cmd="${1:-detect}" _pb_cmd_set=0; shift || true
     local _pb_target="" _pb_json=0 _pb_yes=0 _pb_arg _pb_rest=""
+    # v118 fix (harness-caught): the subcommand alternation used to re-match
+    # EVERY positional token — 'disable pkg' had its second word hijack the
+    # command (cmd became 'pkg', the target stayed empty, the run degenerated
+    # into the pkg usage message). A subcommand word is now latched ONCE
+    # (first token, or first token after leading flags); afterwards such a
+    # word is just a target/argument — which is exactly what 'pkg' is in
+    # 'disable pkg' / 'enable pkg'.
+    case "${_pb_cmd}" in
+        detect|enable|disable|run|status|box|list|pkg) _pb_cmd_set=1 ;;
+    esac
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            detect|enable|disable|run|status|box|list) _pb_cmd="$1" ;;
+            detect|enable|disable|run|status|box|list|pkg)
+                if [ "${_pb_cmd_set}" -eq 0 ]; then
+                    _pb_cmd="$1"; _pb_cmd_set=1
+                elif [ -z "${_pb_target}" ]; then
+                    _pb_target="$1"
+                else
+                    _pb_rest="${_pb_rest}${_pb_rest:+ }$1"
+                fi
+                ;;
             --json) _pb_json=1 ;;
             --yes|-y|--assume-yes|--non-interactive) _pb_yes=1; ZNH_NON_INTERACTIVE=1 ;;
             --) shift; _pb_rest="${_pb_rest}${_pb_rest:+ }$*"; break ;;
@@ -64788,6 +65012,10 @@ run_pm_bridge_only() {
     done
     case "${_pb_cmd}" in
         detect) znh_pm_bridge_detect "${_pb_json}" ;;
+        pkg)
+            # v118 Phase E: the unified front door (routes to the best PM).
+            znh_pm_bridge_pkg "${_pb_target}" ${_pb_rest}
+            ;;
         enable) znh_pm_bridge_enable "${_pb_target:-all}" "${_pb_yes}" ;;
         disable) znh_pm_bridge_disable "${_pb_target:-all}" ;;
         status) znh_pm_bridge_status "${_pb_json}" ;;
@@ -65598,6 +65826,12 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          'disable [pm|all]' removes the shims (boxes + apps KEPT)."
     echo "  --pm-bridge run <pm> -- <args>  The dispatcher the shims exec (in-box sudo <pm>, tty"
     echo "                          passthrough, post-install export + hygiene)."
+    echo "  --pm-bridge pkg install <x>    THE UNIFIED FRONT DOOR (v118 Phase E): 'pkg install x'"
+    echo "                          routes to the FIRST ENABLED bridge PM (order:"
+    echo "                          ZNH_PM_BRIDGE_PKG_ORDER, default apt,pacman,apk,zypper,"
+    echo "                          xbps-install; native host PMs are never picked). 'pkg remove x'"
+    echo "                          maps to the PM's own verb; other verbs pass through verbatim"
+    echo "                          ('pkg search x'). Enable also installs a 'pkg' shim on PATH."
     echo "  --pm-bridge status [--json] / list / box <pm> [recreate|destroy]"
     echo "                          status: per-pm enabled/box-present/box-running; list: the exported"
     echo "                          apps; box: manage the backing distrobox."
@@ -70965,8 +71199,11 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from app' -f -a "list 
 # v114: the systemd mesh surface
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --systemd' -f -a "status reconcile unmesh enable-all disable-all harden unharden verify"
 
-# v117: the PM bridge surface
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge' -f -a "detect enable disable run status list box --json --yes"
+# v117/v118: the PM bridge surface (+ the v118 pkg front door)
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge' -f -a "detect enable disable run status list box pkg --json --yes"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from pkg' -f -a "install remove search"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from box' -f -a "recreate destroy"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --pm-bridge; and __fish_seen_subcommand_from run' -f -a "apt apt-get pacman paru yay apk zypper xbps-install emerge"
 complete -c zypper-auto-helper -f -a "--stale-module-dirs"
 complete -c zypper-auto-helper -f -a "--reset-config --reset-downloads --reset-state --rm-conflict"
 complete -c zypper-auto-helper -f -a "--logs --log --live-logs --analyze --health"
