@@ -37,7 +37,8 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
   - Reporting issues
   - Feature highlights (v93–v107)
   - My tools (vfio — external GitHub tools)
-  - App Worlds (Android via Waydroid + macOS via Darling)
+  - App Worlds (Android + macOS + Linux + Flatpak)
+  - The unified `app` verb + All Apps registry
   - The goal
   - Key features
   - How it works (architecture)
@@ -61,6 +62,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 - [Feature highlights (v93–v107)](#feature-highlights)
 - [My tools (vfio — external GitHub tools)](#my-tools)
 - [App Worlds (Android via Waydroid + macOS via Darling)](#app-worlds)
+- [The unified `app` verb + All Apps registry (v113)](#app-verb)
 - [The goal](#goal)
 - [Key features](#key-features)
 - [How it works (architecture)](#architecture)
@@ -150,6 +152,24 @@ Install an app from **another ecosystem** and it **just appears in your KDE menu
 ### 🖥️ The WebUI drawer
 
 A new **App Worlds** drawer (right after *My Tools*) renders live state from the auth-gated read-only `GET /api/app-worlds/status` endpoint (runs `--app-worlds status --json` server-side; refreshes on every data cycle) with **Android Install (vanilla/gapps) + Remove** and **macOS Install / Check / Update / Remove** buttons, all routed through **seven new allowlisted quick actions** with confirmation phrases (`ANDROIDINSTALL` / `ANDROIDREMOVE` / `MACOSINSTALL` / `MACOSREMOVE`) — the same confirm-phrase safety model as every other WebUI action. `--app-worlds status` (text or `--json`) needs no root.
+
+### 🐧 Linux + 📦 Flatpak worlds (v113)
+
+- **`zypper-auto-helper --app-worlds linux install <file.deb|url> [--box <name>]`** — the debbox flow folded into the module: a dedicated **Ubuntu 24.04 distrobox** (rootless podman; created automatically on the first install) apt-installs the .deb with dependencies resolved, then **every `.desktop` the package dropped is `distrobox-export`ed** to the host menu — the app appears in the KDE launcher by itself, and the box lazy-starts on launch. `remove` un-exports + purges **only** the named package (never autoremove); `list` / `boxes` / `destroy` manage the boxes. Box operations always run in the **desktop user's** rootless podman context (never root's). Isolation: rootless podman — the strongest world (still not a security sandbox).
+- **`--app-worlds flatpak install <org.example.App> | update [all|<id>] | remove <id>`** — a thin confirm-gated wrapper over the system flatpak (Flathub, already configured by `--setup-SF`). Machine-parsed flatpak calls run under `LC_ALL=C` (flatpak **localizes** its `--json` keys — caught live on a sv_SE host).
+- **`--app-worlds android apk <file.apk>`** — sideload into the running Waydroid session (a user command; launch Waydroid first).
+
+### 🚀 The unified `app` verb (v113 — the FlowOS headline)
+
+`zypper-auto-helper app install <thing>` detects the artifact and routes it to the owning world — **one verb, every ecosystem**: `*.deb` → the distrobox world; `*.apk` → Waydroid sideload; `*.rpm` → a confirm-gated native host install; `*.exe`/`*.msi` → honest Bottles/VFIO-VM guidance (the Windows world is not built yet); `*.dmg` → the exact `darling shell` + `hdiutil` manual steps; `*.AppImage` → Gear Lever guidance; a **Flathub app id** (`org.example.App`) → the flatpak world; a **bare name** → a live multi-source **search** (Flathub's public API + `flatpak search` + `dnf`) with install hints. `app list [--json]` prints the unified registry; `app remove <id|name>` routes removals to the owning world.
+
+### 📋 The All Apps registry + WebUI drawer (v113)
+
+Every world aggregates into **`/var/lib/zypper-auto/app-registry.json`** — flatpak apps live from `flatpak list --app --json`, Android apps live from the `*aydroid*.desktop` launchers, Linux/macOS from the module state — each entry carrying world/id/name/version/**isolation label** (the plan's honest trust model). A new top **All Apps** drawer renders it via the read-only `GET /api/apps` endpoint, with per-row Update/Remove buttons routed through **registry-generated allowlisted quick actions** (the browser can never inject commands).
+
+### ⏱️ The app-integrations systemd service (v113 — the user's ask)
+
+The new **`zypper-auto-app-worlds.service` + `.timer`** run **`--app-worlds check --all`** on a schedule — default **daily** (`ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS`, 0 = off + units removed; full config wiring incl. the WebUI Settings drawer): the flatpak update probe (`flatpak remote-ls --updates`), the Darling nightly probe, an app-registry rebuild, and **one dedup'd desktop notification** when the update set changes. The unit is hardened like the rest of the fleet, and a failed run routes through the new **`OnFailure=zypper-auto-failure@%n.service`** template + **`--notify-failure`** flag (logs + a critical desktop notification) so a silently-failing timer becomes visible — the first piece of the master plan's hardened systemd mesh.
 
 ### 🧹 Uninstaller posture
 
