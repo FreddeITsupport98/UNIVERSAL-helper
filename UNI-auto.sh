@@ -1669,7 +1669,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         app|install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--app-worlds|--systemd|--pm-bridge|--notify-failure|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -40447,7 +40447,7 @@ if [ "$EUID" -ne 0 ]; then
   # '--app-worlds android install' elevates via sudo or fails honestly), and
   # every other surface keeps the hard root requirement unchanged.
   case "${1:-}" in
-    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge)
+    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers)
       log_warn "Non-root invocation of the read-only '${1}' surface: proceeding (installs/state changes still require sudo)."
       ;;
     *)
@@ -52406,6 +52406,32 @@ run_uninstall_helper_only() {
             execute_guarded "Remove the pm-bridge shim /usr/local/bin/${_pbu_pm}" rm -f -- "/usr/local/bin/${_pbu_pm}" || true
         fi
     done
+    # v120: the file-manager install handlers (user files) — remove ours by
+    # FIXED NAME only (a foreign file is never touched; Thunar: only OUR
+    # <action> node leaves uca.xml). Self-contained (no forward function
+    # refs) because this flow runs before the module functions are defined.
+    execute_guarded "Remove the FM install handlers" rm -f \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/fm/uni-auto-pkg-install" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/applications/uni-auto-pkg-install.desktop" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/applications/uni-auto-pkg-pick.desktop" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/nemo/actions/uni-auto.nemo_action" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/file-manager/actions/uni-auto-pkg-install.desktop" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.local/share/nautilus/scripts/Install with UNI-auto" \
+        "${SUDO_USER_HOME:-${HOME:-}}/.config/caja/scripts/Install with UNI-auto" || true
+    if [ -f "${SUDO_USER_HOME:-${HOME:-}}/.config/Thunar/uca.xml" ] \
+       && grep -q '<name>Install with UNI-auto</name>' "${SUDO_USER_HOME:-${HOME:-}}/.config/Thunar/uca.xml" 2>/dev/null; then
+        execute_guarded "Remove the UNI-auto action from Thunar uca.xml" python3 - "${SUDO_USER_HOME:-${HOME:-}}/.config/Thunar/uca.xml" <<'PYUCA3' || true
+import re, sys
+try:
+    p = sys.argv[1]
+    src = open(p, encoding="utf-8").read()
+    src = re.sub(r"<action>(?:(?!</action>).)*?<name>Install with UNI-auto</name>(?:(?!</action>).)*?</action>\s*", "", src, flags=re.S)
+    open(p, "w", encoding="utf-8").write(src)
+except Exception:
+    pass
+PYUCA3
+    fi
     # v117: PM bridge — the shims dir + the managed PATH snippets + the
     # state (the BOXES + their installed apps are KEPT, the repo convention;
     # remove them via --pm-bridge box <pm> destroy).
@@ -63049,6 +63075,541 @@ PYRL
     return 0
 }
 
+# --- v120: install packages from ANY file manager — smart container ---
+# --- detection + GUI consent + pickers (the fm-install plan). The FM ---
+# --- hooks (Dolphin servicemenu, Nautilus/Caja scripts, Nemo action, ---
+# --- Thunar uca, PCManFM action, the XDG Open-With floor) all call ONE ---
+# --- command: 'app install-file <file>' — it detects the format ---
+# --- (MIME + magic + globs), resolves the RIGHT container through the ---
+# --- v119 discovery registry (default_box > single candidate > GUI box ---
+# --- picker when ambiguous — never guesses), collects consent via a GUI ---
+# --- dialog when there is no terminal (kdialog -> zenity), and routes to ---
+# --- the owning world. Fixture hook: ZNH_FM_HOME_DIR (never in production). ---
+ZNH_FM_HOME_DIR="${ZNH_FM_HOME_DIR:-}"
+
+znh_gui_tool() {
+    # Prints the available GUI dialog tool: kdialog (KDE) -> zenity -> ''.
+    if command -v kdialog >/dev/null 2>&1; then printf '%s' kdialog; return 0; fi
+    if command -v zenity >/dev/null 2>&1; then printf '%s' zenity; return 0; fi
+    printf '%s' ''
+    return 0
+}
+
+znh_gui_confirm() {
+    # Args: <message> — rc 0 = yes, rc 1 = no/unavailable. kdialog -> zenity.
+    local _gc_msg="$1" _gc_t
+    _gc_t="$(znh_gui_tool)"
+    case "${_gc_t}" in
+        kdialog) env LC_ALL=C kdialog --title "UNI-auto" --yesno "${_gc_msg}" >/dev/null 2>&1 ;;
+        zenity)  env LC_ALL=C zenity --question --text="${_gc_msg}" >/dev/null 2>&1 ;;
+        *) log_error "[gui] no dialog tool (kdialog/zenity) — cannot ask for consent here; re-run with --yes from a terminal."; return 1 ;;
+    esac
+}
+
+znh_gui_pick() {
+    # Args: <prompt> <key1> <label1> [<key2> <label2> ...] — prints the chosen
+    # key; empty + rc 1 when cancelled or no GUI tool.
+    local _gp_prompt="$1"; shift
+    local _gp_t _gp_args=() _gp_k _gp_l _gp_out
+    _gp_t="$(znh_gui_tool)"
+    [ -n "${_gp_t}" ] || { log_error "[gui] no dialog tool (kdialog/zenity) — cannot show a picker here."; return 1; }
+    if [ "${_gp_t}" = "kdialog" ]; then
+        _gp_out="$(env LC_ALL=C kdialog --title "UNI-auto" --menu "${_gp_prompt}" "$@" 2>/dev/null)" || return 1
+        printf '%s' "${_gp_out}"
+        return 0
+    fi
+    # zenity --list: build --column key --column label rows from the pairs.
+    while [ "$#" -ge 2 ]; do
+        _gp_k="$1"; _gp_l="$2"; shift 2
+        _gp_args+=("${_gp_k}" "${_gp_l}")
+    done
+    _gp_out="$(env LC_ALL=C zenity --list --title="UNI-auto" --text="${_gp_prompt}" --column=Choice --column=What --hide-column=1 --print-column=1 "${_gp_args[@]}" 2>/dev/null)" || return 1
+    printf '%s' "${_gp_out}"
+    return 0
+}
+
+znh_apk_disambiguate() {
+    # Args: <file> — prints android-apk (ZIP magic) | alpine-apk (gzip magic)
+    # | '' (unknown). CONTENT sniff, never the extension (.apk is both).
+    local _ad_magic
+    _ad_magic="$(head -c 4 "$1" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+    case "${_ad_magic}" in
+        504b0304*|504b*) printf '%s' android-apk ;;
+        1f8b*)           printf '%s' alpine-apk ;;
+        *)               printf '%s' '' ;;
+    esac
+    return 0
+}
+
+znh_pkg_fmt_from() {
+    # Args: <file> — prints deb|rpm|arch|xbps|apk-android|apk-alpine|
+    # appimage|flatpakref|dmg|'' for the package file. xdg-mime first, then
+    # file --mime-type, then filename globs for the no-MIME formats; the .apk
+    # ambiguity is resolved by CONTENT (see znh_apk_disambiguate).
+    local _pf_f="$1" _pf_mt="" _pf_base
+    _pf_base="$(basename "${_pf_f}")"
+    command -v xdg-mime >/dev/null 2>&1 && _pf_mt="$(env LC_ALL=C xdg-mime query filetype "${_pf_f}" 2>/dev/null || true)"
+    [ -n "${_pf_mt}" ] || { command -v file >/dev/null 2>&1 && _pf_mt="$(env LC_ALL=C file --mime-type -b "${_pf_f}" 2>/dev/null || true)"; }
+    case "${_pf_mt}" in
+        application/vnd.debian.binary-package) printf '%s' deb; return 0 ;;
+        application/x-rpm|application/x-redhat-package-manager) printf '%s' rpm; return 0 ;;
+        application/vnd.appimage|application/x-iso9660-appimage) printf '%s' appimage; return 0 ;;
+        application/vnd.flatpak.ref) printf '%s' flatpakref; return 0 ;;
+        application/x-apple-diskimage) printf '%s' dmg; return 0 ;;
+        application/vnd.android.package-archive)
+            # v120 live-caught (harness): shared-mime-info maps *.apk to the
+            # Android MIME BY EXTENSION — an Alpine .apk would be misrouted
+            # before the content sniff ever ran. The MAGIC BYTES always win.
+            printf '%s' "$(znh_apk_disambiguate "${_pf_f}")"
+            return 0
+            ;;
+        application/gzip|application/x-gzip)
+            # a gzip could be an Alpine .apk — check the name before giving up
+            case "${_pf_base}" in *.apk) printf '%s' alpine-apk; return 0 ;; esac
+            ;;
+        application/zip|application/x-zip-compressed)
+            case "${_pf_base}" in *.apk) printf '%s' android-apk; return 0 ;; esac
+            ;;
+    esac
+    case "${_pf_base}" in
+        *.deb)                printf '%s' deb ;;
+        *.rpm)                printf '%s' rpm ;;
+        *.pkg.tar.*)          printf '%s' arch ;;
+        *.xbps)               printf '%s' xbps ;;
+        *.AppImage|*.appimage) printf '%s' appimage ;;
+        *.flatpakref)          printf '%s' flatpakref ;;
+        *.dmg)                printf '%s' dmg ;;
+        *.apk)                printf '%s' "$(znh_apk_disambiguate "${_pf_f}")" ;;
+        *)                    printf '%s' '' ;;
+    esac
+    return 0
+}
+
+znh_app_install_file_resolve_box() {
+    # Args: <pm> — prints the box that should run this PM for an install-file
+    # flow (v120): default_box > the single discovered candidate > the catalog
+    # bridge-* default (auto-provisioned). On AMBIGUOUS (2+ candidates, no
+    # default) a GUI picker shows the real containers and REMEMBERS the
+    # choice as default_box; with no GUI the never-guess refusal applies.
+    local _ifrb_pm="$1" _ifrb_pair _ifrb_cand _ifrb_pick _ifrb_args=()
+    _ifrb_pair="$(znh_pm_bridge_box_for "${_ifrb_pm}")"
+    case "${_ifrb_pair}" in
+        AMBIGUOUS:*)
+            _ifrb_cand="${_ifrb_pair#AMBIGUOUS:}"
+            log_warn "[app] '${_ifrb_pm}' is provided by MULTIPLE containers (${_ifrb_cand}) — pick one."
+            _ifrb_args=("${_ifrb_pm} is provided by several containers — which should install it?")
+            local _ifrb_b
+            local IFS=','
+            # shellcheck disable=SC2086
+            for _ifrb_b in ${_ifrb_cand}; do
+                [ -n "${_ifrb_b}" ] || continue
+                _ifrb_args+=("${_ifrb_b}" "container")
+            done
+            unset IFS
+            _ifrb_pick="$(znh_gui_pick "${_ifrb_args[@]}")" || { log_info "No container chosen — aborting (nothing was changed)."; return 1; }
+            znh_pm_bridge_state_set "${_ifrb_pm}" default_box "${_ifrb_pick}"
+            znh_pm_bridge_state_set "${_ifrb_pm}" ambiguous false
+            printf '%s' "${_ifrb_pick}"
+            return 0
+            ;;
+        '')
+            printf '%s' ''
+            return 0
+            ;;
+        *)
+            printf '%s' "$(printf '%s' "${_ifrb_pair}" | cut -d'|' -f1)"
+            return 0
+            ;;
+    esac
+}
+
+znh_app_install_file() {
+    # Args: <file> <dry> <yes> — the universal install front (v120): format
+    # detection + smart container routing + GUI consent when invoked from a
+    # file manager (no tty). Routes to the owning world; the deb path reuses
+    # the linux-world installer (state + engine provisioning), the
+    # arch/xbps/alpine paths reuse the v118+ pm-bridge run (in-box sudo +
+    # .desktop diff export + honest BRIDGE_EXPORTED bookkeeping).
+    local _iff_f="$1" _iff_dry="$2" _iff_yes="$3"
+    local _iff_fmt _iff_box="" _iff_pm="" _iff_gui _iff_msg _iff_rc
+    [ -f "${_iff_f}" ] || { log_error "no such file: ${_iff_f}"; return 1; }
+    _iff_fmt="$(znh_pkg_fmt_from "${_iff_f}")"
+    [ -n "${_iff_fmt}" ] \
+        || { log_error "'$(basename "${_iff_f}")' is not a supported package file (deb, rpm, arch pkg.tar.*, xbps, apk, AppImage, flatpakref, dmg)."; return 1; }
+    _iff_gui=""
+    [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null && [ ! -t 0 ] && [ -n "$(znh_gui_tool)" ] && _iff_gui="yes"
+    # consent: --yes everywhere; GUI dialog when from a file manager; the
+    # normal phrase-gated CLI path when a tty is attached (delegate).
+    if [ "${_iff_yes}" -ne 1 ] && [ -z "${_iff_gui}" ]; then
+        if [ -t 0 ]; then
+            # tty + no --yes: the existing phrase-gated flow owns consent.
+            run_app_command install "${_iff_f}"
+            return $?
+        fi
+        log_error "FAILCHECK (no silent defaults): install-file with no terminal and no GUI tool requires --yes."
+        return 1
+    fi
+    # smart container routing for the box worlds (deb -> apt, arch -> pacman,
+    # xbps -> xbps-install, alpine -> apk).
+    case "${_iff_fmt}" in
+        deb)         _iff_pm="apt" ;;
+        arch)        _iff_pm="pacman" ;;
+        xbps)        _iff_pm="xbps-install" ;;
+        alpine-apk)  _iff_pm="apk" ;;
+    esac
+    if [ -n "${_iff_pm}" ]; then
+        _iff_box="$(znh_app_install_file_resolve_box "${_iff_pm}")" || return 1
+    fi
+    _iff_msg="Install $(basename "${_iff_f}") now?"
+    case "${_iff_fmt}" in
+        deb|arch|xbps|alpine-apk)
+            _iff_msg="${_iff_msg}\n\nTarget: the '${_iff_box:-${_iff_pm}}' container${_iff_box:+ (${_iff_pm})}. Installs land INSIDE the container (not the host package database); the app appears in your menu."
+            ;;
+        rpm)
+            _iff_msg="${_iff_msg}\n\n⚠ This installs on the HOST via ${SYSTEM_PKG_MANAGER} — a REAL system change."
+            ;;
+        android-apk) _iff_msg="${_iff_msg}\n\nTarget: Android (Waydroid — a running session is needed)." ;;
+        flatpakref)  _iff_msg="${_iff_msg}\n\nTarget: Flatpak (the remote named inside the .flatpakref)." ;;
+    esac
+    if [ "${_iff_yes}" -ne 1 ]; then
+        znh_gui_confirm "${_iff_msg}" || { log_info "Not confirmed — nothing was changed."; return 0; }
+    fi
+    case "${_iff_fmt}" in
+        deb)
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would install $(basename "${_iff_f}") into the '${_iff_box}' container via apt (the linux world)."; return 0; }
+            _iff_box="${_iff_box:-$(znh_pm_bridge_box_for apt | cut -d'|' -f1)}"
+            znh_app_worlds_ensure_engine linux 1 || return 1
+            znh_app_worlds_linux_install "${_iff_f}" "${_iff_box}" 0 1
+            _iff_rc=$?
+            ;;
+        arch|xbps|alpine-apk)
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would install $(basename "${_iff_f}") into the '${_iff_box:-${_iff_pm}}' container via ${_iff_pm} (the pm-bridge run)."; return 0; }
+            case "${_iff_fmt}" in
+                arch)       znh_pm_bridge_run pacman -U --noconfirm "${_iff_f}" ;;
+                xbps)       znh_pm_bridge_run xbps-install "${_iff_f}" ;;
+                alpine-apk) znh_pm_bridge_run apk add --allow-untrusted "${_iff_f}" ;;
+            esac
+            _iff_rc=$?
+            ;;
+        rpm)
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would install $(basename "${_iff_f}") on the HOST via ${SYSTEM_PKG_MANAGER}."; return 0; }
+            znh_app_worlds_need_root "install the .rpm on the host" || return 1
+            if znh_install_package_via_system_pm "$(readlink -f "${_iff_f}")"; then
+                _iff_rc=0
+            else
+                _iff_rc=1
+            fi
+            ;;
+        android-apk)
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would sideload $(basename "${_iff_f}") into Android via 'waydroid app install' (needs a running Waydroid session; the engine is provisioned on the real run)."; return 0; }
+            znh_app_worlds_ensure_engine android 1 || return 1
+            znh_app_worlds_android_apk "${_iff_f}" "${_iff_dry}"
+            _iff_rc=$?
+            ;;
+        flatpakref)
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would install $(basename "${_iff_f}") via flatpak --from."; return 0; }
+            znh_app_worlds_ensure_engine flatpak 1 || return 1
+            if env LC_ALL=C flatpak install --noninteractive --or-update --from "${_iff_f}"; then
+                znh_app_registry_build
+                _iff_rc=0
+            else
+                _iff_rc=1
+            fi
+            ;;
+        appimage|dmg)
+            # guided worlds stay honest: notify instead of pretending.
+            znh_notify_desktop "UNI-auto — $(basename "${_iff_f}")" "${_iff_fmt} files are guided, not automated: AppImage -> Gear Lever; .dmg -> the darling-shell hdiutil steps (see the CLI: zypper-auto-helper app install $(basename "${_iff_f}"))." normal
+            log_info "[app] ${_iff_fmt} stays guided — run 'zypper-auto-helper app install $(basename "${_iff_f}")' from a terminal for the exact steps."
+            return 1
+            ;;
+    esac
+    if [ "${_iff_rc}" -eq 0 ]; then
+        log_success "[app] $(basename "${_iff_f}") installed (${_iff_fmt})."
+        znh_notify_desktop "Installed" "$(basename "${_iff_f}") — find it in your menu" normal
+        update_status "SUCCESS: app install-file (${_iff_fmt})"
+    else
+        log_error "[app] the ${_iff_fmt} install failed (see the log above)."
+        znh_notify_desktop "Install failed" "$(basename "${_iff_f}") — see the log" critical
+        update_status "FAILED: app install-file (${_iff_fmt})"
+    fi
+    return "${_iff_rc}"
+}
+
+znh_app_install_pick() {
+    # Args: <dry> <yes> — the 'Install a package…' GUI file picker (v120 §7).
+    local _ifp_f
+    if command -v kdialog >/dev/null 2>&1; then
+        _ifp_f="$(env LC_ALL=C kdialog --title "Pick a package to install" --getopenfilename "${HOME:-/}" 'Packages (*.deb *.rpm *.AppImage *.flatpakref *.apk *.pkg.tar.* *.xbps *.dmg)' 2>/dev/null)" || return 0
+    elif command -v zenity >/dev/null 2>&1; then
+        _ifp_f="$(env LC_ALL=C zenity --file-selection --title='Pick a package to install' 2>/dev/null)" || return 0
+    else
+        log_error "[gui] no dialog tool (kdialog/zenity) — the file picker needs one. Use: app install-file <file>"
+        return 1
+    fi
+    [ -n "${_ifp_f}" ] || { log_info "No file chosen — nothing was changed."; return 0; }
+    znh_app_install_file "${_ifp_f}" "$1" "$2"
+    return $?
+}
+
+znh_app_uninstall_pick() {
+    # v120 §8: the GUI uninstall picker — a menu of EVERY registered app
+    # (all worlds) -> GUI confirm -> routed to the owning world's removal.
+    # Prints the chosen app id (empty when cancelled); the caller delegates.
+    local _ifup_rows _ifup_args=() _ifup_id _ifup_name _ifup_world _ifup_pick
+    znh_app_registry_build
+    _ifup_rows="$(ZNH_AW_REG_OUT4="${ZNH_APP_REGISTRY_FILE}" python3 - <<'PYUP' 2>/dev/null || true
+import json, os
+try:
+    with open(os.environ.get("ZNH_AW_REG_OUT4", ""), "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    for a in (data.get("apps") or []):
+        print("%s|%s|%s" % (str(a.get("id", "")), str(a.get("name", "")), str(a.get("world", ""))))
+except Exception:
+    pass
+PYUP
+)"
+    [ -n "${_ifup_rows}" ] || { log_error "[app] nothing is registered to remove yet."; return 1; }
+    while IFS='|' read -r _ifup_id _ifup_name _ifup_world; do
+        [ -n "${_ifup_id}" ] || continue
+        _ifup_args+=("${_ifup_id}" "${_ifup_name} (${_ifup_world})")
+    done <<EOF
+${_ifup_rows}
+EOF
+    _ifup_pick="$(znh_gui_pick "Pick an app to remove:" "${_ifup_args[@]}")" || return 1
+    [ -n "${_ifup_pick}" ] || return 1
+    znh_gui_confirm "Remove '${_ifup_pick}' through its owning world?" || { log_info "Not confirmed — nothing was changed."; return 1; }
+    printf '%s' "${_ifup_pick}"
+    return 0
+}
+
+znh_fm_home() {
+    # The home base for the FM registrations (fixture hook first).
+    if [ -n "${ZNH_FM_HOME_DIR}" ]; then printf '%s' "${ZNH_FM_HOME_DIR}"; return 0; fi
+    printf '%s' "${SUDO_USER_HOME:-${HOME:-}}"
+    return 0
+}
+
+znh_fm_hook_install() {
+    # Writes the ONE shared FM hook (~/.local/share/zypper-auto/fm/…) that
+    # every file manager's action calls (Nautilus/Caja/Nemo env vars, the
+    # others %F args — one hook handles both).
+    local _fmh_home _fmh_dir _fmh_hook
+    _fmh_home="$(znh_fm_home)"
+    _fmh_dir="${_fmh_home}/.local/share/zypper-auto/fm"
+    _fmh_hook="${_fmh_dir}/uni-auto-pkg-install"
+    mkdir -p "${_fmh_dir}" 2>/dev/null || return 1
+    cat >"${_fmh_hook}" <<'FMHOOK'
+#!/usr/bin/env bash
+# UNI-auto FM hook (v120): install a package file from any file manager.
+# Called with %F args (Dolphin/Nemo/Thunar/PCManFM) or via the
+# NAUTILUS/CAJA/NEMO_SCRIPT_SELECTED_FILE_PATHS env (scripts dirs).
+files="${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-${CAJA_SCRIPT_SELECTED_FILE_PATHS:-${NEMO_SCRIPT_SELECTED_FILE_PATHS:-}}}"
+if [ -n "$files" ]; then
+    printf '%s\n' "$files" | while IFS= read -r f; do
+        [ -n "$f" ] && zypper-auto-helper app install-file "$f"
+    done
+else
+    for f in "$@"; do [ -n "$f" ] && zypper-auto-helper app install-file "$f"; done
+fi
+FMHOOK
+    chmod 755 "${_fmh_hook}" 2>/dev/null || true
+    printf '%s' "${_fmh_hook}"
+    return 0
+}
+
+znh_fm_register() {
+    # Args: <set-default 0|1> — the XDG floor (Open With everywhere) + the
+    # 'Install a package…' launcher + a NATIVE right-click action for every
+    # INSTALLED file manager (auto-detected). Reversible via unregister.
+    local _fmr_setdef="$1" _fmr_home _fmr_hook _fmr_apps _fmr_n=0 _fmr_fm
+    _fmr_home="$(znh_fm_home)"
+    _fmr_hook="$(znh_fm_hook_install)" || { log_error "[fm] cannot write the hook."; return 1; }
+    _fmr_apps="${_fmr_home}/.local/share/applications"
+    mkdir -p "${_fmr_apps}" 2>/dev/null || true
+    # 1) the XDG floor — Open With in EVERY XDG-compliant file manager.
+    cat >"${_fmr_apps}/uni-auto-pkg-install.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Install with UNI-auto
+Comment=Install a package file into the right container (detected + confirmed)
+Exec=${_fmr_hook} %F
+Icon=system-software-install
+Terminal=false
+MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;
+EOF
+    chmod 644 "${_fmr_apps}/uni-auto-pkg-install.desktop" 2>/dev/null || true
+    # 2) the 'Install a package…' file-picker launcher (the app menu).
+    cat >"${_fmr_apps}/uni-auto-pkg-pick.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Install a package…
+Comment=Pick a package file (.deb/.rpm/.AppImage/.flatpakref/.apk/…) and install it
+Exec=zypper-auto-helper app install-pick
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;
+EOF
+    chmod 644 "${_fmr_apps}/uni-auto-pkg-pick.desktop" 2>/dev/null || true
+    _fmr_n=2
+    # 3) per-FM native right-click actions (auto-detected, best-effort).
+    for _fmr_fm in dolphin nautilus caja nemo thunar pcmanfm pcmanfm-qt; do
+        command -v "${_fmr_fm}" >/dev/null 2>&1 || continue
+        case "${_fmr_fm}" in
+            dolphin)
+                mkdir -p "${_fmr_home}/.local/share/kio/servicemenus" 2>/dev/null || continue
+                cat >"${_fmr_home}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" <<EOF
+[Desktop Entry]
+Type=Service
+MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;
+Actions=install
+
+[Desktop Action install]
+Name=Install with UNI-auto
+Icon=system-software-install
+Exec=${_fmr_hook} %F
+EOF
+                chmod 644 "${_fmr_home}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" 2>/dev/null || true
+                command -v kbuildsycoca6 >/dev/null 2>&1 && env LC_ALL=C kbuildsycoca6 >/dev/null 2>&1 || true
+                ;;
+            nautilus|caja)
+                local _fmr_sdir="${_fmr_home}/.local/share/nautilus/scripts"
+                [ "${_fmr_fm}" = "caja" ] && _fmr_sdir="${_fmr_home}/.config/caja/scripts"
+                mkdir -p "${_fmr_sdir}" 2>/dev/null || continue
+                printf '#!/usr/bin/env bash\n# UNI-auto (v120): Nautilus/Caja right-click -> Scripts -> Install with UNI-auto\nexec %s "$@"\n' "${_fmr_hook}" >"${_fmr_sdir}/Install with UNI-auto" 2>/dev/null || true
+                chmod 755 "${_fmr_sdir}/Install with UNI-auto" 2>/dev/null || true
+                [ "${_fmr_fm}" = "caja" ] && command -v caja >/dev/null 2>&1 && env LC_ALL=C caja -q >/dev/null 2>&1 || true
+                ;;
+            nemo)
+                mkdir -p "${_fmr_home}/.local/share/nemo/actions" 2>/dev/null || continue
+                cat >"${_fmr_home}/.local/share/nemo/actions/uni-auto.nemo_action" <<EOF
+[Nemo Action]
+Active=true
+Name=Install with UNI-auto
+Comment=Install the package into the right container
+Exec=${_fmr_hook} %F
+Selection=s
+Extensions=deb;rpm;AppImage;appimage;flatpakref;apk;xbps;
+Icon-Name=system-software-install
+EOF
+                chmod 644 "${_fmr_home}/.local/share/nemo/actions/uni-auto.nemo_action" 2>/dev/null || true
+                ;;
+            thunar)
+                # MERGE one <action> into the user's uca.xml — never clobber
+                # their existing custom actions (backup first; idempotent via
+                # our unique <name> match).
+                local _fmr_uca="${_fmr_home}/.config/Thunar/uca.xml"
+                mkdir -p "${_fmr_home}/.config/Thunar" 2>/dev/null || continue
+                [ -f "${_fmr_uca}" ] || printf '<?xml version="1.0" encoding="UTF-8"?>\n<actions>\n</actions>\n' >"${_fmr_uca}" 2>/dev/null || continue
+                [ -f "${_fmr_uca}" ] && cp -a "${_fmr_uca}" "${_fmr_uca}.uni-auto-bak" 2>/dev/null || true
+                if ! grep -q '<name>Install with UNI-auto</name>' "${_fmr_uca}" 2>/dev/null; then
+                    python3 - "${_fmr_uca}" "${_fmr_hook}" <<'PYUCA' 2>/dev/null || true
+import sys
+path, hook = sys.argv[1], sys.argv[2]
+try:
+    src = open(path, encoding="utf-8").read()
+    action = ("<action>\n<icon>system-software-install</icon><name>Install with UNI-auto</name>"
+              "<command>%s %%f</command><description>Install the package into the right container</description>"
+              "<patterns>*.deb;*.rpm;*.AppImage;*.appimage;*.flatpakref;*.apk;*.pkg.tar.*;*.xbps;*.dmg</patterns>"
+              "<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/>\n</action>\n" % hook)
+    if "</actions>" in src:
+        src = src.replace("</actions>", action + "</actions>", 1)
+    else:
+        src = src.rstrip() + "\n" + action
+    open(path, "w", encoding="utf-8").write(src)
+except Exception:
+    pass
+PYUCA
+                fi
+                ;;
+            pcmanfm|pcmanfm-qt)
+                mkdir -p "${_fmr_home}/.local/share/file-manager/actions" 2>/dev/null || continue
+                cat >"${_fmr_home}/.local/share/file-manager/actions/uni-auto-pkg-install.desktop" <<EOF
+[Desktop Entry]
+Type=Action
+Name=Install with UNI-auto
+Icon=system-software-install
+ExecutionMode=Normal
+Exec=${_fmr_hook} %f
+
+[X-Action-Profile]
+MimeTypes=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/vnd.flatpak.ref;application/vnd.android.package-archive;
+EOF
+                chmod 644 "${_fmr_home}/.local/share/file-manager/actions/uni-auto-pkg-install.desktop" 2>/dev/null || true
+                ;;
+        esac
+        _fmr_n=$((_fmr_n + 1))
+    done
+    # 4) opt-in: become the DEFAULT opener for the package MIME types.
+    if [ "${_fmr_setdef}" -eq 1 ]; then
+        local _fmr_mime
+        for _fmr_mime in application/vnd.debian.binary-package application/x-rpm application/vnd.appimage application/x-iso9660-appimage application/vnd.flatpak.ref application/x-apple-diskimage application/vnd.android.package-archive; do
+            env LC_ALL=C xdg-mime default uni-auto-pkg-install.desktop "${_fmr_mime}" 2>/dev/null || true
+        done
+        log_info "[fm] set as the DEFAULT opener for the package MIME types (revert: --unregister-file-handlers)."
+    fi
+    command -v update-desktop-database >/dev/null 2>&1 && env LC_ALL=C update-desktop-database "${_fmr_apps}" >/dev/null 2>&1 || true
+    log_success "[fm] registered: the XDG Open-With entry + the 'Install a package…' launcher + ${_fmr_n} file-manager action(s). Restart your file manager (or re-login) to see the right-click actions."
+    update_status "SUCCESS: register-file-handlers (${_fmr_n} FM action(s))"
+    return 0
+}
+
+znh_fm_unregister() {
+    # Reverses znh_fm_register: removes the hook, the XDG entries, every
+    # per-FM action (Thunar: removes ONLY our <action> node) + the MIME
+    # defaults. A foreign file is never touched (fixed names only).
+    local _fmu_home _fmu_uca
+    _fmu_home="$(znh_fm_home)"
+    rm -f -- "${_fmu_home}/.local/share/zypper-auto/fm/uni-auto-pkg-install" 2>/dev/null || true
+    rm -f -- "${_fmu_home}/.local/share/applications/uni-auto-pkg-install.desktop" \
+            "${_fmu_home}/.local/share/applications/uni-auto-pkg-pick.desktop" 2>/dev/null || true
+    rm -f -- "${_fmu_home}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" \
+            "${_fmu_home}/.local/share/nemo/actions/uni-auto.nemo_action" \
+            "${_fmu_home}/.local/share/file-manager/actions/uni-auto-pkg-install.desktop" \
+            "${_fmu_home}/.local/share/nautilus/scripts/Install with UNI-auto" \
+            "${_fmu_home}/.config/caja/scripts/Install with UNI-auto" 2>/dev/null || true
+    _fmu_uca="${_fmu_home}/.config/Thunar/uca.xml"
+    if [ -f "${_fmu_uca}" ] && grep -q '<name>Install with UNI-auto</name>' "${_fmu_uca}" 2>/dev/null; then
+        python3 - "${_fmu_uca}" <<'PYUCA2' 2>/dev/null || true
+import re, sys
+path = sys.argv[1]
+try:
+    src = open(path, encoding="utf-8").read()
+    src = re.sub(r"<action>(?:(?!</action>).)*?<name>Install with UNI-auto</name>(?:(?!</action>).)*?</action>\s*", "", src, flags=re.S)
+    open(path, "w", encoding="utf-8").write(src)
+except Exception:
+    pass
+PYUCA2
+    fi
+    local _fmu_mime
+    for _fmu_mime in application/vnd.debian.binary-package application/x-rpm application/vnd.appimage application/x-iso9660-appimage application/vnd.flatpak.ref application/x-apple-diskimage application/vnd.android.package-archive; do
+        env LC_ALL=C xdg-mime default "" "${_fmu_mime}" 2>/dev/null || true
+    done
+    command -v update-desktop-database >/dev/null 2>&1 && env LC_ALL=C update-desktop-database "${_fmu_home}/.local/share/applications" >/dev/null 2>&1 || true
+    command -v kbuildsycoca6 >/dev/null 2>&1 && env LC_ALL=C kbuildsycoca6 >/dev/null 2>&1 || true
+    log_success "[fm] unregistered (the XDG entries, the launcher, every per-FM action, the MIME defaults)."
+    update_status "SUCCESS: unregister-file-handlers"
+    return 0
+}
+
+run_fm_register_only() {
+    # v120: --register-file-handlers [--set-default] / --unregister.
+    local _fmr_cmd="${1:-register}"; shift || true
+    local _fmr_setdef=0 _fmr_arg
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --set-default) _fmr_setdef=1 ;;
+            *) log_error "Unknown option for --${_fmr_cmd}-file-handlers: $1"; return 1 ;;
+        esac
+        shift || true
+    done
+    case "${_fmr_cmd}" in
+        register)   znh_fm_register "${_fmr_setdef}" ;;
+        unregister) znh_fm_unregister ;;
+        *) log_error "Unknown file-handler mode: ${_fmr_cmd}"; return 1 ;;
+    esac
+    return $?
+}
+
 run_app_command() {
     # v113 Phase 5: the unified FlowOS-style verb. THIN ROUTER ONLY —
     # artifact detection + dispatch to the owning world + one consistent
@@ -63057,7 +63618,7 @@ run_app_command() {
     shift || true
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            list|install|remove|search|export|import|setup) _ap_cmd="$1" ;;
+            list|install|install-file|install-pick|uninstall|remove|search|export|import|setup) _ap_cmd="$1" ;;
             --output)
                 shift || true
                 _ap_manifest="${1:-}"
@@ -63082,6 +63643,17 @@ run_app_command() {
         esac
         shift || true
     done
+    # v120: 'app uninstall' (no target) opens the GUI registry picker and
+    # routes the choice to the remove flow (consent collected in the dialog);
+    # with a target it is exactly 'remove'.
+    if [ "${_ap_cmd}" = "uninstall" ]; then
+        if [ -z "${_ap_target}" ]; then
+            _ap_target="$(znh_app_uninstall_pick)" || return 1
+            [ -n "${_ap_target}" ] || { log_info "[app] nothing chosen — nothing was removed."; return 0; }
+            _ap_yes=1
+        fi
+        _ap_cmd="remove"
+    fi
     case "${_ap_cmd}" in
         list)
             if [ "${_ap_json}" -eq 1 ]; then
@@ -63221,6 +63793,17 @@ run_app_command() {
             fi
             return 0
             ;;
+        install-file)
+            # v120: the universal FM front (detection + smart box + GUI).
+            [ -n "${_ap_target}" ] || { log_error "install-file needs a package file: app install-file <file> [--dry-run] [--yes]"; return 1; }
+            znh_app_install_file "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
+            return $?
+            ;;
+        install-pick)
+            # v120: the 'Install a package…' GUI file picker.
+            znh_app_install_pick "${_ap_dry}" "${_ap_yes}"
+            return $?
+            ;;
         install)
             [ -n "${_ap_target}" ] || { log_error "install needs something: app install <file.deb|file.apk|file.rpm|flathub-id|name>"; return 1; }
             case "${_ap_target}" in
@@ -63288,6 +63871,12 @@ run_app_command() {
                     echo "  Recommended: Gear Lever (flatpak install flathub it.mijorus.gearlever) integrates AppImages into the"
                     echo "  menu, tracks updates, and since 4.6.0 exposes machine-readable JSON — the planned appimage world wraps it."
                     return 1
+                    ;;
+                *.flatpakref|*.pkg.tar.*|*.xbps)
+                    # v120: the new formats route through the universal
+                    # install-file front (detection + smart box + consent).
+                    znh_app_install_file "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
                     ;;
                 *)
                     # v115 (P7): the bare-name glob false-positives are gone —
@@ -66611,6 +67200,26 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          v114: now ALSO probes the in-box apt upgradable"
     echo "                          count (linux world), and --apply-waydroid OPT-IN runs"
     echo "                          'sudo waydroid upgrade' (never run by the timer)."
+    echo "  app install-file <f>   THE UNIVERSAL FILE-MANAGER FRONT (v120): detect the package format"
+    echo "                          (MIME + magic — the .apk Android/Alpine ambiguity is content-sniffed),"
+    echo "                          smart-resolve the RIGHT container through the discovery registry"
+    echo "                          (default_box > single candidate > GUI box picker when ambiguous — never"
+    echo "                          guesses), and collect consent via a GUI dialog when invoked from a file"
+    echo "                          manager (no terminal). Routes: deb -> the linux world; arch pkg.tar.*"
+    echo "                          -> pacman -U; .xbps -> xbps-install; Alpine .apk -> apk add; .rpm -> the"
+    echo "                          HOST (stronger warning); Android .apk -> Waydroid; .flatpakref ->"
+    echo "                          flatpak --from; AppImage/.dmg stay guided (honest)."
+    echo "  app install-pick / app uninstall"
+    echo "                          install-pick: the 'Install a package…' GUI file picker. uninstall (no"
+    echo "                          args): a GUI picker of EVERY registered app (all worlds) -> remove"
+    echo "                          via the owning world."
+    echo "  --register-file-handlers [--set-default] / --unregister-file-handlers"
+    echo "                          v120: install packages from ANY file manager — the XDG 'Open With'"
+    echo "                          floor (every FM) + a native right-click action for every INSTALLED"
+    echo "                          file manager (Dolphin servicemenu, Nautilus/Caja scripts, Nemo action,"
+    echo "                          Thunar uca merge, PCManFM action) + the 'Install a package…' launcher."
+    echo "                          --set-default (opt-in) also makes it the default opener for the"
+    echo "                          package MIME types. Fully reversible; the hook calls app install-file."
     echo "  app export [--output F] / app import F [--dry-run] [--yes]"
     echo "                          PHASE 8 portability: export dumps the manifest"
     echo "                          (worlds + every app classified flathub/apt-repo/file);"
@@ -67008,6 +67617,21 @@ elif [[ "${1:-}" == "--systemd" ]]; then
     trap - ERR
     set +e
     run_systemd_only "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--register-file-handlers" || "${1:-}" == "--unregister-file-handlers" ]]; then
+    # v120: the file-manager install hooks (XDG floor + per-FM native
+    # actions + the pickers). USER-file writes — no root needed.
+    log_info "File-manager package-install handlers mode requested"
+    # capture the mode BEFORE the shift (the live-caught unbound-$1 crash;
+    # a plain assignment — this is top-level script context, not a function).
+    _fmreg_mode="${1#--}"
+    _fmreg_mode="${_fmreg_mode%-file-handlers}"   # register-file-handlers -> register
+    shift || true
+    trap - ERR
+    set +e
+    run_fm_register_only "${_fmreg_mode}" "$@"
     rc=$?
     set -e
     exit $rc
@@ -72030,7 +72654,8 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from flatpak' -f -a "status install update remove list --dry-run --yes --json"
 
 # v113/v114/v115: the unified app dispatcher
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from app' -f -a "list install remove search export import setup --output --box --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from app' -f -a "list install install-file install-pick uninstall remove search export import setup --output --box --dry-run --yes --json"
+complete -c zypper-auto-helper -f -a "--register-file-handlers --unregister-file-handlers"
 
 # v114: the systemd mesh surface
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --systemd' -f -a "status reconcile unmesh enable-all disable-all harden unharden verify"
