@@ -40351,7 +40351,13 @@ if [ "$EUID" -ne 0 ]; then
       ;;
   esac
 fi
-log_success "Root privileges confirmed"
+if [ "$EUID" -eq 0 ]; then
+    log_success "Root privileges confirmed"
+else
+    # v118: the old unconditional 'Root privileges confirmed' was a cosmetic
+    # lie on the read-only non-root path above — it now says what is true.
+    log_info "Read-only non-root mode (state-changing subcommands still require sudo)."
+fi
 
 # Load configuration now that we have root privileges (for /etc writes)
 load_config
@@ -62352,7 +62358,10 @@ znh_app_registry_build() {
     else
         printf '[]' >"${_argb_tmp_fp}"
     fi
-    _argb_apps="${SUDO_USER_HOME:-${HOME:-}}/.local/share/applications"
+    # v118: the same lazy home resolution as the v116 apps-dir fix — the old
+    # raw ${SUDO_USER_HOME:-${HOME}} missed the DESKTOP user's Android
+    # launchers in the root-service context (HOME=/root there).
+    _argb_apps="$(znh_app_worlds_apps_dir 2>/dev/null || printf '%s' "${SUDO_USER_HOME:-${HOME:-}}/.local/share/applications")"
     : >"${_argb_tmp_and}"
     if [ -d "${_argb_apps}" ]; then
         find "${_argb_apps}" -maxdepth 1 -type f -iname '*aydroid*.desktop' 2>/dev/null | while IFS= read -r _argb_f; do
@@ -64100,6 +64109,25 @@ znh_app_worlds_apps_dir() {
     return 0
 }
 
+znh_app_worlds_launcher_path() {
+    # Args: <id> — prints the HOST launcher file for an exported app id:
+    # the plain <id>.desktop first, then the distrobox-export form
+    # <container>-<id>.desktop. v118 live-caught: distrobox-export PREFIXES
+    # the exported filename with the container name (live-verified:
+    # bridge-debian-org.xfce.mousepad.desktop) — every host-side id-based
+    # lookup for the plain name missed, so the menu hygiene never tagged and
+    # the heal pass would have WRONGLY pruned live entries whose (prefixed)
+    # launchers exist. Empty when no launcher exists.
+    local _lp_id="$1" _lp_dir _lp_f
+    _lp_dir="$(znh_app_worlds_apps_dir)"
+    _lp_f="${_lp_dir}/${_lp_id}.desktop"
+    if [ ! -f "${_lp_f}" ]; then
+        _lp_f="$(ls "${_lp_dir}"/*-"${_lp_id}".desktop 2>/dev/null | head -n1)"
+    fi
+    [ -n "${_lp_f}" ] && printf '%s' "${_lp_f}"
+    return 0
+}
+
 znh_app_worlds_menu_hygiene() {
     # Args: <ids csv> — post-export .desktop touch-ups (idempotent).
     local _mh_ids="$1" _mh_id _mh_f _mh_n=0 _mh_dir
@@ -64110,8 +64138,9 @@ znh_app_worlds_menu_hygiene() {
     # shellcheck disable=SC2086
     for _mh_id in ${_mh_ids}; do
         [ -n "${_mh_id}" ] || continue
-        _mh_f="${_mh_dir}/${_mh_id}.desktop"
-        [ -f "${_mh_f}" ] || continue
+        # v118: prefixed-aware lookup (see znh_app_worlds_launcher_path).
+        _mh_f="$(znh_app_worlds_launcher_path "${_mh_id}")"
+        [ -n "${_mh_f}" ] && [ -f "${_mh_f}" ] || continue
         if ! grep -q 'X-AppWorlds' "${_mh_f}" 2>/dev/null; then
             if grep -q '^Categories=' "${_mh_f}" 2>/dev/null; then
                 sed -i 's/^Categories=\(.*\)$/Categories=\1X-AppWorlds;/' "${_mh_f}" 2>/dev/null || true
@@ -64175,7 +64204,10 @@ znh_app_worlds_heal() {
         # IFS=';' iteration is untouched (no nested-IFS dance).
             while IFS= read -r _hl_id; do
             [ -n "${_hl_id}" ] || continue
-            [ -f "$(znh_app_worlds_apps_dir)/${_hl_id}.desktop" ] || _hl_gone=1
+            # v118: prefixed-aware — the exported launcher is
+            # <container>-<id>.desktop (distrobox-export convention), so the
+            # plain-name check WRONGLY pruned live entries (live-caught).
+            [ -n "$(znh_app_worlds_launcher_path "${_hl_id}")" ] || _hl_gone=1
         done < <(printf '%s\n' "${_hl_ids}" | tr ',' '\n')
         if [ "${_hl_gone}" -eq 1 ]; then
             log_info "[app-worlds] heal: '${_hl_pkg}' launchers are gone — dropping the registry entry (the box is untouched)."
@@ -64251,6 +64283,8 @@ znh_pm_bridge_pms_spec() {
         "apk|bridge-alpine|${ZNH_PM_BRIDGE_IMAGE_ALPINE}|add|del|1" \
         "zypper|bridge-suse|${ZNH_PM_BRIDGE_IMAGE_SUSE}|in,install|rm,remove|1" \
         "xbps-install|bridge-void|${ZNH_PM_BRIDGE_IMAGE_VOID}|*|*|1" \
+        "xbps-remove|bridge-void|${ZNH_PM_BRIDGE_IMAGE_VOID}|*|-R,-Ry|0" \
+        "xbps-query|bridge-void|${ZNH_PM_BRIDGE_IMAGE_VOID}|*|*|0" \
         "emerge|bridge-gentoo|${ZNH_PM_BRIDGE_IMAGE_GENTOO}|*|*--depclean*|0"
     return 0
 }
@@ -64405,47 +64439,82 @@ znh_pm_bridge_box_for() {
 }
 
 znh_pm_bridge_is_install_verb() {
-    # Args: <pm> <args...> — TRUE when the argv is an install-class verb
-    # for that pm (the post-install export then runs).
+    # Args: <pm> <args...> — TRUE when the argv is an install-class verb for
+    # that pm. v118 review-fix C (+ a real caller at last): the v117 form
+    # matched ONLY the first argument, so 'apt-get -y install x' (flag first)
+    # and 'pacman -Syy x' (combined short flags) never classified as installs
+    # — the functions were also dead code until now (the export/prune path is
+    # driven by the unconditional before/after desktop diff); they now gate
+    # the package-list refresh (review-fix B).
     local _pbi_pm="$1"; shift
-    local _pbi_spec _pbi_verbs _pbi_first
+    local _pbi_spec _pbi_verbs _pbi_a _pbi_v
     _pbi_spec="$(znh_pm_bridge_lookup "${_pbi_pm}")"
     _pbi_verbs="$(printf '%s' "${_pbi_spec}" | cut -d'|' -f4)"
-    _pbi_first="${1:-}"
     case "${_pbi_pm}" in
         xbps-install|emerge) return 0 ;;   # the command IS the install
     esac
-    [ -n "${_pbi_first}" ] || return 1
-    local _pbi_v _pbi_hit=0
-    local IFS=','
-    # shellcheck disable=SC2086
-    for _pbi_v in ${_pbi_verbs}; do
-        [ "${_pbi_v}" = "${_pbi_first}" ] || [ "${_pbi_v}" = "${_pbi_first%[0-9]*}" ] && _pbi_hit=1
+    case "${_pbi_verbs}" in
+        ''|'*') return 1 ;;
+    esac
+    # Scan EVERY argument (flags can come first) and normalize pacman-style
+    # COMBINED short flags by their leading letter: -S/-Sy/-Syu/-Syy/-Syyu
+    # are all sync/install class, -R/-Rns/-Rs remove class (plus --sync).
+    for _pbi_a in "$@"; do
+        case "${_pbi_pm}" in
+            pacman|paru|yay)
+                case "${_pbi_a}" in
+                    --sync|--install) return 0 ;;
+                    -S*) return 0 ;;
+                esac
+                ;;
+        esac
+        local IFS=','
+        # shellcheck disable=SC2086
+        for _pbi_v in ${_pbi_verbs}; do
+            if [ "${_pbi_v}" = "${_pbi_a}" ] || [ "${_pbi_v}" = "${_pbi_a%[0-9]*}" ]; then
+                unset IFS
+                return 0
+            fi
+        done
+        unset IFS
     done
-    unset IFS
-    [ "${_pbi_hit}" -eq 1 ]
+    return 1
 }
 
 znh_pm_bridge_is_remove_verb() {
-    # Args: <pm> <args...> — TRUE when the argv is a remove-class verb
-    # (the post-remove launcher prune then runs).
+    # Args: <pm> <args...> — TRUE when the argv is a remove-class verb.
+    # v118 review-fix C: same all-arguments scan + combined-flag rule as
+    # znh_pm_bridge_is_install_verb ('pacman --noconfirm -Rns x' previously
+    # missed because only $1 was checked).
     local _pbr_pm="$1"; shift
-    local _pbr_spec _pbr_verbs _pbr_first
+    local _pbr_spec _pbr_verbs _pbr_a _pbr_v
     _pbr_spec="$(znh_pm_bridge_lookup "${_pbr_pm}")"
     _pbr_verbs="$(printf '%s' "${_pbr_spec}" | cut -d'|' -f5)"
-    _pbr_first="${1:-}"
     case "${_pbr_pm}" in
         emerge) [[ " $* " == *"--depclean"* ]] && return 0; return 1 ;;
     esac
-    [ -n "${_pbr_first}" ] || return 1
-    local _pbr_v _pbr_hit=0
-    local IFS=','
-    # shellcheck disable=SC2086
-    for _pbr_v in ${_pbr_verbs}; do
-        [ "${_pbr_v}" = "${_pbr_first}" ] || [ "${_pbr_v}" = "${_pbr_first%[0-9]*}" ] && _pbr_hit=1
+    case "${_pbr_verbs}" in
+        ''|'*') return 1 ;;
+    esac
+    for _pbr_a in "$@"; do
+        case "${_pbr_pm}" in
+            pacman|paru|yay)
+                case "${_pbr_a}" in
+                    --remove|-R*) return 0 ;;
+                esac
+                ;;
+        esac
+        local IFS=','
+        # shellcheck disable=SC2086
+        for _pbr_v in ${_pbr_verbs}; do
+            if [ "${_pbr_v}" = "${_pbr_a}" ] || [ "${_pbr_v}" = "${_pbr_a%[0-9]*}" ]; then
+                unset IFS
+                return 0
+            fi
+        done
+        unset IFS
     done
-    unset IFS
-    [ "${_pbr_hit}" -eq 1 ]
+    return 1
 }
 
 znh_pm_bridge_ensure_box() {
@@ -64561,7 +64630,7 @@ znh_pm_bridge_run() {
     # tty passed through) -> on install success export NEW .desktop ids to
     # the host menu + hygiene; on remove success prune the gone launchers.
     local _pbrun_pm="$1"; shift
-    local _pbrun_spec _pbrun_box _pbrun_image _pbrun_rc _pbrun_out _pbrun_new _pbrun_gone _pbrun_script
+    local _pbrun_spec _pbrun_box _pbrun_image _pbrun_rc _pbrun_new _pbrun_gone _pbrun_exported _pbrun_script _pbrun_marker _pbrun_refresh="" _pbrun_owner
     # The native guard runs BEFORE the catalog lookup so 'run dnf' on Fedora
     # (dnf is not even in the foreign catalog) still gets the clear
     # shadow-refused message instead of 'unknown PM'.
@@ -64580,51 +64649,151 @@ znh_pm_bridge_run() {
     # file or directory" because nothing had made the cache dir yet (the
     # linux-world install path always mkdir'd it; the bridge run did not).
     mkdir -p "${ZNH_APP_WORLDS_STAGE_DIR}" 2>/dev/null || { log_error "[pm-bridge] cannot create the stage dir ${ZNH_APP_WORLDS_STAGE_DIR}."; return 1; }
-    _pbrun_script="${ZNH_APP_WORLDS_STAGE_DIR}/_pm_bridge_run.sh"
+    # v118 review-fix E: one mktemp'd script + marker PER INVOCATION — the
+    # single fixed _pm_bridge_run.sh path let two concurrent bridge calls
+    # clobber each other's script. Scripts older than a day are swept
+    # best-effort so the cache dir never grows unbounded (recent ones are
+    # kept — they are the exact bytes that ran in the box, useful evidence).
+    find "${ZNH_APP_WORLDS_STAGE_DIR}" -maxdepth 1 -type f -name '_pm_bridge_run.*' -mtime +1 -delete 2>/dev/null || true
+    _pbrun_script="$(mktemp "${ZNH_APP_WORLDS_STAGE_DIR}/_pm_bridge_run.XXXXXX.sh" 2>/dev/null)" \
+        || { log_error "[pm-bridge] cannot create the run script in ${ZNH_APP_WORLDS_STAGE_DIR}."; return 1; }
+    _pbrun_marker="$(mktemp "${ZNH_APP_WORLDS_STAGE_DIR}/_pm_bridge_result.XXXXXX" 2>/dev/null)" \
+        || { log_error "[pm-bridge] cannot create the result marker in ${ZNH_APP_WORLDS_STAGE_DIR}."; rm -f -- "${_pbrun_script}" 2>/dev/null || true; return 1; }
+    # v118 review-fix (pre-existing, caught while fixing E): when the helper
+    # runs as root the umask-077 mktemp files are root-owned 0600 — the
+    # DESKTOP USER inside the box could neither READ the script nor WRITE the
+    # marker, so every root-context bridge run was doomed. Chown both to the
+    # resolved desktop user (best-effort) and make the script world-readable.
+    chmod 755 "${_pbrun_script}" 2>/dev/null || true
+    _pbrun_owner="${SUDO_USER:-}"
+    [ -n "${_pbrun_owner}" ] || _pbrun_owner="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    if [ -n "${_pbrun_owner}" ] && [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        chown "${_pbrun_owner}:" "${_pbrun_script}" "${_pbrun_marker}" 2>/dev/null || true
+    fi
+    # v118 review-fix B: a FRESHLY created box has stale or empty package
+    # lists — the very first 'apt install x' through the bridge would fail
+    # with 'Unable to locate package' (the app-worlds linux install always
+    # ran apt-get update first; the bridge run did not). On every
+    # install-class invocation the box's lists are refreshed first; gentoo is
+    # deliberately skipped (emerge --sync can run for hours).
+    if znh_pm_bridge_is_install_verb "${_pbrun_pm}" "$@"; then
+        case "${_pbrun_pm}" in
+            apt|apt-get|dpkg) _pbrun_refresh="apt-get update" ;;
+            pacman|paru|yay)  _pbrun_refresh="pacman -Sy" ;;
+            apk)              _pbrun_refresh="apk update" ;;
+            zypper)           _pbrun_refresh="zypper --non-interactive refresh" ;;
+            xbps-install)     _pbrun_refresh="xbps-install -S" ;;
+        esac
+    fi
+    # The in-box script: (optional list refresh) -> snapshot .desktop ids ->
+    # run the real pm (sudo, the distrobox passwordless path) -> snapshot
+    # again -> export NEW ids / delete GONE ids -> results to the MARKER FILE
+    # (v118 review-fix A: out-of-band — see the execution note below).
     cat >"${_pbrun_script}" <<'PBRUN_EOF'
 #!/usr/bin/env bash
 set -uo pipefail
-pm="$1"; shift
+pm="$1"; marker="$2"; refresh="$3"; shift 3
 snap() {
     { ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null \
         || true; } | sed 's|.*/||; s|\.desktop$||' | sort
 }
+# v118 review-fix B: refresh the box's package lists before install-class
+# runs (a fresh box would otherwise fail 'Unable to locate package').
+if [ -n "$refresh" ]; then
+    echo ">> refreshing the box's package lists (${refresh})..."
+    # shellcheck disable=SC2086  # the refresh command arrives as one word-split string
+    sudo $refresh || echo "!! list refresh failed — continuing with the command anyway"
+fi
 before="$(snap)"
 sudo "$pm" "$@"
 rc=$?
 after="$(snap)"
 new="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") 2>/dev/null | grep -v '^$' | paste -sd, -)"
 gone="$(comm -23 <(printf '%s\n' "$before") <(printf '%s\n' "$after") 2>/dev/null | grep -v '^$' | paste -sd, -)"
+exported=""
+# v118 live-caught fix: distrobox-export does NOT match apps by the .desktop
+# FILENAME — it greps the Exec=/Name= FIELDS for the app string (verified
+# live: 'org.xfce.mousepad' never matched, Exec=mousepad did, and the export
+# silently failed while the state still recorded the id). The PATH form is
+# guaranteed: '--app <path-to-.desktop>' short-circuits the search when the
+# file exists. Only ids that ACTUALLY exported are reported (honest state).
 [ -z "$new" ] || for id in ${new//,/ }; do
-    echo ">> exporting new launcher: $id"
-    distrobox-export --app "$id" >/dev/null 2>&1 || echo "!! could not export $id"
+    desk=""
+    for d in /usr/share/applications /usr/local/share/applications; do
+        [ -e "$d/$id.desktop" ] && desk="$d/$id.desktop" && break
+    done
+    if [ -n "$desk" ]; then
+        echo ">> exporting new launcher: $id"
+        if distrobox-export --app "$desk" >/dev/null 2>&1; then
+            exported="${exported:+${exported},}$id"
+        else
+            echo "!! could not export $id"
+        fi
+    else
+        echo "!! no .desktop found for $id (export skipped)"
+    fi
 done
+# The exported launcher lands in the HOST home (shared) named
+# <container>-<id>.desktop — delete via that exact path (CONTAINER_ID first,
+# hostname + glob as fallbacks for custom setups).
 [ -z "$gone" ] || for id in ${gone//,/ }; do
-    echo ">> removing gone launcher: $id"
-    distrobox-export --app "$id" --delete >/dev/null 2>&1 || true
+    # v118 live-fix: the authoritative prefix is CONTAINER_ID (the env var
+    # distrobox-export itself uses — verified live: this box's hostname is a
+    # CUSTOM 'HACKIT', so hostname-guessing missed; the glob stays as the
+    # last-resort fallback).
+    box_prefix="${CONTAINER_ID:-$(hostname 2>/dev/null || printf %s container)}"
+    desk="$HOME/.local/share/applications/${box_prefix}-$id.desktop"
+    if [ ! -e "$desk" ]; then
+        desk="$(ls "$HOME"/.local/share/applications/*-"$id".desktop 2>/dev/null | head -n1)"
+    fi
+    if [ -n "${desk:-}" ] && [ -e "$desk" ]; then
+        echo ">> removing gone launcher: $id"
+        distrobox-export --app "$desk" --delete >/dev/null 2>&1 || echo "!! could not delete the exported launcher for $id"
+    else
+        echo ">> no exported launcher for $id (nothing to prune)"
+    fi
 done
 echo "BRIDGE_RC:${rc}"
 echo "BRIDGE_NEW:${new}"
 echo "BRIDGE_GONE:${gone}"
+echo "BRIDGE_EXPORTED:${exported}"
+# v118 review-fix A: the results ALSO go to the marker file (out-of-band) so
+# the host never has to capture stdout — the in-box command's output stays
+# LIVE on the caller's terminal.
+{
+    echo "BRIDGE_RC:${rc}"
+    echo "BRIDGE_NEW:${new}"
+    echo "BRIDGE_GONE:${gone}"
+    echo "BRIDGE_EXPORTED:${exported}"
+} >"$marker" 2>/dev/null || true
 PBRUN_EOF
-    chmod 700 "${_pbrun_script}" 2>/dev/null || true
     znh_app_worlds_user_cmd
-    _pbrun_out="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbrun_box}" -- bash "${_pbrun_script}" "${_pbrun_pm}" "$@" 2>&1 || true)"
-    # v118 live-fix: bridge runs need no root, so LOG_FILE (/var/log) may be
-    # unwritable for the desktop user — the tee append is best-effort (the
-    # terminal passthrough stays; the permission complaint is silenced).
-    printf '%s\n' "${_pbrun_out}" | tee -a "${LOG_FILE}" 2>/dev/null || true
-    _pbrun_rc="$(printf '%s\n' "${_pbrun_out}" | sed -n 's/^BRIDGE_RC://p' | tail -n1)"
-    _pbrun_new="$(printf '%s\n' "${_pbrun_out}" | sed -n 's/^BRIDGE_NEW://p' | tail -n1)"
-    _pbrun_gone="$(printf '%s\n' "${_pbrun_out}" | sed -n 's/^BRIDGE_GONE://p' | tail -n1)"
+    # v118 review-fix A: LIVE I/O — the in-box command runs attached to the
+    # CALLER's terminal: stdout/stderr stream through tee AS THEY ARRIVE (no
+    # $(...) capture buffering everything away), so download progress is
+    # visible and apt/pacman prompts appear and can be ANSWERED (stdin was
+    # never redirected — the old capture made prompts invisible, which read
+    # as a hang and forced blind Y/n typing). The BRIDGE_* results come from
+    # the marker file, never from parsed stdout.
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbrun_box}" -- \
+        bash "${_pbrun_script}" "${_pbrun_pm}" "${_pbrun_marker}" "${_pbrun_refresh}" "$@" 2>&1 \
+        | tee -a "${LOG_FILE}" 2>/dev/null || true
+    _pbrun_rc="$(sed -n 's/^BRIDGE_RC://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
+    _pbrun_new="$(sed -n 's/^BRIDGE_NEW://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
+    _pbrun_gone="$(sed -n 's/^BRIDGE_GONE://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
+    # v118: the bookkeeping follows the ids that ACTUALLY exported
+    # (BRIDGE_EXPORTED), never the raw desktop diff — the state must never
+    # claim launchers that distrobox-export failed to create.
+    _pbrun_exported="$(sed -n 's/^BRIDGE_EXPORTED://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
+    rm -f -- "${_pbrun_marker}" 2>/dev/null || true
     [ -n "${_pbrun_rc}" ] || _pbrun_rc=1
     # Host-side bookkeeping: track the exported ids in the bridge state (for
     # list + the registry + heal-style pruning) + menu hygiene on the new.
-    if [ -n "${_pbrun_new}" ]; then
-        znh_app_worlds_menu_hygiene "${_pbrun_new}"
+    if [ -n "${_pbrun_exported}" ]; then
+        znh_app_worlds_menu_hygiene "${_pbrun_exported}"
         local _pbrun_old
         _pbrun_old="$(znh_pm_bridge_state_read "${_pbrun_pm}" desktops)"
-        znh_pm_bridge_state_desktops_set "${_pbrun_pm}" "$(printf '%s,%s' "${_pbrun_old%,}" "${_pbrun_new}" | sed 's/^,//')"
+        znh_pm_bridge_state_desktops_set "${_pbrun_pm}" "$(printf '%s,%s' "${_pbrun_old%,}" "${_pbrun_exported}" | sed 's/^,//')"
     fi
     if [ -n "${_pbrun_gone}" ]; then
         local _pbrun_keep="" _pbrun_id _pbrun_cur
@@ -64704,23 +64873,67 @@ znh_pm_bridge_pkg() {
             ;;
         remove)
             # Same mapping for removal (apt 'remove', pacman '-R', apk 'del',
-            # zypper 'rm'). xbps/emerge have NO safe generic remove —
-            # xbps-remove is a DIFFERENT binary and emerge cleans with
-            # --depclean — so those get an honest refusal, never a wrong
-            # dispatch.
-            case "${_pkg_rem%%,*}" in
-                ''|'*')
-                    log_error "[pm-bridge] the generic 'pkg remove' has no verb map for '${_pkg_best}' — run its own form inside the box: --pm-bridge run ${_pkg_best} -- <xbps-remove -R x | emerge --depclean ...>"
-                    return 1
+            # zypper 'rm'). v118 review fix: xbps-remove now HAS its own
+            # catalog row (it is a different BINARY from xbps-install) and
+            # emerge's --depclean takes the package names — so the generic
+            # remove maps cleanly for every catalog PM instead of refusing.
+            case "${_pkg_best}" in
+                xbps-install)
+                    znh_pm_bridge_run xbps-remove -R "$@"
+                    ;;
+                emerge)
+                    znh_pm_bridge_run emerge --depclean "$@"
                     ;;
                 *)
-                    znh_pm_bridge_run "${_pkg_best}" "${_pkg_rem%%,*}" "$@"
+                    case "${_pkg_rem%%,*}" in
+                        ''|'*')
+                            log_error "[pm-bridge] the generic 'pkg remove' has no verb map for '${_pkg_best}' — run its own form: --pm-bridge run ${_pkg_best} -- <args>"
+                            return 1
+                            ;;
+                        *)
+                            znh_pm_bridge_run "${_pkg_best}" "${_pkg_rem%%,*}" "$@"
+                            ;;
+                    esac
+                    ;;
+            esac
+            ;;
+        search)
+            # v118 review fix: generic search mapped per PM — the verbatim
+            # pass-through made 'pkg search x' FAIL on pacman (whose form is
+            # -Ss). xbps-query is a different binary (now in the catalog).
+            case "${_pkg_best}" in
+                apt|apt-get)     znh_pm_bridge_run "${_pkg_best}" search "$@" ;;
+                pacman|paru|yay) znh_pm_bridge_run "${_pkg_best}" -Ss "$@" ;;
+                apk)             znh_pm_bridge_run "${_pkg_best}" search "$@" ;;
+                zypper)          znh_pm_bridge_run "${_pkg_best}" se "$@" ;;
+                xbps-install)    znh_pm_bridge_run xbps-query -Rs "$@" ;;
+                emerge)          znh_pm_bridge_run "${_pkg_best}" --search "$@" ;;
+                *)
+                    log_error "[pm-bridge] no generic 'pkg search' map for '${_pkg_best}' — pass its own form: --pm-bridge run ${_pkg_best} -- <args>"
+                    return 1
+                    ;;
+            esac
+            ;;
+        update)
+            # v118 review fix: generic update = bring the box's packages
+            # current (apt 'upgrade', pacman '-Syu', apk 'upgrade', zypper
+            # 'up', xbps '-Su'). emerge's world update is deliberately NOT
+            # automated (hours-long) — honest refusal instead.
+            case "${_pkg_best}" in
+                apt|apt-get)     znh_pm_bridge_run "${_pkg_best}" upgrade "$@" ;;
+                pacman|paru|yay) znh_pm_bridge_run "${_pkg_best}" -Syu "$@" ;;
+                apk)             znh_pm_bridge_run "${_pkg_best}" upgrade "$@" ;;
+                zypper)          znh_pm_bridge_run "${_pkg_best}" up "$@" ;;
+                xbps-install)    znh_pm_bridge_run "${_pkg_best}" -Su "$@" ;;
+                *)
+                    log_error "[pm-bridge] the generic 'pkg update' deliberately has no map for '${_pkg_best}' (emerge's world update is not automated) — use its own form."
+                    return 1
                     ;;
             esac
             ;;
         *)
-            # search/show/info/... — passed through VERBATIM to the picked PM
-            # ('pkg search x' for apt; pacman users type 'pkg -Ss x').
+            # show/info/list/... — passed through VERBATIM to the picked PM
+            # (its own native verbs always work: 'pkg show x', 'pkg -Qi x').
             znh_pm_bridge_run "${_pkg_best}" "${_pkg_verb}" "$@"
             ;;
     esac
@@ -64816,7 +65029,16 @@ PBPKGEOF
         chmod 755 "${ZNH_PM_BRIDGE_BIN_DIR}/pkg" 2>/dev/null || true
     fi
     znh_pm_bridge_wire_path
-    log_success "[pm-bridge] ${_pbe_n} shim(s) enabled + PATH wired — open a NEW terminal (or 'source ~/.bashrc') and 'apt --version' proves it; 'pkg install x' routes to the best enabled PM."
+    # v118 review-fix D: the old hint was bash-only — 'source ~/.bashrc' is
+    # meaningless on a fish host (this user's shell); fish auto-loads the
+    # conf.d snippet in a NEW shell and fish_add_path applies it NOW.
+    local _pbe_hint="open a NEW terminal (or 'source ~/.bashrc') and 'apt --version' proves it"
+    case "${SHELL:-}" in
+        *fish)
+            _pbe_hint="open a NEW terminal (fish auto-loads the conf.d snippet; or apply now: fish_add_path -p ~/.local/share/zypper-auto/pm-bridge/bin) and 'apt --version' proves it"
+            ;;
+    esac
+    log_success "[pm-bridge] ${_pbe_n} shim(s) enabled + PATH wired — ${_pbe_hint}; 'pkg install x' routes to the best enabled PM."
     update_status "SUCCESS: pm-bridge enable (${_pbe_n} shims)"
     return 0
 }
@@ -64998,7 +65220,19 @@ run_pm_bridge_only() {
                 fi
                 ;;
             --json) _pb_json=1 ;;
-            --yes|-y|--assume-yes|--non-interactive) _pb_yes=1; ZNH_NON_INTERACTIVE=1 ;;
+            --yes|-y|--assume-yes|--non-interactive)
+                _pb_yes=1; ZNH_NON_INTERACTIVE=1
+                # v118 live-caught fix: for 'run'/'pkg' the -y is the PM's OWN
+                # flag — the parser ATE it (so 'pkg install -y mousepad'
+                # dispatched as a bare 'apt install mousepad', apt prompted
+                # 'Continue? [Y/n]', got EOF on non-tty stdin and aborted;
+                # the same eating hit the shims' 'apt install -y x'). The
+                # helper keeps its --yes semantics AND the flag passes
+                # through to the PM verbatim.
+                case "${_pb_cmd}" in
+                    run|pkg) _pb_rest="${_pb_rest}${_pb_rest:+ }$1" ;;
+                esac
+                ;;
             --) shift; _pb_rest="${_pb_rest}${_pb_rest:+ }$*"; break ;;
             *)
                 if [ -z "${_pb_target}" ]; then
