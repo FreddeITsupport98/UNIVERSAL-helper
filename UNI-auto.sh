@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-#       VERSION 111 - Enterprise Edition: MY TOOLS LISTING FIX — ONE-LINE JSON + CATALOG LOADER (the live 2026-12-20 drawer report: "(failed to load the tool catalog: my-tools listing failed — start the API with: sudo zypper-auto-helper --dash-api-on)"). ROOT CAUSES (two, both introduced by v109): (1) "--my-tools list --json" printed the tools array across MULTIPLE stdout lines (printf "[" ... one {…} object per tool ... printf "]") while the /api/my-tools/list endpoint and _my_tools_quick_actions() in the API allowlist extract a single line starting with "[" and json.loads it — the parse could NEVER succeed, so the drawer 502'd with "my-tools listing failed" on every dashboard open (the v109 harness masked this by piping the whole output through python instead of scanning line by line; a half-applied v110 edit had also left the block mangled mid-rewrite — now cleanly rewritten). (2) a bare "--my-tools list" never triggered znh_my_tools_load_catalog (only a tool-NAME argument did), so the endpoint showed ONLY the built-in vfio entry and curated .conf tools never appeared in the drawer, the fish completions, or verification Check 55. THE FIX: the tools array is now built into ONE _mtl_json string (one {…} object per tool, comma-joined) and printed once as "[%s]" on a single stdout line; znh_my_tools_load_catalog now runs at the top of the list branch (covering BOTH the text and --json paths), before Check 55's installed-tool loop, and before the install-time fish completions generator, so curated .conf tools appear everywhere; update_available is the tool's OWN persisted per-tool state (read with a false fallback) instead of the shared ZNH_MY_TOOLS_PROBE_UPD probe global whose stale/other-tool value previously leaked into every card; the free-text spec fields (description/script/binary/phrases/notes) are JSON-escaped (backslash + double quote) so a curated value can never break json.loads again; and the notes field (dropped by v109) is restored so quick-action explain texts carry the catalog notes. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed harness drives the ACTUAL module with a second curated tool whose description contains a double quote and a backslash, asserting the endpoint-style line scan parses the single-line array, per-tool installed/update flags, escaping, and the text list — 11/11 green. Regressions + smoke tests skipped per the rule.) — v110 CONTAINER-SAFE RECURSIVE USER-TREE CHOWNS + STARTUP CONTAINER GUARD (the live 2026-12-18 incident: 'sudo bash UNI-auto.sh' inside the flowos-debian distrobox container bricked the container's sudo — the section-7 'chown -R fb:fb ~/.local' recursed into ~/.local/share/containers, where rootless podman/distrobox store the CONTAINERS' OWN ROOT FILESYSTEMS, flipping every container system file to the user and stripping setuid bits (chown clears them); it does not matter whether the installer runs on the host or in the container because ~/.local is the same shared tree in both views — timestamped proof: the UNI-auto run completed 20:58:59 local, the container-wide damage is ctime-stamped 20:59:06, no other chown in the shell history. FIX: the two broad hand-files-back chowns (~/.config, ~/.local) now go through the new znh_chown_user_tree helper — find with -prune on */.local/share/containers and */.local/share/flatpak, symlinks skipped (! -type l) so a chown can never descend into a container rootfs or dereference out of the tree; the narrow script-created-dir chowns are unchanged. NEW startup container guard: root + container detected ($container env / /.dockerenv / /run/.containerenv) prints a prominent pre-work warning (chowns can reach the container's own rootfs; systemd units cannot run in a non-systemd container; prefer the host), off via ZNH_CONTAINER_INSTALL_GUARD=off. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + a sandboxed prune harness; regressions + smoke tests skipped per the rule.) — v109 MY TOOLS FILE-DRIVEN CATALOG (the user's ask: 'add new system to tools that curate all flaggs shoul pickup from files'). WHAT CHANGED: the My Tools catalog is now picked up from CURATABLE FILES — drop a '<name>.conf' into ZNH_MY_TOOLS_CONF_DIR (default /etc/zypper-auto/my-tools.d, deployed on install, user edits never overwritten) and the tool appears in the CLI dispatcher, 'list', the API, the WebUI drawer, and the fish/zsh completions automatically — no code change needed to add a tool. FILE FORMAT (key=value, one tool per file, '#' starts a comment, values must not contain '#'): name= (single word [a-z0-9_-]+), description=, repo=<owner>/<name>, script= (default <name>.sh), binary= (default <name>), edition.default=, edition.<ed>.endpoint= (GitHub API path relative to api.github.com/repos/<repo>), edition.<ed>.format=sha|tag, edition.<ed>.label= (free text), edition.<ed>.asset= (release asset name; tag editions, optional), phrase.install= (default <TOOL>INSTALL), phrase.remove= (default <TOOL>REMOVE), api_base=/raw_base= (optional, default the GitHub URLs), notes=. THE LOADER (znh_my_tools_load_catalog) merges curated files OVER the built-in vfio default (sorted order, first definition wins, invalid files skipped with one warning, pure key=value parsing so curated files can never inject shell code); the loader unpacks the edition.* keys into four ALIGNED lists (editions/endpoints/formats/assets/labels — missing formats default 'sha', missing assets '-', missing labels the edition name) and builds the same 16-field pipe spec line the rest of the module already speaks. THE FLOWS are now catalog-driven end-to-end: znh_my_tools_latest <tool> <ed> (probe via the spec's endpoint/format/asset + per-tool env overrides ZNH_MY_TOOLS_API_<TOOL>/ZNH_MY_TOOLS_RAW_<TOOL>), znh_my_tools_fetch <tool> <ed> <ref> <url>, znh_my_tools_check <tool> (Check 55 now loops every INSTALLED tool), znh_my_tools_install_flow <tool> ... and znh_my_tools_remove_flow <tool> ... (the tool's own self-install/uninstall, env hook ZNH_MY_TOOLS_BIN_<TOOL>); the dispatcher accepts ANY catalog tool name as the target and validates --edition against the tool's own editions; 'list' iterates the whole catalog and gained --json (the tools array feeds the new /api/my-tools/list endpoint + the catalog-driven WebUI drawer + _my_tools_quick_actions() in the API allowlist — per-tool install (per edition), update, check, remove entries with the catalog's phrases). The old vfio-specific ZNH_MY_TOOLS_VFIO_* globals are gone (per-tool spec + env hooks replace them). INSTALLER: znh_my_tools_deploy_default_catalog writes /etc/zypper-auto/my-tools.d/vfio.conf on first install only (never overwrites user edits); UNINSTALLER keeps the curated catalog dir (user-owned) with a documented hint. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; the sandbox harness drives the ACTUAL loader + flows against a SECOND curated tool file end-to-end (catalog picked up, install/update/remove for it, list --json includes both tools).) — v108 MY TOOLS ON-OPEN PROBE (the user-approved v107 follow-up '1' — the first improvement suggestion: rolling users want the vfio update check wired into the SMART UPDATE flow so it runs on BROWSER OPEN, not only on the 30-minute verify timer). WHAT CHANGED: (1) the Check 55 worker znh_my_tools_vfio_check now EXPORTS its fresh probe results (ZNH_MY_TOOLS_PROBE_ED/_REF/_UPD globals) so the 'vfio status --probe --json' answer reflects the LIVE upstream even when the state file cannot be written (a non-root dashboard server); a probe that fails leaves them empty and the status falls back to the persisted state. (2) a new read-only auth-gated GET /api/my-tools/vfio/probe endpoint runs '--my-tools vfio status --probe --json' SERVER-SIDE (35s timeout) through the helper's own check + DEDUP'd notification machinery. (3) the My tools drawer JS now fires ONE background probe per dashboard open (fire-and-forget, before the per-cycle local fetches): the drawer state line turns fresh the moment the dashboard is opened, and the drawer footer documents it. Validation: the v107 sandbox harness extended — the probe-globals path + the fresh-values-in-JSON assertion both green; bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; regressions + smoke tests skipped per the rule.) — v107 MY TOOLS (vfio — DOWNLOAD-FROM-GITHUB EDITION MANAGER (the user's ask: a new 'My tools' section whose tools are NEVER baked into this helper — they are downloaded fresh from their upstream GitHub repositories at install time and run as EXTERNAL commands; first tool: vfio, the multi-vendor GPU passthrough helper at github.com/FreddeITsupport98/VFIO-passthrough, verified live 2026-12-18: main branch = one self-contained bash script 'vfio.sh' with SCRIPT_REVISION R130 + its own --install-self/--uninstall-self; latest release = tag v9 with a vfio.sh release asset. EDITIONS (the user's choice, remembered in the new ZNH_MY_TOOLS_VFIO_EDITION config key): rolling = the main branch tracked by git COMMIT SHA (always latest; fetched commit-pinned so the validated bytes are exactly the probed commit) and stable = the latest GitHub RELEASE (tag + release-asset download; the default). THE MODULE (--my-tools [list|vfio [status [--probe] [--json]|install [--edition rolling|stable]|update|remove] [--dry-run] [--yes]): 'list' prints the managed tool catalog read-only; 'vfio status' reads the local state JSON and prints the installed edition/ref/SCRIPT_REVISION + update-available flag (--probe forces a LIVE GitHub-API probe that refreshes it; --json emits machine-readable JSON for the WebUI); 'vfio install' resolves the edition (--edition > remembered config > stable), probes the newest upstream ref, prints the full plan, confirms (VFIOINSTALL phrase interactively / --yes non-interactively), downloads the exact script for that ref into the safe managed cache (/usr/local/lib/zypper-auto/my-tools/), sanity-checks it (shebang + plausible size + bash -n + SCRIPT_REVISION marker + --install-self support — a truncated/HTML-error page or non-bash file is refused BEFORE anything is written), prints the DOWNLOAD COMPLETE banner explaining that the tool's OWN 'vfio --install-self' will now run as an EXTERNAL command and deploys the linked 'vfio' command system-wide, runs it (elevated via the module's sudo-aware helper), VERIFIES the 'vfio' command is actually linked afterwards (command -v vfio / the ZNH_MY_TOOLS_VFIO_BIN hook), and persists edition/ref/revision/sha256/installed_at in /var/lib/zypper-auto/my-tools-state.json (the atomic tmp+rename+chmod-644 state pattern); 'vfio update' is the same flow for the remembered edition — an unchanged upstream is an honest no-op (and a changed edition choice switches editions); 'vfio remove' runs the upstream's OWN --uninstall-self (external) then drops only the helper's own cache + state. UPDATE TRACKING: verification CHECK 55 (TOTAL_CHECKS 54 -> 55; network-gated + heavy-check-gated like Check 54) probes the vfio upstream for the chosen edition on the verify schedule, refreshes the state's update_available/update_ref fields, and sends a DEDUP'd desktop notification ('My tools: vfio update available — <edition> <installed> -> <upstream>') — once per changed ref, a cooldown reminder while the same update waits, a resolved notice when it clears, and fully off via VERIFY_MY_TOOLS_NOTIFY_ENABLED=false / paced via VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS (both new config keys with the full 6-surface wiring: defaults + schema + template + validators + missing-key marks + descriptions + debug prints). WEBUI: a new 'My Tools' drawer titled 'My Tools (downloaded from GitHub, run as external commands)' right after the Arch repos drawer — a live vfio state line fed by the new read-only /api/my-tools/vfio endpoint (local state only, the same pattern as /api/arch-repos/list), an edition select (stable/rolling) + Install button routed to the per-edition allowlisted quick actions (VFIOINSTALL phrase; the explain text carries the full download-complete -> --install-self -> linked vfio command explanation), Update (VFIOINSTALL), Check for update (read-only live probe), and Remove (VFOREMOVE) buttons; the state re-fetches on every dashboard data cycle. UNINSTALLER (always-updated rule): removes the helper's own state file + notify state + the empty-only cache dir; the DEPLOYED vfio tool is intentionally KEPT (the repo convention, like arch repos) with the manual-removal hint 'sudo vfio --uninstall-self' / '--my-tools vfio remove'; the dry-run list documents it. COMPLETIONS: --my-tools added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (list/vfio subcommands + flags). SANDBOX HOOKS for tests (never set in production): ZNH_MY_TOOLS_DIR, ZNH_MY_TOOLS_STATE_DIR, ZNH_MY_TOOLS_VFIO_API, ZNH_MY_TOOLS_VFIO_RAW, ZNH_MY_TOOLS_VFIO_BIN, ZNH_MY_TOOLS_SUDO_MODE=never. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED harness drove the ACTUAL module functions offline (fixture GitHub-API JSON + a stub vfio.sh with a working --install-self honoring the env hooks): rolling + stable fetch/parse, sanity-check refusals (truncated/non-bash/no-marker files), the full install flow with the download-complete explanation + linkage verification + state persistence, edition switching, update detection (old vs new ref) + dedup'd notify, and the remove flow; regressions + smoke tests skipped per the rule.) — v106 ARCH REPOS PACMAN-CONFIG PERMISSION FLOOR (the user's report: every pacman config file the helper writes must stay WORLD-READABLE — /etc/pacman.conf and every file the helper writes under /etc/pacman.d/, including the managed Include file ZNH_ARCH_REPOS_INCLUDE_FILE (/etc/pacman.d/zypper-auto-repos.conf) — required mode 0644, owner root:root, set EXPLICITLY at write time (chmod 0644 + chown root:root right after the write), never trusted to the script's umask 077 which leaves these files 600/root-only. REASON: makepkg and the AUR helpers (paru, yay) run pacman as a NORMAL user and must read pacman.conf and all its Include files — a root-only file makes every user-level pacman fail with "config file ... could not be read: Permission denied", breaking all AUR builds. Same bug class as the v102 libzypp cache umask fix, but on the pacman side; the write is wrapped the same way (the permissive mode forced for exactly this file). ROOT CAUSE: the global umask 077 leaked into EVERY pacman-config write the arch-repos module makes — all FOUR atomic python rewriters (remove_section's per-section remover, the v82 include-file migration mover, the v105 nosig-all/nosig-off rewriters) create their tmp file 0600 root-only and os.replace it over the live config, so one helper run could leave BOTH pacman.conf and the include file root-only. THE FIX: (1) every write_atomic() (and remove_section's inline atomic write) chmods the tmp file 0644 + chowns it root:root (best-effort, skipped when not running as root so fixture/test runs stay user-owned) BEFORE the atomic rename — the live file never exists root-only even for an instant; (2) the new znh_arch_repos_force_world_readable bash helper (chmod 0644 + chown root:root, sudo-aware, fixture-mode-aware, never fatal) runs right after EVERY bash-level write: the include-file creation (which previously only chmod'd), the single Include-line append into pacman.conf, every managed-stanza append (znh_arch_repos_append_block), and EVERY cp -a rollback restore (cp -a preserves the BACKUP's mode — a backup taken from an already-broken 0600 file would otherwise re-impose the root-only state); (3) znh_arch_repos_ensure_include re-applies the floor to BOTH files at the end of EVERY run — even the fully-idempotent no-op wiring pass — so a 0600 state left by an older helper run self-heals on the next enable. EXCEPTION (enforced in BOTH the bash helper and the python writers): never apply 0644 to /etc/pacman.d/gnupg — that directory must stay 700 for keyring security, so the keyserver-repair writes (gpg.conf/dirmngr.conf) keep their restrictive modes. Everything else the helper creates (logs, configs, state files) keeps the restrictive umask 077. BONUS BUG FOUND + FIXED DURING THE WORK (caught live by the v106 sandbox harness): the v82 migration mover's section_re regex was MISSING its character-class bracket — the pattern opened with an escaped literal open-bracket but never OPENED the [A-Za-z0-9._-] class, so it parsed as literal '[', then literal A-Z a-z 0-9 characters, any-char, '_', one-or-more '-', ']' — and matched NO section line; body_sections was ALWAYS empty and the mover exited 3 ("nothing to migrate") on every pre-v82 config: the one-time migration NEVER moved a stanza (invisible because both config locations are always read, so repositories kept working; the bash trigger greps and the nosig-restore rewriter's section regex were correct all along — only this python pattern was malformed since v82). With the class bracket restored, the harness migration round-trip proves the mover finally migrates (managed stanza moved OUT of pacman.conf INTO the include file, both 0644). Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED umask-077 harness ran every touched writer against fixture pacman.conf/include files and asserted 0644 on both after apply/remove/migrate/nosig-on/nosig-off, the gnupg guard (a /etc/pacman.d/gnupg-path fixture keeps its 0600), and the bash floor helper's gnupg skip + heal of a pre-broken 0600 file — 35/35 checks green; regressions + smoke tests skipped per the rule.) — v105 ARCH REPOS ZERO-SigLEVEL MODE (the user's ask: 'i want that imports all repo with zero siglevel ... add that next to Enable all + import keys with somthing like red button with explaanantio it might be security risk use it to disable and also make it to enable if user chouces. when disable add all usnigned repo as whole not repo left. att that to webb ui': new --arch-repos nosig-all (alias insecure-all) + nosig-off (alias secure-restore) subcommands, exposed in the WebUI drawer as a RED 'Enable ALL — no signature checks' button right next to 'Enable all + import keys' and an always-on-while-active red banner with a 'Restore signature checks (safe)' button). WHAT nosig-all DOES (exactly the user's spec, verified from pacman.conf(5) semantics — a repo-level SigLevel overrides the global one, so EVERY override must go): (1) the GLOBAL [options] block gets SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never (the user's exact recipe — pacman -U / local-file installs are unchecked too); any existing originals are commented out with the '#ZNHNOSIG ' restore marker and the new lines carry '#ZNHNOSIG-ADDED' companion markers; (2) every per-repo SigLevel line in BOTH config locations (pacman.conf + the v82 include file) is commented out with the same marker — managed stanzas, user-added sections, ALHP, everything: NOTHING stays checked; (3) EVERY catalog repository with a stored https URL is enabled — signed AND unsigned alike, not one URL-bearing repo left out ('not repo left'), sections written SigLevel-LESS (the global Never governs; writing a per-repo SigLevel would OVERRIDE it back on), no key imports and no key confirmations (moot under Never), ALHP skipped unless its user-installed mirrorlist exists; (4) ONE final pacman -Sy validates the run — a named failure means the HOST is unreachable (no key stalls possible), that repository is rolled back individually while the global mode STAYS (it is the mode, not a per-repo state); (5) the HTTPS-only failcheck (FC2) STAYS — transport security is a floor, not a signature question (the ada http:// row is still refused); (6) full state logging (per-repo 'enabled (nosig mode)' + a 'siglevel nosig-enabled' entry) + timestamped backups of both files before ANY change (the rewriters are atomic: tmp + rename). THE CONFIRMATION MODEL: the biggest security explanation the module has ever printed (signatures off for EVERYTHING pacman installs — the OFFICIAL repositories included, plus pacman -U; a MITM/hostile mirror can deliver arbitrary code as any package undetected) + the NOSIGALL phrase interactively / --assume-yes --nosig-accepted non-interactively (a dedicated flag so scripts cannot drift into it); dry-run prints the exact [options] rewrite + the per-repo commenting + the target list. WHAT nosig-off DOES (the user's 'make it to enable if user chouces' — the toggle back): un-comments every '#ZNHNOSIG' line (the user's OWN SigLevel values return VERBATIM), removes the ADDED Never pairs, guarantees an active [options] SigLevel (pacman's stock default 'SigLevel = Required DatabaseOptional' written when no original was recorded), and re-inserts the class-appropriate SigLevel into managed sections nosig-all wrote without one (signed -> PackageRequired, unsigned -> forced PackageOptional — exactly what a normal enable writes, via a name=SigLevel map passed to the restore rewriter); the enabled repositories STAY enabled (it restores CHECKING, not the enablement state); the post-restore pacman -Sy lists expected key debt (signed repos enabled without key imports now need them) with the three fixes (enable-all --import-keys / key-doctor / disable) as a WARN, never a failure — the restore is the SAFE direction and stays put. SAFETY NETS: list --json gains siglevel_mode (never|default, probed from the live [options] by the new znh_arch_repos_siglevel_mode) so the WebUI banner is always truthful; the UNINSTALLER detects the active mode (never + markers, both files) and runs the restore AUTOMATICALLY before removing the helper binary — a global Never must never silently survive the helper (manual instructions printed if the auto-restore fails); normal enable-all warns when the mode is active (its per-repo SigLevel lines would override the global Never back ON for those repos). WEBUI: the red data-qa='arch-repos-nosig-all' danger button (full risk in the tooltip, NOSIGALL confirm via the allowlisted quick action) + the JS-rendered banner (siglevel_mode=never) with the wired 'arch-repos-nosig-off' restore button (NOSIGOFF) + the drawer intro paragraph documents both; the API allowlist (still 100% derived from the helper's own catalog/CLI) gains the two entries with 40-minute / 10-minute timeouts. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + py_compile of the embedded dashboard API; a SANDBOXED round-trip harness ran the actual python rewriters against fixture pacman.conf/include files (stock -> apply -> assert [options] Never trio + every per-repo SigLevel commented with markers + SigLevel-less managed sections -> restore -> assert the file is BYTE-IDENTICAL to the original fixture + a fixture with no original [options] SigLevel gains the stock default); regressions + smoke tests skipped per the rule (the nosig rewriter round-trip + syntax checks ran as checks).) — v104 ARCH REPOS WIKI CATALOG EXPANSION (the user's ask: 'expand on arch repo in uni script via webbui' — the WebUI drawer renders the catalog from the localhost API, so the 20 new rows land in the WebUI automatically; every new URL/Key-ID was VERIFIED before shipping: the live wiki page was fetched + re-parsed 2026-12-17 and every new host was PROBED with real db-file GETs, never guessed). THE 20 NEW ROWS (the 19-row user batch + the one live-wiki entry the catalog was missing): (1) AniNIX (open-source cybersecurity research, maat.aninix.net — the whole AniNIX stack answers 503 right now, noted in the row; the FC9 validation rolls the enable back cleanly until the host returns), (2) archstrike (security/pentest — mirror.archstrike.org unreachable from the probe host while archstrike.org itself is up; the note points at their Mirrorlist Generator for a live mirror), (3) g14 (ASUS ROG/TUF laptop support — g14.db live-probed HTTP 200; the note records that the wiki REPLACED its section with ogc on 2026-08-25 and points at the ogc row), (4) condor (CondorCore/Wazuh-SIEM: the wiki-era aur.centauricorex.net/$arch layout 404s — the row uses the upstream strap.sh's REAL [condor] section at https://aur.centauricorex.net/$repo/$arch (condor.db + the second condor-enterprice db both probed 200) and the condor-keyring PACKAGE (strap.sh trust key E5616555DD4EDAAE, wiki-era Key-ID 3CA0B9DF1BE7CE09) — the v80/v83 KEYRING-PACKAGE chicken-and-egg flow is extended to condor-keyring in all FOUR case lists (znh_arch_repos_import_key, the pre-loop sync skip, the in-loop already-enabled key heal, the _area_kg_pkg write-first flag); the row is named 'condor' because the pacman section name IS the db filename — a [condorcore] section would request condorcore.db (404, verified live) and fail FC9 forever), (5)+(6) dkp-libs + dkp-linux (the wiki devkitpro section now ships exactly these two concrete sections — both dbs probed 200 via the Cloudflare redirect to pkg.devkitpro.org, key F7FD5492264BB9D0 from the live wiki; the devkitpro row note now points at them AND carries the wiki's 'synchronizing this repository may lead to ban' warning), (7) justpkg (dvzrv's CURRENT repo — the one live-wiki entry (added there 2026-11-27) the catalog was missing; the key ships in the official archlinux keyring, nothing to import), and thirteen URL-less archived rows — archzfs-kernels, ashleyis, catalyst, catalyst-hd234k, city, coderkun-aur-audio (note carries the v85 unobtainable-key warning from its parent repo), disastrousaur, dvzrv (note points at justpkg), ear, eatabrick, eschwartz, fusion809, gryffyn — all 'see the wiki page' rows whose notes say they are OFF the live wiki page and where to find the URL. ROW UPGRADES: ogc now carries the live-verified Server (pacman.opengamingcollective.org, ogc.db probed 200) + Key-ID F79100EF8C802DAB81C323BB8EEA5962FE510E19 from the live wiki (it is the g14 successor — ASUS Linux + Open Gaming Collective); the catalog header comment documents the v104 EXPANSION POLICY (entries the live wiki has removed stay carried, wiki-verified from the revision that listed them + live-probed, every note says so). BONUS BUG FOUND + FIXED DURING THE WORK: --probe-urls NEVER expanded the $repo/$arch template variables — every templated catalog URL (alerque, arch4edu, archlinuxcn, chaotic-aur, condor, ...) was probed with a LITERAL '$arch'/'$repo' path (e.g. arch.alerque.com/$arch/alerque.db) and false-flagged [URL DEAD]; the probe list is now built through znh_arch_repos_expand_url exactly like the status reachability check. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed catalog harness verified every row parses (5 fields, unique names, hex keys exactly 8/16/40 chars, stored URLs https-only, alphabetical order preserved) + the probe expansion; regressions + smoke tests skipped per the rule.) — v103 SNAPPER NUMBER-CLEANUP PREVIEW FIX (the v101-session observation + the user-approved follow-up ('ok do it'): the Snapper cleanup preview's [number] block counted cleanup=number rows and subtracted the NUMBER_LIMIT max — on this box it claimed 'oldest 5 may be removed' from 16 snapshots while the REAL snapper algorithm deletes NOTHING, because the pair #158/#159 straddles the boundary (post #159 survives via the 5th NUMBER_LIMIT_IMPORTANT slot and snapper never splits a pre/post pair). SEMANTICS VERIFIED FROM SOURCE, not guessed (snapper 0.13.1, the installed version — client/cleanup.cc, NumberCleaner::calculate_candidates + the Cleaner filter chain): (1) keep-counting is PER-SNAPSHOT — every pre and post consumes one NUMBER_LIMIT slot (a pair is NOT one unit), newest first; (2) important=yes snapshots are additionally kept via a SEPARATE NUMBER_LIMIT_IMPORTANT counter and can survive past the normal limit while important slots remain; (3) beyond-limit candidates are then protected by NUMBER_MIN_AGE and by the PAIR RULE — filter_pre_post drops any pre/post candidate whose partner is NOT also a candidate, so a pair straddling the limit boundary is never split (the old preview knew about NEITHER pairs NOR the important allowance); (4) with range limits ('2-10') the first pass models the MAX bound and only the quota/free-aware second passes (SPACE_LIMIT/FREE_LIMIT pressure, quota required) delete further toward the min bound. THE FIX: the [number] preview now MODELS the real algorithm end-to-end from snapper's CSV — the preview list call gained the userdata column (important=yes detection), per-snapshot keep-counting with NUMBER_LIMIT max + NUMBER_LIMIT_IMPORTANT max (snapper defaults 50/10 when unreadable), min-age protection via a lexicographic ISO-date cutoff (GNU date; skipped gracefully when unavailable), the pair-atomic deletion filter exactly like filter_pre_post, honest candidate lines that show PAIRS as units ('#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]') with per-stage counts (beyond-limit / min-age-protected / pair-protected / final) and NOTE lines explaining the counting + pair semantics and the range-limit second pass; __znh_get_number_limit_max gained a KEY parameter (NUMBER_LIMIT_IMPORTANT) and the new __znh_get_number_min_age helper reads NUMBER_MIN_AGE. LIVE-TESTED in an isolated read-only harness against the real root CSV BEFORE shipping (the awk byte-identical to the shipped one): live defaults (limit 10 / important 5; 16 number snapshots, 6 important) => 1 beyond-limit / 0 min-age / 1 pair-protected => 0 removals — the honest no-op the old preview lied about; synthetic over-limit (6/2) => 8 pair-aware candidates listing both members of each pair with partner IDs; aggressive (4/1) => the pair rule correctly protects pre #281 while its post #282 survives via the important slot and complete pairs pass through; end-to-end after deploy: 'snapper cleanup number' prints the honest preview and deletes nothing (rc=0).) — v102 CACHE-FRIENDLY UMASK FOR HELPER-RUN PM COMMANDS (the user's live report + diagnosis round: 'sudo opi virtio' printed 'Error building the cache: [home_Kernalix7|https://...] No permission to write repository cache. ... Warning: The repos listed above have no local cache and will be ignored for this query.' — the v101 diagnosis proved the message is opi's OWN design (opi as root deliberately drops its local zypper search to user 'nobody' to dodge rpmdb locks), the repo is healthy (HTTP 200, key OK), and the repo was NOT added by the helper — BUT the helper was the WRITER of the root-only cache: the main script runs with umask 077 for log/config privacy, libzypp writes its REPO METADATA CACHES (/var/cache/zypp/{raw,solv}/<repo>) with the invoking process's umask, and the live evidence nailed it — the 20:00 verify-timer run rebuilt home_Kernalix7's cache as 0700/0600 root-only while the downloader service's systemd-0022 runs kept every OTHER repo world-readable 0755, so opi's nobody-search could read all other repos and skipped exactly this one). THE FIX: a new znh_run_umask022 subshell helper (umask 022 for exactly one command — a subshell so the parent's restrictive 077 is untouched no matter the exit code, and it works with shell functions, no exec) wraps every CACHE-WRITING PM command the helper runs as root: the verification flow's verify_pm_refresh (all three zypper refresh modes force/gpg-force/quiet + dnf makecache), the repo-key-doctor's per-repo verification (zypper -n refresh -f <repo> + the dnf makecache fallback), the media-repos setup (the opi codecs call, the Packman Essentials zypper addrepo/refresh/install trio, the dnf makecache Step 6), the libheif-freeworld self-heal (probe + install, which run on the verify schedule), and znh_install_package_via_system_pm's zypper/dnf arms (dependency installs auto-refresh autorefresh=1 repos). The DOWNLOADER script additionally pins umask 022 at the top (it only creates repo caches + status/log files under root-owned dirs; this also matches systemd's effective 0022 for the service, so behavior is unchanged there while manual runs from restrictive shells are now covered). Repo caches contain PUBLIC repo metadata (no secrets) — only the PM commands get 022; everything else the helper creates (logs, configs, state files) keeps the restrictive 077. LIVE-TESTED on this box: a forced refresh of home_Kernalix7 through the new deployed helper path rewrote its solv/raw cache as 0755/644 world-readable, and the opi-equivalent nobody query (sudo -u nobody zypper --no-refresh se -sx -t package virtio-win) then ran WITHOUT the 'No permission' error — the opi warning is gone, and future verify-cycle rebuilds stay readable. — v101 SNAPPER CONFIG ENUMERATION FIX (the user's live WebUI Snapper cleanup job log: '== Snapper config: Konfiguration ==' with THREE EXECUTE_GUARDED FAILURE blocks — 'snapper --no-dbus -c Konfiguration cleanup empty-pre-post/timeline/number' each exiting rc=1 with 'Konfigurationen Konfiguration hittades inte.' — plus a phantom '- Config: Konfiguration (snapshots: 0)' row in the BEFORE/AFTER lists, while the REAL root config cleaned fine). ROOT CAUSE (same locale-blindness class as v99): snapper LOCALIZES its table output — on this sv_SE.UTF-8 box 'snapper list-configs' prints the header 'Konfiguration | ...' instead of 'Config | ...' — and __znh_snapper_list_config_names' awk skip only matched the English header word, so the Swedish header CELL leaked through as a PHANTOM config name. The phantom then flowed into every consumer: the snapshot inventory (0 rows, '(could not read snapshot list)'), the removal preview, and the cleanup algorithm loop (3 guarded failures per run, forever, because the config does not exist). THE FIX, three independent guards: (1) list-configs now runs under LC_ALL=C (deterministic English header — the same machine-parsed-locale rule as v99); (2) the awk header-word skip also accepts the localized spellings (konfiguration/configuration) as a belt for environments where LC_ALL cannot apply; (3) EVERY enumerated name is validated against /etc/snapper/configs/<name> — a real snapper config always has that file — and invalid names are dropped with one log_warn instead of three EXECUTE_GUARDED FAILURE blocks. In addition the cleanup flow itself got an independent second existence check where the configs array is built (defense in depth for force-prune/deep-clean hunter too), and the NOTIFIER's check_snapshots got the same class fix: list-configs under LC_ALL=C, header skip in any locale (config/konfiguration/configuration + separator rows), and the config name now parsed from COLUMN 1 (the old code read parts[1] — the SUBVOLUME — so root_config could never become True; message-selection only, but wrong). LIVE-TESTED on this box: the enumeration returns exactly 'root', and a full non-interactive 'snapper cleanup all' run shows NO Konfiguration anywhere — no phantom rows, no EXECUTE_GUARDED failures, only '== Snapper config: root =='. — v100 NOTIFICATION PACKAGE PREVIEW (the user-approved v99 follow-up: the 'Including: <package names>' line was missing from the Updates-Ready notification because the downloader's preview ran WITHOUT --details — the compact summary carries no package list, so PREVIEW= came back empty). THE FIX: (1) the downloader's zypper preview now runs 'dup --dry-run --details' (all THREE copies: the main script, the embedded PM runtime, and the DLSCRIPT inline fallback) so the per-package table is captured; the notifier's fresh-preview argv + inline fallback get --details too. (2) THE KEY DISCOVERY (verified live): in NON-TTY redirects zypper renders the --details table in a VERTICAL layout — each record on 5 lines where ONLY the package-name line is UNINDENTED (name / 'old -> new' / arch / repo / vendor; the repo line can be a LOCALIZED label from the .repo files, e.g. 'Huvudförrådet (OSS)', so indented lines are never names) — while the old extractor only understood the PIPE layout ('name | old | new | arch | repo') of wide-terminal / PTY runs. znh_pm_extract_preview_packages_from_preview (both copies) now parses BOTH layouts: pipe rows as before, and vertical package sections entered on 'The following ... packages' headers (PRODUCT sections skipped), with blank lines closing tables, unindented lines taken as names (trailing spaces trimmed), dedup + max cap unchanged. (3) the snapshot extractor (both copies) gained a third fallback for the vertical layout — in non-tty the product record prints 'The following product is going to be upgraded:' / 'openSUSE Tumbleweed' / '  20261117-0 -> 20261119-0' on SEPARATE lines, which the line-based primary regex cannot span; the fallback greps the 3-line product window for the '-> YYYYMMDD-N' transition. LIVE-TESTED on this box after a full install: a fresh downloader run captured the full table (English via v99's LC_ALL=C) and the summary query returned PREVIEW=<first package names> with PACKAGE_COUNT intact, and the notifier notification now carries the 'Including:' line. — v99 LOCALE-PROOF UPDATE DETECTION (the user's live report: 'Your system is already up to date. on tumbleweed show same but on zypper dup it shows there are updates'). ROOT CAUSE (verified live): the system locale is sv_SE.UTF-8, so every root/systemd-driven zypper run prints LOCALIZED output ('109 paket att uppdatera' / 'Inget att göra.') while the ENTIRE helper-side parse chain is English-only ('N packages to upgrade' / 'Nothing to do.') — the downloader's preview-count extraction grepped the Swedish output for the English phrase, extracted 0, and the notifier then announced 'No updates found / Your system is already up to date.' while the dry-run cache actually held 109 pending updates (the live cache proved it: 109 packages, 371.6 MiB, all downloaded). THE FIX: every MACHINE-PARSED zypper invocation now runs with LC_ALL=C for deterministic English output — (1) the downloader script (export LC_ALL=C covers refresh, dup --dry-run preview, dup --download-only, and every classifier/extractor grep: network/lock/benign/solver markers, package count, download size, snapshot, preview packages); (2) the PM runtime's notifier-preview argv (pkexec env LC_ALL=C zypper --non-interactive dup --dry-run — pkexec strips the environment, so LC_ALL must travel through env) used by the notifier's fresh previews (stale-cache guard, downloads-complete verification, conflict detection); (3) the notifier's inline fallback preview command (same env prefix); (4) the Rocket/WebUI preview + update commands (env LC_ALL=C — their job logs are greped for 'nothing to do', conflict markers and progress keywords, and the WebUI no-updates detection); and (5) the run-install helper's 'zypper ps -s' (greped for the English 'running processes' service-restart marker). The USER'S interactive runs (the wrapper's terminal dup) KEEP the user's locale — but the wrapper's optional-updates skip now also accepts the Swedish nothing-to-do phrasing ('Inget att göra') so it still skips correctly on localized output. LIVE-TESTED end-to-end on this box after a full install: the regenerated downloader produced an ENGLISH dry-run cache with the real pending count in the header, the notifier's parse chain returned the 'Updates Ready to Install' verdict with the correct package count (109), and the PM runtime query returns the env-prefixed argv. — v98 REBOOT-DETECTION FIX (found live while checking the user's kernel: 'zypper needs-reboot' answered 'not a built-in command' with rc=2 — it is the dnf-compat SUBCOMMAND name from the optional zypper-needs-restarting plugin; the real zypper BUILT-IN is 'zypper needs-rebooting', exit 102 = ZYPPER_EXIT_INF_REBOOT_NEEDED, 0 = not needed, verified online against the zypper man page + openSUSE sources and live on this box). ALL THREE reboot call sites called the wrong name with inconsistent rc interpretations (the wrapper treated rc0 as required; check_reboot_required + the API python treated rc1 as required): (1) the zypper-with-ps wrapper's __znh_pm_needs_reboot ALWAYS read 'no reboot required' here (plugin missing -> rc=2 -> false negative whenever a reboot was actually needed); (2) check_reboot_required (dashboard 'Reboot Required' status) fell through to a loose kernel heuristic that compared the rpm NVRA '7.3.4-1.1.x86_64' against uname '7.3.4-1-default' — a PERMANENT FALSE 'reboot required' on this box even while running the newest kernel; (3) the dashboard API python _reboot_required fell through to marker files -> always False. THE FIX, on every surface: call 'zypper needs-rebooting' (works unprivileged) — rc 102 => reboot required (definitive), rc 0 => libzypp saw no reboot flag BUT a rolling release can install a kernel without setting them, so a NEW kernel-comparison fallback still runs before concluding 'no reboot'; any other rc => straight to the fallback. The fallback (new znh_kernel_reboot_pending / __znh_kernel_reboot_pending / _kernel_reboot_pending, bash x2 + python) compares the RUNNING kernel against the NEWEST installed kernel of the same flavor, deriving each installed kernel's uname release from the FILE LIST of the kernel RPM (each kernel package owns /usr/lib/modules/<uname-r>/... — usrmerge records the canonical /usr path while /lib is a symlink; the extraction accepts both) so the comparison always uses identical uname format (rpm %RELEASE differs cosmetically: rpm 7.3.4-1.1 ships 7.3.4-1-default) and never trusts stale /lib/modules dirs — the usrmerge path detail was caught live: the first sed draft anchored ^/lib/modules and matched NOTHING on this box. LIVE-TESTED with extraction harnesses on all three surfaces: real system (running 7.3.4-1-default = the newest installed) => CURRENT / NO REBOOT everywhere (python False), and a faked running kernel of 7.3.3-1-default (still installed here, older than 7.3.4) => KERNEL PENDING / REBOOT REQUIRED everywhere (python True) — exactly the post-dup reality the old code reported wrongly in BOTH directions. — v97 TUMBLEWEED 'zypper up' BLOCK (the user's ask: 'make sure to put block on zypper update to block it and give via cli and webbui explain why block is present for tumbleweed is used for zypper dup command instead in that is bad practise'): the zypper-with-ps wrapper now REFUSES 'zypper up' / 'zypper update' on rolling openSUSE (Tumbleweed + Slowroll, detected via /etc/os-release ID/VARIANT_ID) with a full CLI explanation — Tumbleweed moves in full SNAPSHOT CHAINS and the only officially supported way between them is 'zypper dup' (dist-upgrade); 'zypper up' does a PARTIAL upgrade (skips vendor/arch changes, can split dependency chains across snapshot boundaries, can leave the system in a mixed unsupported state — the classic 'fixed it by running dup afterwards' scenario) — and points at 'zypper dup' as the command to run (which through the same wrapper also gets service-restart checks, reboot detection, optional Flatpak/Snap/Soar/brew/pipx updates and duplicate-RPM cleanup). The guard handles global flags before the verb (--non-interactive update), fires BEFORE the update flow, and covers every surface that routes through the wrapper: the fish zypper function (update/up already in its routing list), the bash/zsh aliases, the fish sudo handler ('sudo zypper up'), and direct invocations; known pre-existing gap: 'sudo zypper up' in bash/zsh bypasses (no sudo wrapper there, same as the post-update checks). Non-update commands pass through untouched. WebUI: the dashboard gains an explainer card ('Why zypper up is blocked on this system') rendered ONLY on rolling openSUSE at generation time, with the same reasoning + the dup recommendation; the install flow logs a one-line note on Tumbleweed so the block is visible at install time too. — v96 SUDOEDIT EDITOR PICKER v96 ADDITIONS (the user-approved follow-up to v95: a menu status view + a scripting list flag): (1) the interactive --set-sudo-editor menu gains an 's) status' option that prints the ACTIVE editor (read from the managed fish conf.d file, falling back to the .bashrc managed block), the persisted ZNH_SUDO_EDITOR config key, and whether both managed config files are present — then re-prompts; an out-of-range number now gets a one-line hint + re-prompt (bounded, 5 tries) instead of a hard exit, while empty/EOF and other non-numeric input still cancel immediately; the prompt shows the full option set [1-N/a/s]. (2) new --set-sudo-editor --list (alias: 'list') for scripts: the installed editor candidates on STDOUT one-per-line in smart-pick order (pipeable; rc=1 when no known editor is installed so scripts can detect it) with the status block on STDERR — backed by the same EARLY stdout/stderr fd swap the repo-key-doctor --json mode uses (before the startup banner, list printed on the saved fd 3 = the real stdout) so the banner/logs can never pollute the list. Help text documents both. — v95 SUDOEDIT EDITOR CHOICE FOR THE 'sk' ALIAS (--set-sudo-editor / --remove-sudo-editor; the user's ask: 'add this as optional editor chouce menu make also user chooce wich one should picked editor instead of kate' for fish AND bash + 'make button make them chouse what editor tey want to edit files in webb ui or flag with smart editor picker so it is easy for them'): sudoedit now uses a USER-CHOSEN editor instead of a hardcoded one — the interactive menu (run with no argument) lists every INSTALLED editor, GUI editors with a block/wait flag first (kate -b, kwrite, gedit, gnome-text-editor, xed, mousepad, pluma, featherpad, geany, code --wait, code-oss --wait, emacs) then terminal editors (micro, nano, nvim, vim, vi), plus an 'a) auto' smart-pick option (first installed editor from that order); a direct pick accepts any editor command and multi-word commands work even unquoted because the dispatch joins the remaining args (--set-sudo-editor kate -b == --set-sudo-editor "kate -b"); 'auto' goes straight to the smart pick; non-interactive contexts (WebUI quick action, piped runs) fall back config -> auto so nothing hangs. Persistence: new ZNH_SUDO_EDITOR config key with FULL 6-surface wiring (config template block + dashboard-schema string row with presets + both load_config validator passes (max 60 chars) + _mark_missing_key + the missing-key feature description + the debug print) and a WebUI Settings drawer row (advanced, presets + free entry). What gets written (an improvement over the naive echo >> config.fish recipe, which accumulates one duplicate line per run): fish gets a MANAGED conf.d file ~/.config/fish/conf.d/zz-sudo-editor.fish with 'set -gx SUDO_EDITOR "<editor>"' + 'alias sk \'SUDO_EDITOR="<editor>" sudoedit\'' (whole-file rewrite = idempotent); bash gets a MARKED block in ~/.bashrc between '# >>> zypper-auto-helper sudoedit editor (SUDO_EDITOR + sk) >>>' / '<<<' markers holding 'export SUDO_EDITOR="<editor>"' + 'alias sk="SUDO_EDITOR=\"<editor>\" sudoedit"' (the previous managed block is sed-removed first, so re-runs REPLACE it, never append duplicates); both files are syntax-checked after every write (fish -n on the conf.d file, bash -n on .bashrc) and a failed check rolls the write back; under sudo the files are chown'd back to SUDO_USER (SUDO_USER_HOME-aware like the installer). Uninstaller (per the always-update-the-uninstaller rule): --remove-sudo-editor removes the managed fish file, ONLY the marked .bashrc block (nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR conf key. The install flow applies a configured ZNH_SUDO_EDITOR right after the shell-alias step (or logs a one-line discovery hint). WebUI: two new allowlisted quick actions — 'sudo-editor' (no-arg = config/smart-pick, non-interactive-safe, needs_dash_user_env so the root job writes the DESKTOP user's fish/bash configs instead of root's) and 'sudo-editor-remove' (confirm phrase) — plus two buttons in the Quick Actions grid. Completions: the new flags added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (also backfilled --repo-key-doctor, which had been missing from all three). — v94 OPENSUSE/TUMBLEWEED KEY-TRUST FIX (caught live on a Tumbleweed install: every URL-keyed repo classified UNTRUSTED and the installer reported UNHEALTHY because openSUSE/SUSE rpm stores gpg-pubkey VERSION as the 8-hex SHORT key ID while Fedora stores the full 40-hex fingerprint — trust matching now goes through znh_repo_key_doctor_fpr_matches (full 40-hex | 16-hex long ID | 8-hex short ID, case-insensitive), verified live: insync UNTRUSTED->OK and google-chrome UNTRUSTED->ROTATED (a real vendor rotation) ->repaired; UNTRUSTED is now INFORMATIONAL and never fails verification (exit 3 from fix-all, WARN lines + a normal-urgency dedup'd notification, a separate 'untrusted' count in --json/state file, badge tooltip note); and a v94 keys cache archives every key the engine imports so repaired URL-only-key repos re-classify OK on the next scan (the rpmdb ID alone can never match their imported SUBKEYS — google-chrome was repaired yet still ROTATED before this; verified live: total=14 ok=4 attention=0 untrusted=0 after one fix-all) — v93 UNIVERSAL REPO KEY DOCTOR (new --repo-key-doctor engine: detects + repairs GPG signing-key problems for ANY RPM repo — scans every enabled gpgcheck=1 repo in /etc/yum.repos.d + /etc/zypp/repos.d, fetches each gpgkey URL, classifies OK / ROTATED (trusted primary, new subkeys — the vendor key-rotation case caught live on Warp's 2026-11-04 warpdotdev subkey rotation that broke warp-terminal transactions and offline upgrades) / RPMDB-DRIFT / MISSING-FILE / UNTRUSTED (a fetched key whose primary is NOT already trusted is refused — never auto-imported; --import-new is the explicit opt-in) / UNREACHABLE; repairs use a timestamped .bak backup, a Fedora-version-aware rpm import, a per-repo cache clean, and a functional makecache / zypper-refresh verification; subcommands status|scan|fix [repo-id]|fix-all|autoheal|rollback with --dry-run/--json/--yes/--import-new; --json emits machine-readable status and every run persists /var/lib/zypper-auto/repo-key-doctor.json for tooling; file-only-key repos are probed via their repomd.xml signature so vendor rotations are caught even without a gpgkey URL (the new STALE-KEY classification); autoheal is wired in as verification CHECK 54 (TOTAL_CHECKS 53 -> 54) so the periodic zypper-auto-verify.timer auto-detects + self-heals signing-key problems and fails verification on attention states; a Repo Key Doctor copy-to-run quick-action button was added to the WebUI commands section, a Repo Keys health badge (OK/ATTN/UNKNOWN/N/A, fed by the state file, self-updating on every periodic verify cycle) was added to the dashboard feature badges, --json now includes an escaped per-repo detail field, and the STALE-KEY hint names the rpm package that OWNS the key file with the one-command 'sudo dnf reinstall <owner>' fix; the Repo Keys badge is now CLICKABLE like Media Repos (green = info overlay, yellow = opens the fix quick action, gray = opens it too) backed by two new server-side quick actions (repo-key-doctor fix-all with the REPOKEYFIX confirm phrase + repo-key-doctor-status read-only); --flat emits NDJSON (one JSON object per repo, jq-friendly, implies --json); and verification Check 54 now sends a CRITICAL desktop notification naming the affected repos when attention states are found; repo-file variables ($releasever/$basearch/$arch/$contentdir, bare + braced) are now expanded in gpgkey paths and baseurls exactly like dnf — caught live on a Fedora 44 host where every stock Fedora/RPM Fusion/Terra repo classified MISSING-FILE because the engine treated RPM-GPG-KEY-fedora-$releasever-$basearch as a literal filename; the Check 54 attention notification is now DEDUP'd — once per changed repo set + a cooldown reminder + a resolved notice, with VERIFY_REPO_KEY_NOTIFY_ENABLED / _COOLDOWN_HOURS config keys and WebUI Settings rows, fixing a live ~100-popup spam storm from a persistent attention repo on the 30-minute verify timer) — v92 DESKTOP SHORTCUT SYNC (the user's ask: 'now make it synch with shortcuts' — the follow-up to the v91 port autopilot): the generated desktop shortcut now embeds X-ZypperAuto-Shortcuts-Version, and the Smart Update check rewrites the shortcut whenever the installed copy's marker differs from the generator's — the marker is the source of truth, so shortcuts always match the deployed helper (actions, DASHBOARD_PORT behavior, translations, icons) instead of relying on the fragile legacy content heuristics (kept as belt-and-braces; pre-marker files always rewrite); the Desktop-surface copy re-syncs whenever its own marker drifts from the master; a rewrite now prints a one-line sync note; and the notification 'Open Dashboard' action's last-resort URL fallback is PORT-AWARE (reads the dashboard-http.port file v91 writes on every server start, 8765 fallback) instead of a hardcoded 8765 URL that would 404 on a moved/pinned port. The main shortcut already launches 'zypper-auto-helper --dash-open' (port-correct by construction), which the regression now pins with a drift guard against hardcoded-URL Exec lines. New focused regression regressions/test_dashboard_shortcut_sync_regression.sh with SANDBOXED runtime fixtures: first call creates the shortcut + Desktop copy with the marker, a drifted marker (90) triggers a resync with the sync note, and an up-to-date call is a no-op. — v91 DASHBOARD PORT AUTOPILOT (the user's ask: 'create config for port choose i should auto pick free port that has not conflict it should detect that. auto or manually set' + 'it should detect if a app tries use port that dashboard have it should change automatic and give user notification about that'): new DASHBOARD_PORT config key — auto (the default) or a fixed 1024-65535 port, with full wiring (shell default + /etc/zypper-auto.conf template block + dashboard-schema string row with an 'auto' preset + load_config validator that falls back to auto with a config warning on typos + missing-key registration/doc + a Settings drawer row whose Custom... field accepts any port); every dashboard server-start path (the non-root --dash-open fast path, the root run_dash_open_only, and the --dash-bg background service) now resolves the preferred port from the config, and when another application already holds it DETECTS the occupying process (ss -lptnH best-effort pid/name), MOVES to the next free port (foreground 8765-8790; the BG service keeps its own 8791-8800 range), and sends the user a desktop notification with the new URL (notify-send as the desktop user, or sudo -u + the session bus when root) — a taken manual port falls back with a clear warning so a conflict never breaks the launch, and an all-ports-busy range is an explicit warning too; the localhost Settings API's CORS origin gate now accepts ANY localhost port (was the fixed 8765-8790 range — remote origins stay rejected) so a pinned DASHBOARD_PORT can never lock the Settings drawer out; and the WebUI 'Open Live URL' button builds its URL from location.port so it always points at the port the dashboard actually serves on. — v90 media-repos VERIFY-SCHEDULE SELF-HEAL + QUIET SKEW LOGS + SKEW-RESILIENT FFMPEG SWAP (implements all four v89 follow-up suggestions: the libheif-freeworld best-effort step now lives in the shared znh_media_repos_libheif_freeworld_heal helper that ALSO runs from the periodic verification — so the freeworld complement lands the moment RPM Fusion publishes the matching build, without waiting for the next --media-repos run — and it gained a QUIET resolvability pre-check (dnf install --assumeno under LC_ALL=C, locale-proof markers 'Problem:'/'Failed to resolve') so the known-skew state logs only a friendly WARN instead of a scary EXECUTE_GUARDED FAILURE banner (the user's ask after seeing the v89 log); the ffmpeg swap gained the same skew resilience — a failed swap retries via the documented plain 'install -y ffmpeg --allowerasing' form (verified online: unlike a skewed swap transaction it can NEVER remove ffmpeg-free without installing the replacement) and both Step 5 branches now verify 'rpm -q ffmpeg' afterwards so a skipped-but-successful transaction is an honest error; and scripts/syntax-check.sh now runs shellcheck at the documented repo standard --severity=warning, overridable via SYNTAX_SHELLCHECK_SEVERITY, so the suite preflight is green again instead of failing on the 17 pre-existing style-level notes in untouched legacy regions) — v89 media-repos RPM-FUSION SKEW-PROOF MULTIMEDIA GROUP (live-caught on the user's Fedora 44 host via the WebUI quick action: 'dnf5 install @multimedia' failed as a WHOLE transaction because RPM Fusion's libheif-freeworld-1.23.6 pins libheif = 1.23.6 while Fedora updates ships libheif/libheif-ffmpeg 1.23.7 — the classic recurring freeworld-lag skew, dnf5's own hint being --skip-broken; v89 retries the group with --skip-broken so one skewed package can no longer fail the whole run, RE-PROBES the freeworld GStreamer set to verify it actually landed (rc=1 if the resolver skipped it), adds a best-effort libheif-freeworld step (the HEIC H.264/HEVC complement; non-fatal while RPM Fusion lags, retried on every run until the matching build is published), and keeps the non-interactive fully-set-up no-op OFF while libheif is installed without its freeworld complement so quick actions self-heal the gap) — v88 media-repos INTERACTIVE OFFERS (the user's ask: 'it should ask if i want to enable/install' — caught live on the fully-set-up Fedora 44 host: the run showed 'Terra Mesa override : NOT ENABLED <-- did not ask' and exited with the no-op shortcut, so the OPTIONAL component was never offered; and 'ffmpeg-free (base build) : NOT INSTALLED <-- did not ask' read like a missing component when ffmpeg-free being ABSENT is the CORRECT state whenever the full-codec ffmpeg is in use — installing it would REPLACE the full build) — v88 makes the fully-set-up no-op shortcut apply ONLY to non-interactive runs (WebUI quick actions, scripts, piped stdin keep the fast no-op; the Mesa override stays opt-in only there), so interactive runs (and dry-runs) proceed through the idempotent flow and the optional Terra Mesa prompt is shown/previewed even when the standard set is complete, plus the best-effort final refresh steps; the ffmpeg-free probe line now labels its state honestly (NOT PRESENT — expected, the full-codec ffmpeg is in use / INSTALLED — will be swapped / NOT INSTALLED — the run installs the full-codec ffmpeg directly) + arch-repos NO DUPLICATE KEY RETRIES (the second webui-faster round; live-caught from the user's v85 Garuda run, 7m2s end-to-end: the run re-ran coderkun-aur's doomed ~75s capped-HKP import chain a SECOND time in the loop after the pre-loop sync had already failed it, and re-ran ~15s of redundant gpg finger/lsign calls per already-enabled repo) — v87 adds pre-loop failure memory (a repo whose key the pre-loop sync could not import is never retried in the loop; fresh enables fail fast WITHOUT a duplicate ~75s chain, already-enabled repos log the no-retry note), and the in-loop already-enabled key-sync branch now only installs KEYRING-PACKAGE keyrings (archlinuxcn/blackarch — an already-enabled section resolves their chicken-and-egg) instead of re-running the importer for every hex key the pre-loop pass just verified + media-repos FULLY-SET-UP FIX (live-caught on the user's own Fedora 44 host: running --media-repos printed 'Terra multimedia : MISSING' in the pre-run probe, then the idempotency shortcut declared 'already fully set up (RPM Fusion + Terra + codec set present)' and exited — because the shortcut never required the Terra MULTIMEDIA subrepo, so terra-release-multimedia was never installed on a release that HAS it (verified: dnf repoquery answers terra-release-multimedia-0:44-11.noarch); the fix makes the shortcut require the subrepo WHEN it is published for the release (a repoquery publishability check, same probe Step 2 already used; releases where it is not published keep the honest no-op, and dry-run treats it as possibly-published so the preview lists the 'would probe + enable' step instead of a false no-op) + arch-repos FAIL-FAST KEYS + PRE-LOOP KEY SYNC (the webui-faster round; live-caught from the user's v84 Garuda run: the blackarch keyring install failed rc=124 — its pacman -Sy burned the whole 90s budget on pacman's OWN auto-import of coderkun-aur's unobtainable key over the broken HKP path — because the blackarch install ran at target #8 while the coderkun key sync sat unrun at #14; AND the DB03... key is verified published NOWHERE: keyserver.ubuntu.com + keys.openpgp.org + keys.mailvelope.com all miss it and every upstream keyfile link is a dead 404, so the HKP keyserver loop burned minutes per unobtainable key) — enable-all --import-keys now key-syncs EVERY importable hex-key target BEFORE the loop (local pacman-key --add from the batch pre-fetched .arm files, so no module sync ever needs pacman's keyserver import at all), every HKP pacman-key --recv-keys attempt is capped (timeout 25 per keyserver — the uncapped loop dominated the bulk run's wall-clock), and every module pacman sync adds --ask=64 (verified from pacman's alpm.h: bit 6 = the IMPORT_KEY question and --ask INVERTS the matched default — the import prompt's default Y becomes an instant REFUSAL, so a sync-time import attempt of an unobtainable key — always futile since obtainable keys were already imported by the helper's web chain — fails fast with an attributed 'key unknown' db error instead of stalling for the full timeout window); the coderkun-aur catalog note now documents the live-verified unobtainable-key situation (keep it disabled until the maintainer publishes the key) + arch-repos PROCESS-TREE-SAFE SYNCS (live-caught on the Garuda VM: an enable-all run sat FROZEN at the '[webui] stage: arch-repos archlinuxcn (5/15)' stage line even though the 90s sync timeout had already fired — when timeout SIGTERMs pacman, an orphaned pacman-key/gpg child spawned by pacman's own db-key auto-import over the slow HKP path keeps holding the $(...) command-substitution output PIPE, and the capture waits on that orphan forever; classic orphan-holds-pipe) — new znh_arch_repos_pacman_sync helper routes EVERY module pacman -Sy (single-enable FC9 validation, bulk final validation, health, keyring-package installs) through one hardened path: output captured to a TEMP FILE (orphans cannot hold a file hostage), timeout -k 15 (SIGTERM then SIGKILL follow-up), LC_ALL=C (deterministic English wording for the attribution greps on every locale), --noconfirm (auto-answers the unknown-db-key import prompt with its default Y), rc reporting via ZNH_ARCH_REPOS_SYNC_RC for direct callers, and a dirmngr flush on timeout (rc 124/137) so a pinned keyserver state cannot poison later syncs + arch-repos KEY AUTO-IMPORT + BlackArch (live-caught from the user's Garuda run: a plain sudo pacman -Sy stalled on 'fel: coderkun-aur: nyckel DB03E36F7F2BD6C3EDBF30DDC1A4F1C3A5397243 är okänd / Importera PGP-nyckel?' — the maintainer ROTATED the signing key, the wiki Key-ID is stale, AND the Swedish locale hid the failure from the old error|fail greps) — the coderkun-aur catalog key fixed to the live 40-char fingerprint; enable-all --import-keys KEY-SYNCs already-enabled repos whose catalog key is missing (heals rotated keys; warn-only, the section stays); the keyring-package flow generalized + made idempotent via pacman -Q (archlinuxcn-keyring + blackarch-keyring); BlackArch (blackarch.org, verified from the official strap.sh: direct Server https://blackarch.org/blackarch/blackarch/os/$arch + blackarch-keyring package) added to the catalog with the same chicken-and-egg write-first handling; --ask semantics verified from pacman sources (the import-key question bit is 64 and INVERTS the default, so --noconfirm is the correct auto-import mechanism) + arch-repos INCLUDE-FILE HYBRID (the user's idea) — every managed repository stanza now lives in /etc/pacman.d/zypper-auto-repos.conf and pacman.conf only ever carries ONE managed Include line for it (verified from pacman.conf(5): Include files can contain repositories; written once, idempotently); pre-v82 managed blocks in pacman.conf are auto-MIGRATED into the include file on the next enable run (python mover + pacman-conf --repo-list before/after validation with full restore on any mismatch; plain user-added sections like a pre-existing chaotic-aur are never touched); ALL read probes (section_exists FC3, ALHP level detection, list/badge enablement) check BOTH locations so unmigrated systems keep working; remove_section now removes only the NAMED repository's managed block from BOTH files (fixes a pre-v82 latent bug where the managed pass dropped EVERY managed block — nuking all other helper-enabled repos when one was removed) and the single-enable FC9 rollback switched to the bulk-style per-section removal with migration-aware conservative restore; disable/disable-all/health previews + post-removal checks + backups cover both locations; ZNH_ARCH_INCLUDE_FILE test override hook added; regression script synced (new v82 wiring assertions + include-file runtime fixtures + a drift guard that append_block never writes to pacman.conf again) + arch-repos URL states + health watchdog — dead-host vs URL-dead distinction ([HOST DOWN — key trusted] marker in list/WebUI when the key imported fine but the host is down; enable-all rollbacks log 'host down — key trusted'; health-run bug fixed: 'unreachable' used to fall through to 'unknown' in the url-state TSV) + http-only catalog URLs (the 'ada' case: permanently plain-http server) moved OUT of the enable-all bulk targets into a separate 'Refused (http-only catalog URL)' list so the failed summary only shows genuine surprises, plus [HTTP-ONLY — refused by the HTTPS failcheck] markers in list text / list --json (url_state=http-refused) / WebUI (Copy-CLI button instead of a dead-end Enable) + opt-in ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS watchdog (hours; 0=off default): installs zypper-arch-repos-health.service + .timer running '--arch-repos health --auto-disable --yes' on a schedule (pacman.conf-guarded so non-Arch hosts exit cleanly; setting it back to 0 removes the units; full config wiring: template + schema + validators + missing-key desc + Settings drawer + settings dump; the uninstaller removes the units) + archlinuxcn chicken-and-egg fixed (keyring-package repos write the section FIRST, then install the keyring from the now-existing repo, rolling back on failure — caught live: 'target not found: archlinuxcn-keyring' under import-before-write) + arch-repos WebUI key-doctor + Check-host-liveness toolbar buttons (read-only quick actions), --probe-urls CLI flag (parallel catalog URL probe, 4 concurrent — refreshes [URL DEAD]), and a compact key-health sub-badge on the Arch Repos badge (keys: present/total + keyserver state, via new status-data.json fields) + key-doctor read-only diagnostics, batch parallel key pre-fetch, URL-liveness markers (keyserver config state + repair status, live WEB#1/WEB#2 endpoint tests, keyfile config, catalog keys present/missing in the pacman keyring), batch parallel key pre-fetch (3 concurrent xargs web downloads before the enable-all loop — in-loop imports become local pacman-key --add), and URL-liveness markers ([URL DEAD] in list/WebUI from the enable/enable-all/health validation outcomes — dead hosts visible BEFORE a run) + arch-repos key import REPAIRS the system keyserver config after a web import (gpg.conf/dirmngr.conf -> keyserver hkps://keyserver.ubuntu.com, backup + dirmngr restart, once per run — makes pacman-key --refresh-keys + makepkg/AUR helpers work system-wide again), gains web#2 keys.openpgp.org VKS (40-char fingerprints) + a configurable raw-keyfile fallback (ZNH_ARCH_REPOS_KEYFILES=name=url), and the bulk run emits progressive [webui] stage lines (repo x/N) for live WebUI feedback + key import via keyserver WEB endpoint first (bypasses broken dirmngr), import-before-write, ONE final pacman -Sy (14 syncs -> 1) + nemesis_repo (erikdubois, verified from the upstream README) added to the catalog + arch-repos key import iterates known-good keyservers (pacman-key --keyserver list, dirmngr flush between attempts — kills the dead-SKS "Server indicated a failure" failures; strict 8/16/40-hex key-ID sanity; coderkun-aur catalog Key-ID typo fixed) + ALL Arch-family distros detect as pacman (expanded IDs + /etc/pacman.conf filesystem hint) + arch-repos non-Arch apply attempts are clear errors with distro-aware guidance (CLI rc=1 + WebUI always-visible Arch-only card + badge-click explanation) + enable-all bulk setup (--import-keys auto key import + smart per-repo failure handling) + per-repo SigLevel choices in CLI/WebUI + arch unofficial repo manager with hard safety checks + Arch-only WebUI (enable/disable + health + auto-disable failsafe) + notifier dedupe + stale-cache guard + copr-search TUI + media-repos all-distro + changelog title+message view + universal Flatpak remotes + dashboard + diagnostics + hardened self-update + turbo/rollback hygiene
+#       VERSION 112 - Enterprise Edition: APP WORLDS — ANDROID (WAYDROID) + MACOS (DARLING) CONTAINER SUPPORT + THE NEW WEBUI 'APP WORLDS' DRAWER (the user's ask: 'create new div on webb ui and create android container support and macos support' — Phases 4a + 4c of the cross-distro app-layer doc: the open FlowOS 'install an app from another system and it just appears in your menu' trick, built entirely from open tools the user already controls). THE MODULE (--app-worlds [status [--json] | android [status|install [--image vanilla|gapps]|remove [--purge-data]] | macos [status|check|install|update|remove]] [--dry-run] [--yes]): ANDROID = Waydroid, the full-Android (LineageOS) LXC container sharing the host kernel — every FACT verified live 2026-12-23 before coding: Waydroid 1.6.3 ships in the OFFICIAL Fedora repository (dnf install waydroid; the stock Fedora kernel carries binder BUILT-IN — the 7.3+ kernels use the Rust binder driver, 'grep binder /proc/filesystems' — so no DKMS module is needed on Fedora), and the LIVE-VERIFIED FEDORA GOTCHA is baked into the flow: Fedora's waydroid build ships EMPTY OTA channels, so a bare 'waydroid init' fails with "You must provide 'System OTA' and 'Vendor OTA' URLs" — the install therefore ALWAYS passes -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor plus the image choice: vanilla (default; plain LineageOS, no Google) or gapps (Play Store; needs device registration at google.com/android/uncertified, 10-20 min). The install runs a binder FAILCHECK (refuses on kernels without binder), installs via the system PM (with an honest hint when the distro does not package waydroid), enables waydroid-container.service, runs init, verifies the command, persists image/ota/installed_at in the new /var/lib/zypper-auto/app-worlds-state.json (atomic python state, the my-tools pattern with a 'worlds' root), and prints the full usage map (launch from the KDE menu or 'waydroid session start' + 'waydroid show-full-ui' — session commands are USER commands, never sudo; 'waydroid app install <file.apk>' sideloads APKs; Android apps write their own .desktop entries into ~/.local/share/applications so they appear in the KDE launcher by themselves; NVIDIA-proprietary/VM hosts get the upstream software-rendering note: ro.hardware.gralloc=default + ro.hardware.egl=swiftshader in waydroid.cfg then 'sudo waydroid upgrade -o'). REMOVE stops the session/container, disables the service, removes the package via the system PM, and KEEPS /var/lib/waydroid + ~/.local/share/waydroid by default (--purge-data opt-in, path-guarded) — the same never-destroy-user-data posture as the rest of the helper. MACOS = Darling, the macOS/Darwin translation layer (the Wine-for-macOS), CLI-first — the downloads.darlinghq.org browser was reverse-engineered LIVE (a JS app over an Oracle object-storage bucket) so the module drives the bucket API directly: nightly/<YYYYMMDD>/ folders (kept 7 days; verified live 2026-12-23: 20261214..20261221 present) holding darling-<date>-<commit>-macho.tar.xz (~294MB) + darling-<date>-<commit>-host-<x86_64|arm64>.tar.xz (~6.4MB) + -SHA256SUMS; the flow is probe the newest day -> print the plan (date, commit, sizes, /opt/darling, the upstream-documented Fedora 45 gaps: FFmpeg 8 + libjpeg 8 missing, so A/V decoding and JPEG-via-libjpeg are unavailable) -> MACOSINSTALL confirm -> best-effort runtime deps via the system PM (warn-only — upstream: 'most desktop systems have nearly all of them already') -> curl the three files into the managed cache /var/cache/zypper-auto/app-worlds -> sha256sum -c --ignore-missing VERIFICATION (a failed check refuses the install BEFORE anything is touched) -> 'darling shutdown' (best-effort, as the desktop user) -> the documented replace path (rm -rf /opt/darling — path-guarded, never a blind delete) -> tar -xJf both archives into / (as root; upstream's setuid-preserving recipe) -> the /usr/local/bin/darling symlink + verification -> state (build_date/commit/sha256/arch). 'update' is the same flow with the honest no-op on an unchanged build; 'check' is the read-only live bucket probe (the my-tools probe-globals pattern: fresh values reach status --json even when the state file is not writable); 'remove' runs darling shutdown, removes /opt/darling + the symlink, and KEEPS the ~/.darling prefix by default with the manual hint. STATUS is read-only and needs NO root: android (installed/service/binder/binderfs-mounted/initialized/image/desktop-entry-count) + macos (installed/build/commit/prefix-present/arch/glibc-ok) as text or ONE-LINE --json (the v111 single-line lesson applied: the new /api/app-worlds/status endpoint json.loads one line). THE WEBUI 'DIV': a new 'App Worlds' <details> drawer right after My Tools — the intro explains that the freedesktop .desktop mechanism is the whole FlowOS trick, the honest caveats (Waydroid is ROOTFUL LXC — weaker isolation than the podman/distrobox worlds; Darling GUI is experimental), and a JS-rendered state block fed by the new auth-gated read-only GET /api/app-worlds/status (runs --app-worlds status --json server-side, refreshed on every data cycle) with Android Install (vanilla/gapps) + Remove and macOS Install/Check/Update/Remove buttons routed through SEVEN new allowlisted quick actions (app-worlds-status read-only; app-worlds-android-install / app-worlds-android-install-gapps (ANDROIDINSTALL), app-worlds-android-remove (ANDROIDREMOVE, user data kept), app-worlds-macos-install / app-worlds-macos-update (MACOSINSTALL), app-worlds-macos-remove (MACOSREMOVE); timeouts sized for the ~1.4GB waydroid image downloads and the ~300MB darling macho archive). UNINSTALLER (always-updated rule): removes the helper's own app-worlds state + the empty-only cache dir; the DEPLOYED Waydroid/Darling installs are intentionally KEPT (the repo convention, like vfio + arch repos) with the manual-removal hints 'sudo zypper-auto-helper --app-worlds android remove' / '--app-worlds macos remove'; the dry-run list documents both. COMPLETIONS: --app-worlds added to the fast-path known-flags list, the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and new fish complete lines (status/android/macos subcommands + the flags). SANDBOX HOOKS for tests (never set in production): ZNH_APP_WORLDS_STATE_DIR, ZNH_APP_WORLDS_SUDO_MODE=never (fixture mode: package installs / systemctl / root-only extraction steps are logged, not run), ZNH_APP_WORLDS_WAYDROID_BIN, ZNH_APP_WORLDS_WAYDROID_DATA_DIR, ZNH_APP_WORLDS_DARLING_BIN, ZNH_APP_WORLDS_DARLING_ROOT, ZNH_APP_WORLDS_DARLING_LINK, ZNH_APP_WORLDS_DARLING_API (points the whole nightly probe+download chain at a fixture server). Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + py_compile of the embedded dashboard API; a SANDBOXED harness drove the ACTUAL module offline (fixture bucket server + waydroid/darling shims): status --json fields, android install (OTA args recorded by the shim, state written), macos install (probe -> sha256 verify -> fixture extraction -> state), the honest no-op update, both remove flows, and the uninstaller dry-run listing — 43/43 green. BONUS BUGS FOUND + FIXED DURING THE WORK (the sandbox harness could not even START as non-root, exposing a pre-existing bug class): (1) EVERY non-root run died BEFORE dispatch on an installed host — the bare 'chmod 750 /var/log/zypper-auto' (EPERM on the root-owned dir under set -e), the unguarded tee banner, _log_write's bare LOG_FILE append, and load_config's bare source of the root-only /etc/zypper-auto.conf (umask 077 leaves it 600; it carries WEBHOOK_URL so it is deliberately NOT made world-readable) all aborted the run — so the documented 'read-only subcommands (list/status/check) need no root' (v107) was never actually reachable, and even '--help' died; all four writes are now best-effort (root runs byte-identical) and the sanity root guard gained an explicit exemption for the READ-ONLY surfaces (--help/-h/help/--my-tools/--app-worlds — their state-changing subcommands still gate via their own need_root/confirm phrases; every other surface keeps the hard root requirement). (2) the android service probe captured 'inactive\nunknown' because 'systemctl is-active' PRINTS the state word but exits NON-ZERO for every non-active state (inactive=3) and the || fallback appended a second line to the capture — it now captures the word and only falls back when empty (caught live by the harness: the JSON shows the clean single word 'inactive'). Regressions + smoke tests skipped per the rule.) — v111 MY TOOLS LISTING FIX — ONE-LINE JSON + CATALOG LOADER (the live 2026-12-20 drawer report: "(failed to load the tool catalog: my-tools listing failed — start the API with: sudo zypper-auto-helper --dash-api-on)"). ROOT CAUSES (two, both introduced by v109): (1) "--my-tools list --json" printed the tools array across MULTIPLE stdout lines (printf "[" ... one {…} object per tool ... printf "]") while the /api/my-tools/list endpoint and _my_tools_quick_actions() in the API allowlist extract a single line starting with "[" and json.loads it — the parse could NEVER succeed, so the drawer 502'd with "my-tools listing failed" on every dashboard open (the v109 harness masked this by piping the whole output through python instead of scanning line by line; a half-applied v110 edit had also left the block mangled mid-rewrite — now cleanly rewritten). (2) a bare "--my-tools list" never triggered znh_my_tools_load_catalog (only a tool-NAME argument did), so the endpoint showed ONLY the built-in vfio entry and curated .conf tools never appeared in the drawer, the fish completions, or verification Check 55. THE FIX: the tools array is now built into ONE _mtl_json string (one {…} object per tool, comma-joined) and printed once as "[%s]" on a single stdout line; znh_my_tools_load_catalog now runs at the top of the list branch (covering BOTH the text and --json paths), before Check 55's installed-tool loop, and before the install-time fish completions generator, so curated .conf tools appear everywhere; update_available is the tool's OWN persisted per-tool state (read with a false fallback) instead of the shared ZNH_MY_TOOLS_PROBE_UPD probe global whose stale/other-tool value previously leaked into every card; the free-text spec fields (description/script/binary/phrases/notes) are JSON-escaped (backslash + double quote) so a curated value can never break json.loads again; and the notes field (dropped by v109) is restored so quick-action explain texts carry the catalog notes. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed harness drives the ACTUAL module with a second curated tool whose description contains a double quote and a backslash, asserting the endpoint-style line scan parses the single-line array, per-tool installed/update flags, escaping, and the text list — 11/11 green. Regressions + smoke tests skipped per the rule.) — v110 CONTAINER-SAFE RECURSIVE USER-TREE CHOWNS + STARTUP CONTAINER GUARD (the live 2026-12-18 incident: 'sudo bash UNI-auto.sh' inside the flowos-debian distrobox container bricked the container's sudo — the section-7 'chown -R fb:fb ~/.local' recursed into ~/.local/share/containers, where rootless podman/distrobox store the CONTAINERS' OWN ROOT FILESYSTEMS, flipping every container system file to the user and stripping setuid bits (chown clears them); it does not matter whether the installer runs on the host or in the container because ~/.local is the same shared tree in both views — timestamped proof: the UNI-auto run completed 20:58:59 local, the container-wide damage is ctime-stamped 20:59:06, no other chown in the shell history. FIX: the two broad hand-files-back chowns (~/.config, ~/.local) now go through the new znh_chown_user_tree helper — find with -prune on */.local/share/containers and */.local/share/flatpak, symlinks skipped (! -type l) so a chown can never descend into a container rootfs or dereference out of the tree; the narrow script-created-dir chowns are unchanged. NEW startup container guard: root + container detected ($container env / /.dockerenv / /run/.containerenv) prints a prominent pre-work warning (chowns can reach the container's own rootfs; systemd units cannot run in a non-systemd container; prefer the host), off via ZNH_CONTAINER_INSTALL_GUARD=off. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + a sandboxed prune harness; regressions + smoke tests skipped per the rule.) — v109 MY TOOLS FILE-DRIVEN CATALOG (the user's ask: 'add new system to tools that curate all flaggs shoul pickup from files'). WHAT CHANGED: the My Tools catalog is now picked up from CURATABLE FILES — drop a '<name>.conf' into ZNH_MY_TOOLS_CONF_DIR (default /etc/zypper-auto/my-tools.d, deployed on install, user edits never overwritten) and the tool appears in the CLI dispatcher, 'list', the API, the WebUI drawer, and the fish/zsh completions automatically — no code change needed to add a tool. FILE FORMAT (key=value, one tool per file, '#' starts a comment, values must not contain '#'): name= (single word [a-z0-9_-]+), description=, repo=<owner>/<name>, script= (default <name>.sh), binary= (default <name>), edition.default=, edition.<ed>.endpoint= (GitHub API path relative to api.github.com/repos/<repo>), edition.<ed>.format=sha|tag, edition.<ed>.label= (free text), edition.<ed>.asset= (release asset name; tag editions, optional), phrase.install= (default <TOOL>INSTALL), phrase.remove= (default <TOOL>REMOVE), api_base=/raw_base= (optional, default the GitHub URLs), notes=. THE LOADER (znh_my_tools_load_catalog) merges curated files OVER the built-in vfio default (sorted order, first definition wins, invalid files skipped with one warning, pure key=value parsing so curated files can never inject shell code); the loader unpacks the edition.* keys into four ALIGNED lists (editions/endpoints/formats/assets/labels — missing formats default 'sha', missing assets '-', missing labels the edition name) and builds the same 16-field pipe spec line the rest of the module already speaks. THE FLOWS are now catalog-driven end-to-end: znh_my_tools_latest <tool> <ed> (probe via the spec's endpoint/format/asset + per-tool env overrides ZNH_MY_TOOLS_API_<TOOL>/ZNH_MY_TOOLS_RAW_<TOOL>), znh_my_tools_fetch <tool> <ed> <ref> <url>, znh_my_tools_check <tool> (Check 55 now loops every INSTALLED tool), znh_my_tools_install_flow <tool> ... and znh_my_tools_remove_flow <tool> ... (the tool's own self-install/uninstall, env hook ZNH_MY_TOOLS_BIN_<TOOL>); the dispatcher accepts ANY catalog tool name as the target and validates --edition against the tool's own editions; 'list' iterates the whole catalog and gained --json (the tools array feeds the new /api/my-tools/list endpoint + the catalog-driven WebUI drawer + _my_tools_quick_actions() in the API allowlist — per-tool install (per edition), update, check, remove entries with the catalog's phrases). The old vfio-specific ZNH_MY_TOOLS_VFIO_* globals are gone (per-tool spec + env hooks replace them). INSTALLER: znh_my_tools_deploy_default_catalog writes /etc/zypper-auto/my-tools.d/vfio.conf on first install only (never overwrites user edits); UNINSTALLER keeps the curated catalog dir (user-owned) with a documented hint. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; the sandbox harness drives the ACTUAL loader + flows against a SECOND curated tool file end-to-end (catalog picked up, install/update/remove for it, list --json includes both tools).) — v108 MY TOOLS ON-OPEN PROBE (the user-approved v107 follow-up '1' — the first improvement suggestion: rolling users want the vfio update check wired into the SMART UPDATE flow so it runs on BROWSER OPEN, not only on the 30-minute verify timer). WHAT CHANGED: (1) the Check 55 worker znh_my_tools_vfio_check now EXPORTS its fresh probe results (ZNH_MY_TOOLS_PROBE_ED/_REF/_UPD globals) so the 'vfio status --probe --json' answer reflects the LIVE upstream even when the state file cannot be written (a non-root dashboard server); a probe that fails leaves them empty and the status falls back to the persisted state. (2) a new read-only auth-gated GET /api/my-tools/vfio/probe endpoint runs '--my-tools vfio status --probe --json' SERVER-SIDE (35s timeout) through the helper's own check + DEDUP'd notification machinery. (3) the My tools drawer JS now fires ONE background probe per dashboard open (fire-and-forget, before the per-cycle local fetches): the drawer state line turns fresh the moment the dashboard is opened, and the drawer footer documents it. Validation: the v107 sandbox harness extended — the probe-globals path + the fresh-values-in-JSON assertion both green; bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; regressions + smoke tests skipped per the rule.) — v107 MY TOOLS (vfio — DOWNLOAD-FROM-GITHUB EDITION MANAGER (the user's ask: a new 'My tools' section whose tools are NEVER baked into this helper — they are downloaded fresh from their upstream GitHub repositories at install time and run as EXTERNAL commands; first tool: vfio, the multi-vendor GPU passthrough helper at github.com/FreddeITsupport98/VFIO-passthrough, verified live 2026-12-18: main branch = one self-contained bash script 'vfio.sh' with SCRIPT_REVISION R130 + its own --install-self/--uninstall-self; latest release = tag v9 with a vfio.sh release asset. EDITIONS (the user's choice, remembered in the new ZNH_MY_TOOLS_VFIO_EDITION config key): rolling = the main branch tracked by git COMMIT SHA (always latest; fetched commit-pinned so the validated bytes are exactly the probed commit) and stable = the latest GitHub RELEASE (tag + release-asset download; the default). THE MODULE (--my-tools [list|vfio [status [--probe] [--json]|install [--edition rolling|stable]|update|remove] [--dry-run] [--yes]): 'list' prints the managed tool catalog read-only; 'vfio status' reads the local state JSON and prints the installed edition/ref/SCRIPT_REVISION + update-available flag (--probe forces a LIVE GitHub-API probe that refreshes it; --json emits machine-readable JSON for the WebUI); 'vfio install' resolves the edition (--edition > remembered config > stable), probes the newest upstream ref, prints the full plan, confirms (VFIOINSTALL phrase interactively / --yes non-interactively), downloads the exact script for that ref into the safe managed cache (/usr/local/lib/zypper-auto/my-tools/), sanity-checks it (shebang + plausible size + bash -n + SCRIPT_REVISION marker + --install-self support — a truncated/HTML-error page or non-bash file is refused BEFORE anything is written), prints the DOWNLOAD COMPLETE banner explaining that the tool's OWN 'vfio --install-self' will now run as an EXTERNAL command and deploys the linked 'vfio' command system-wide, runs it (elevated via the module's sudo-aware helper), VERIFIES the 'vfio' command is actually linked afterwards (command -v vfio / the ZNH_MY_TOOLS_VFIO_BIN hook), and persists edition/ref/revision/sha256/installed_at in /var/lib/zypper-auto/my-tools-state.json (the atomic tmp+rename+chmod-644 state pattern); 'vfio update' is the same flow for the remembered edition — an unchanged upstream is an honest no-op (and a changed edition choice switches editions); 'vfio remove' runs the upstream's OWN --uninstall-self (external) then drops only the helper's own cache + state. UPDATE TRACKING: verification CHECK 55 (TOTAL_CHECKS 54 -> 55; network-gated + heavy-check-gated like Check 54) probes the vfio upstream for the chosen edition on the verify schedule, refreshes the state's update_available/update_ref fields, and sends a DEDUP'd desktop notification ('My tools: vfio update available — <edition> <installed> -> <upstream>') — once per changed ref, a cooldown reminder while the same update waits, a resolved notice when it clears, and fully off via VERIFY_MY_TOOLS_NOTIFY_ENABLED=false / paced via VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS (both new config keys with the full 6-surface wiring: defaults + schema + template + validators + missing-key marks + descriptions + debug prints). WEBUI: a new 'My Tools' drawer titled 'My Tools (downloaded from GitHub, run as external commands)' right after the Arch repos drawer — a live vfio state line fed by the new read-only /api/my-tools/vfio endpoint (local state only, the same pattern as /api/arch-repos/list), an edition select (stable/rolling) + Install button routed to the per-edition allowlisted quick actions (VFIOINSTALL phrase; the explain text carries the full download-complete -> --install-self -> linked vfio command explanation), Update (VFIOINSTALL), Check for update (read-only live probe), and Remove (VFOREMOVE) buttons; the state re-fetches on every dashboard data cycle. UNINSTALLER (always-updated rule): removes the helper's own state file + notify state + the empty-only cache dir; the DEPLOYED vfio tool is intentionally KEPT (the repo convention, like arch repos) with the manual-removal hint 'sudo vfio --uninstall-self' / '--my-tools vfio remove'; the dry-run list documents it. COMPLETIONS: --my-tools added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (list/vfio subcommands + flags). SANDBOX HOOKS for tests (never set in production): ZNH_MY_TOOLS_DIR, ZNH_MY_TOOLS_STATE_DIR, ZNH_MY_TOOLS_VFIO_API, ZNH_MY_TOOLS_VFIO_RAW, ZNH_MY_TOOLS_VFIO_BIN, ZNH_MY_TOOLS_SUDO_MODE=never. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED harness drove the ACTUAL module functions offline (fixture GitHub-API JSON + a stub vfio.sh with a working --install-self honoring the env hooks): rolling + stable fetch/parse, sanity-check refusals (truncated/non-bash/no-marker files), the full install flow with the download-complete explanation + linkage verification + state persistence, edition switching, update detection (old vs new ref) + dedup'd notify, and the remove flow; regressions + smoke tests skipped per the rule.) — v106 ARCH REPOS PACMAN-CONFIG PERMISSION FLOOR (the user's report: every pacman config file the helper writes must stay WORLD-READABLE — /etc/pacman.conf and every file the helper writes under /etc/pacman.d/, including the managed Include file ZNH_ARCH_REPOS_INCLUDE_FILE (/etc/pacman.d/zypper-auto-repos.conf) — required mode 0644, owner root:root, set EXPLICITLY at write time (chmod 0644 + chown root:root right after the write), never trusted to the script's umask 077 which leaves these files 600/root-only. REASON: makepkg and the AUR helpers (paru, yay) run pacman as a NORMAL user and must read pacman.conf and all its Include files — a root-only file makes every user-level pacman fail with "config file ... could not be read: Permission denied", breaking all AUR builds. Same bug class as the v102 libzypp cache umask fix, but on the pacman side; the write is wrapped the same way (the permissive mode forced for exactly this file). ROOT CAUSE: the global umask 077 leaked into EVERY pacman-config write the arch-repos module makes — all FOUR atomic python rewriters (remove_section's per-section remover, the v82 include-file migration mover, the v105 nosig-all/nosig-off rewriters) create their tmp file 0600 root-only and os.replace it over the live config, so one helper run could leave BOTH pacman.conf and the include file root-only. THE FIX: (1) every write_atomic() (and remove_section's inline atomic write) chmods the tmp file 0644 + chowns it root:root (best-effort, skipped when not running as root so fixture/test runs stay user-owned) BEFORE the atomic rename — the live file never exists root-only even for an instant; (2) the new znh_arch_repos_force_world_readable bash helper (chmod 0644 + chown root:root, sudo-aware, fixture-mode-aware, never fatal) runs right after EVERY bash-level write: the include-file creation (which previously only chmod'd), the single Include-line append into pacman.conf, every managed-stanza append (znh_arch_repos_append_block), and EVERY cp -a rollback restore (cp -a preserves the BACKUP's mode — a backup taken from an already-broken 0600 file would otherwise re-impose the root-only state); (3) znh_arch_repos_ensure_include re-applies the floor to BOTH files at the end of EVERY run — even the fully-idempotent no-op wiring pass — so a 0600 state left by an older helper run self-heals on the next enable. EXCEPTION (enforced in BOTH the bash helper and the python writers): never apply 0644 to /etc/pacman.d/gnupg — that directory must stay 700 for keyring security, so the keyserver-repair writes (gpg.conf/dirmngr.conf) keep their restrictive modes. Everything else the helper creates (logs, configs, state files) keeps the restrictive umask 077. BONUS BUG FOUND + FIXED DURING THE WORK (caught live by the v106 sandbox harness): the v82 migration mover's section_re regex was MISSING its character-class bracket — the pattern opened with an escaped literal open-bracket but never OPENED the [A-Za-z0-9._-] class, so it parsed as literal '[', then literal A-Z a-z 0-9 characters, any-char, '_', one-or-more '-', ']' — and matched NO section line; body_sections was ALWAYS empty and the mover exited 3 ("nothing to migrate") on every pre-v82 config: the one-time migration NEVER moved a stanza (invisible because both config locations are always read, so repositories kept working; the bash trigger greps and the nosig-restore rewriter's section regex were correct all along — only this python pattern was malformed since v82). With the class bracket restored, the harness migration round-trip proves the mover finally migrates (managed stanza moved OUT of pacman.conf INTO the include file, both 0644). Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a SANDBOXED umask-077 harness ran every touched writer against fixture pacman.conf/include files and asserted 0644 on both after apply/remove/migrate/nosig-on/nosig-off, the gnupg guard (a /etc/pacman.d/gnupg-path fixture keeps its 0600), and the bash floor helper's gnupg skip + heal of a pre-broken 0600 file — 35/35 checks green; regressions + smoke tests skipped per the rule.) — v105 ARCH REPOS ZERO-SigLEVEL MODE (the user's ask: 'i want that imports all repo with zero siglevel ... add that next to Enable all + import keys with somthing like red button with explaanantio it might be security risk use it to disable and also make it to enable if user chouces. when disable add all usnigned repo as whole not repo left. att that to webb ui': new --arch-repos nosig-all (alias insecure-all) + nosig-off (alias secure-restore) subcommands, exposed in the WebUI drawer as a RED 'Enable ALL — no signature checks' button right next to 'Enable all + import keys' and an always-on-while-active red banner with a 'Restore signature checks (safe)' button). WHAT nosig-all DOES (exactly the user's spec, verified from pacman.conf(5) semantics — a repo-level SigLevel overrides the global one, so EVERY override must go): (1) the GLOBAL [options] block gets SigLevel = Never + LocalFileSigLevel = Never + RemoteFileSigLevel = Never (the user's exact recipe — pacman -U / local-file installs are unchecked too); any existing originals are commented out with the '#ZNHNOSIG ' restore marker and the new lines carry '#ZNHNOSIG-ADDED' companion markers; (2) every per-repo SigLevel line in BOTH config locations (pacman.conf + the v82 include file) is commented out with the same marker — managed stanzas, user-added sections, ALHP, everything: NOTHING stays checked; (3) EVERY catalog repository with a stored https URL is enabled — signed AND unsigned alike, not one URL-bearing repo left out ('not repo left'), sections written SigLevel-LESS (the global Never governs; writing a per-repo SigLevel would OVERRIDE it back on), no key imports and no key confirmations (moot under Never), ALHP skipped unless its user-installed mirrorlist exists; (4) ONE final pacman -Sy validates the run — a named failure means the HOST is unreachable (no key stalls possible), that repository is rolled back individually while the global mode STAYS (it is the mode, not a per-repo state); (5) the HTTPS-only failcheck (FC2) STAYS — transport security is a floor, not a signature question (the ada http:// row is still refused); (6) full state logging (per-repo 'enabled (nosig mode)' + a 'siglevel nosig-enabled' entry) + timestamped backups of both files before ANY change (the rewriters are atomic: tmp + rename). THE CONFIRMATION MODEL: the biggest security explanation the module has ever printed (signatures off for EVERYTHING pacman installs — the OFFICIAL repositories included, plus pacman -U; a MITM/hostile mirror can deliver arbitrary code as any package undetected) + the NOSIGALL phrase interactively / --assume-yes --nosig-accepted non-interactively (a dedicated flag so scripts cannot drift into it); dry-run prints the exact [options] rewrite + the per-repo commenting + the target list. WHAT nosig-off DOES (the user's 'make it to enable if user chouces' — the toggle back): un-comments every '#ZNHNOSIG' line (the user's OWN SigLevel values return VERBATIM), removes the ADDED Never pairs, guarantees an active [options] SigLevel (pacman's stock default 'SigLevel = Required DatabaseOptional' written when no original was recorded), and re-inserts the class-appropriate SigLevel into managed sections nosig-all wrote without one (signed -> PackageRequired, unsigned -> forced PackageOptional — exactly what a normal enable writes, via a name=SigLevel map passed to the restore rewriter); the enabled repositories STAY enabled (it restores CHECKING, not the enablement state); the post-restore pacman -Sy lists expected key debt (signed repos enabled without key imports now need them) with the three fixes (enable-all --import-keys / key-doctor / disable) as a WARN, never a failure — the restore is the SAFE direction and stays put. SAFETY NETS: list --json gains siglevel_mode (never|default, probed from the live [options] by the new znh_arch_repos_siglevel_mode) so the WebUI banner is always truthful; the UNINSTALLER detects the active mode (never + markers, both files) and runs the restore AUTOMATICALLY before removing the helper binary — a global Never must never silently survive the helper (manual instructions printed if the auto-restore fails); normal enable-all warns when the mode is active (its per-repo SigLevel lines would override the global Never back ON for those repos). WEBUI: the red data-qa='arch-repos-nosig-all' danger button (full risk in the tooltip, NOSIGALL confirm via the allowlisted quick action) + the JS-rendered banner (siglevel_mode=never) with the wired 'arch-repos-nosig-off' restore button (NOSIGOFF) + the drawer intro paragraph documents both; the API allowlist (still 100% derived from the helper's own catalog/CLI) gains the two entries with 40-minute / 10-minute timeouts. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS + py_compile of the embedded dashboard API; a SANDBOXED round-trip harness ran the actual python rewriters against fixture pacman.conf/include files (stock -> apply -> assert [options] Never trio + every per-repo SigLevel commented with markers + SigLevel-less managed sections -> restore -> assert the file is BYTE-IDENTICAL to the original fixture + a fixture with no original [options] SigLevel gains the stock default); regressions + smoke tests skipped per the rule (the nosig rewriter round-trip + syntax checks ran as checks).) — v104 ARCH REPOS WIKI CATALOG EXPANSION (the user's ask: 'expand on arch repo in uni script via webbui' — the WebUI drawer renders the catalog from the localhost API, so the 20 new rows land in the WebUI automatically; every new URL/Key-ID was VERIFIED before shipping: the live wiki page was fetched + re-parsed 2026-12-17 and every new host was PROBED with real db-file GETs, never guessed). THE 20 NEW ROWS (the 19-row user batch + the one live-wiki entry the catalog was missing): (1) AniNIX (open-source cybersecurity research, maat.aninix.net — the whole AniNIX stack answers 503 right now, noted in the row; the FC9 validation rolls the enable back cleanly until the host returns), (2) archstrike (security/pentest — mirror.archstrike.org unreachable from the probe host while archstrike.org itself is up; the note points at their Mirrorlist Generator for a live mirror), (3) g14 (ASUS ROG/TUF laptop support — g14.db live-probed HTTP 200; the note records that the wiki REPLACED its section with ogc on 2026-08-25 and points at the ogc row), (4) condor (CondorCore/Wazuh-SIEM: the wiki-era aur.centauricorex.net/$arch layout 404s — the row uses the upstream strap.sh's REAL [condor] section at https://aur.centauricorex.net/$repo/$arch (condor.db + the second condor-enterprice db both probed 200) and the condor-keyring PACKAGE (strap.sh trust key E5616555DD4EDAAE, wiki-era Key-ID 3CA0B9DF1BE7CE09) — the v80/v83 KEYRING-PACKAGE chicken-and-egg flow is extended to condor-keyring in all FOUR case lists (znh_arch_repos_import_key, the pre-loop sync skip, the in-loop already-enabled key heal, the _area_kg_pkg write-first flag); the row is named 'condor' because the pacman section name IS the db filename — a [condorcore] section would request condorcore.db (404, verified live) and fail FC9 forever), (5)+(6) dkp-libs + dkp-linux (the wiki devkitpro section now ships exactly these two concrete sections — both dbs probed 200 via the Cloudflare redirect to pkg.devkitpro.org, key F7FD5492264BB9D0 from the live wiki; the devkitpro row note now points at them AND carries the wiki's 'synchronizing this repository may lead to ban' warning), (7) justpkg (dvzrv's CURRENT repo — the one live-wiki entry (added there 2026-11-27) the catalog was missing; the key ships in the official archlinux keyring, nothing to import), and thirteen URL-less archived rows — archzfs-kernels, ashleyis, catalyst, catalyst-hd234k, city, coderkun-aur-audio (note carries the v85 unobtainable-key warning from its parent repo), disastrousaur, dvzrv (note points at justpkg), ear, eatabrick, eschwartz, fusion809, gryffyn — all 'see the wiki page' rows whose notes say they are OFF the live wiki page and where to find the URL. ROW UPGRADES: ogc now carries the live-verified Server (pacman.opengamingcollective.org, ogc.db probed 200) + Key-ID F79100EF8C802DAB81C323BB8EEA5962FE510E19 from the live wiki (it is the g14 successor — ASUS Linux + Open Gaming Collective); the catalog header comment documents the v104 EXPANSION POLICY (entries the live wiki has removed stay carried, wiki-verified from the revision that listed them + live-probed, every note says so). BONUS BUG FOUND + FIXED DURING THE WORK: --probe-urls NEVER expanded the $repo/$arch template variables — every templated catalog URL (alerque, arch4edu, archlinuxcn, chaotic-aur, condor, ...) was probed with a LITERAL '$arch'/'$repo' path (e.g. arch.alerque.com/$arch/alerque.db) and false-flagged [URL DEAD]; the probe list is now built through znh_arch_repos_expand_url exactly like the status reachability check. Validation: bash -n + shellcheck --severity=warning + scripts/syntax-check.sh PASS; a sandboxed catalog harness verified every row parses (5 fields, unique names, hex keys exactly 8/16/40 chars, stored URLs https-only, alphabetical order preserved) + the probe expansion; regressions + smoke tests skipped per the rule.) — v103 SNAPPER NUMBER-CLEANUP PREVIEW FIX (the v101-session observation + the user-approved follow-up ('ok do it'): the Snapper cleanup preview's [number] block counted cleanup=number rows and subtracted the NUMBER_LIMIT max — on this box it claimed 'oldest 5 may be removed' from 16 snapshots while the REAL snapper algorithm deletes NOTHING, because the pair #158/#159 straddles the boundary (post #159 survives via the 5th NUMBER_LIMIT_IMPORTANT slot and snapper never splits a pre/post pair). SEMANTICS VERIFIED FROM SOURCE, not guessed (snapper 0.13.1, the installed version — client/cleanup.cc, NumberCleaner::calculate_candidates + the Cleaner filter chain): (1) keep-counting is PER-SNAPSHOT — every pre and post consumes one NUMBER_LIMIT slot (a pair is NOT one unit), newest first; (2) important=yes snapshots are additionally kept via a SEPARATE NUMBER_LIMIT_IMPORTANT counter and can survive past the normal limit while important slots remain; (3) beyond-limit candidates are then protected by NUMBER_MIN_AGE and by the PAIR RULE — filter_pre_post drops any pre/post candidate whose partner is NOT also a candidate, so a pair straddling the limit boundary is never split (the old preview knew about NEITHER pairs NOR the important allowance); (4) with range limits ('2-10') the first pass models the MAX bound and only the quota/free-aware second passes (SPACE_LIMIT/FREE_LIMIT pressure, quota required) delete further toward the min bound. THE FIX: the [number] preview now MODELS the real algorithm end-to-end from snapper's CSV — the preview list call gained the userdata column (important=yes detection), per-snapshot keep-counting with NUMBER_LIMIT max + NUMBER_LIMIT_IMPORTANT max (snapper defaults 50/10 when unreadable), min-age protection via a lexicographic ISO-date cutoff (GNU date; skipped gracefully when unavailable), the pair-atomic deletion filter exactly like filter_pre_post, honest candidate lines that show PAIRS as units ('#158 [pre +post #159] 2026-11-18 21:37:17 zypp(zypper) [important]') with per-stage counts (beyond-limit / min-age-protected / pair-protected / final) and NOTE lines explaining the counting + pair semantics and the range-limit second pass; __znh_get_number_limit_max gained a KEY parameter (NUMBER_LIMIT_IMPORTANT) and the new __znh_get_number_min_age helper reads NUMBER_MIN_AGE. LIVE-TESTED in an isolated read-only harness against the real root CSV BEFORE shipping (the awk byte-identical to the shipped one): live defaults (limit 10 / important 5; 16 number snapshots, 6 important) => 1 beyond-limit / 0 min-age / 1 pair-protected => 0 removals — the honest no-op the old preview lied about; synthetic over-limit (6/2) => 8 pair-aware candidates listing both members of each pair with partner IDs; aggressive (4/1) => the pair rule correctly protects pre #281 while its post #282 survives via the important slot and complete pairs pass through; end-to-end after deploy: 'snapper cleanup number' prints the honest preview and deletes nothing (rc=0).) — v102 CACHE-FRIENDLY UMASK FOR HELPER-RUN PM COMMANDS (the user's live report + diagnosis round: 'sudo opi virtio' printed 'Error building the cache: [home_Kernalix7|https://...] No permission to write repository cache. ... Warning: The repos listed above have no local cache and will be ignored for this query.' — the v101 diagnosis proved the message is opi's OWN design (opi as root deliberately drops its local zypper search to user 'nobody' to dodge rpmdb locks), the repo is healthy (HTTP 200, key OK), and the repo was NOT added by the helper — BUT the helper was the WRITER of the root-only cache: the main script runs with umask 077 for log/config privacy, libzypp writes its REPO METADATA CACHES (/var/cache/zypp/{raw,solv}/<repo>) with the invoking process's umask, and the live evidence nailed it — the 20:00 verify-timer run rebuilt home_Kernalix7's cache as 0700/0600 root-only while the downloader service's systemd-0022 runs kept every OTHER repo world-readable 0755, so opi's nobody-search could read all other repos and skipped exactly this one). THE FIX: a new znh_run_umask022 subshell helper (umask 022 for exactly one command — a subshell so the parent's restrictive 077 is untouched no matter the exit code, and it works with shell functions, no exec) wraps every CACHE-WRITING PM command the helper runs as root: the verification flow's verify_pm_refresh (all three zypper refresh modes force/gpg-force/quiet + dnf makecache), the repo-key-doctor's per-repo verification (zypper -n refresh -f <repo> + the dnf makecache fallback), the media-repos setup (the opi codecs call, the Packman Essentials zypper addrepo/refresh/install trio, the dnf makecache Step 6), the libheif-freeworld self-heal (probe + install, which run on the verify schedule), and znh_install_package_via_system_pm's zypper/dnf arms (dependency installs auto-refresh autorefresh=1 repos). The DOWNLOADER script additionally pins umask 022 at the top (it only creates repo caches + status/log files under root-owned dirs; this also matches systemd's effective 0022 for the service, so behavior is unchanged there while manual runs from restrictive shells are now covered). Repo caches contain PUBLIC repo metadata (no secrets) — only the PM commands get 022; everything else the helper creates (logs, configs, state files) keeps the restrictive 077. LIVE-TESTED on this box: a forced refresh of home_Kernalix7 through the new deployed helper path rewrote its solv/raw cache as 0755/644 world-readable, and the opi-equivalent nobody query (sudo -u nobody zypper --no-refresh se -sx -t package virtio-win) then ran WITHOUT the 'No permission' error — the opi warning is gone, and future verify-cycle rebuilds stay readable. — v101 SNAPPER CONFIG ENUMERATION FIX (the user's live WebUI Snapper cleanup job log: '== Snapper config: Konfiguration ==' with THREE EXECUTE_GUARDED FAILURE blocks — 'snapper --no-dbus -c Konfiguration cleanup empty-pre-post/timeline/number' each exiting rc=1 with 'Konfigurationen Konfiguration hittades inte.' — plus a phantom '- Config: Konfiguration (snapshots: 0)' row in the BEFORE/AFTER lists, while the REAL root config cleaned fine). ROOT CAUSE (same locale-blindness class as v99): snapper LOCALIZES its table output — on this sv_SE.UTF-8 box 'snapper list-configs' prints the header 'Konfiguration | ...' instead of 'Config | ...' — and __znh_snapper_list_config_names' awk skip only matched the English header word, so the Swedish header CELL leaked through as a PHANTOM config name. The phantom then flowed into every consumer: the snapshot inventory (0 rows, '(could not read snapshot list)'), the removal preview, and the cleanup algorithm loop (3 guarded failures per run, forever, because the config does not exist). THE FIX, three independent guards: (1) list-configs now runs under LC_ALL=C (deterministic English header — the same machine-parsed-locale rule as v99); (2) the awk header-word skip also accepts the localized spellings (konfiguration/configuration) as a belt for environments where LC_ALL cannot apply; (3) EVERY enumerated name is validated against /etc/snapper/configs/<name> — a real snapper config always has that file — and invalid names are dropped with one log_warn instead of three EXECUTE_GUARDED FAILURE blocks. In addition the cleanup flow itself got an independent second existence check where the configs array is built (defense in depth for force-prune/deep-clean hunter too), and the NOTIFIER's check_snapshots got the same class fix: list-configs under LC_ALL=C, header skip in any locale (config/konfiguration/configuration + separator rows), and the config name now parsed from COLUMN 1 (the old code read parts[1] — the SUBVOLUME — so root_config could never become True; message-selection only, but wrong). LIVE-TESTED on this box: the enumeration returns exactly 'root', and a full non-interactive 'snapper cleanup all' run shows NO Konfiguration anywhere — no phantom rows, no EXECUTE_GUARDED failures, only '== Snapper config: root =='. — v100 NOTIFICATION PACKAGE PREVIEW (the user-approved v99 follow-up: the 'Including: <package names>' line was missing from the Updates-Ready notification because the downloader's preview ran WITHOUT --details — the compact summary carries no package list, so PREVIEW= came back empty). THE FIX: (1) the downloader's zypper preview now runs 'dup --dry-run --details' (all THREE copies: the main script, the embedded PM runtime, and the DLSCRIPT inline fallback) so the per-package table is captured; the notifier's fresh-preview argv + inline fallback get --details too. (2) THE KEY DISCOVERY (verified live): in NON-TTY redirects zypper renders the --details table in a VERTICAL layout — each record on 5 lines where ONLY the package-name line is UNINDENTED (name / 'old -> new' / arch / repo / vendor; the repo line can be a LOCALIZED label from the .repo files, e.g. 'Huvudförrådet (OSS)', so indented lines are never names) — while the old extractor only understood the PIPE layout ('name | old | new | arch | repo') of wide-terminal / PTY runs. znh_pm_extract_preview_packages_from_preview (both copies) now parses BOTH layouts: pipe rows as before, and vertical package sections entered on 'The following ... packages' headers (PRODUCT sections skipped), with blank lines closing tables, unindented lines taken as names (trailing spaces trimmed), dedup + max cap unchanged. (3) the snapshot extractor (both copies) gained a third fallback for the vertical layout — in non-tty the product record prints 'The following product is going to be upgraded:' / 'openSUSE Tumbleweed' / '  20261117-0 -> 20261119-0' on SEPARATE lines, which the line-based primary regex cannot span; the fallback greps the 3-line product window for the '-> YYYYMMDD-N' transition. LIVE-TESTED on this box after a full install: a fresh downloader run captured the full table (English via v99's LC_ALL=C) and the summary query returned PREVIEW=<first package names> with PACKAGE_COUNT intact, and the notifier notification now carries the 'Including:' line. — v99 LOCALE-PROOF UPDATE DETECTION (the user's live report: 'Your system is already up to date. on tumbleweed show same but on zypper dup it shows there are updates'). ROOT CAUSE (verified live): the system locale is sv_SE.UTF-8, so every root/systemd-driven zypper run prints LOCALIZED output ('109 paket att uppdatera' / 'Inget att göra.') while the ENTIRE helper-side parse chain is English-only ('N packages to upgrade' / 'Nothing to do.') — the downloader's preview-count extraction grepped the Swedish output for the English phrase, extracted 0, and the notifier then announced 'No updates found / Your system is already up to date.' while the dry-run cache actually held 109 pending updates (the live cache proved it: 109 packages, 371.6 MiB, all downloaded). THE FIX: every MACHINE-PARSED zypper invocation now runs with LC_ALL=C for deterministic English output — (1) the downloader script (export LC_ALL=C covers refresh, dup --dry-run preview, dup --download-only, and every classifier/extractor grep: network/lock/benign/solver markers, package count, download size, snapshot, preview packages); (2) the PM runtime's notifier-preview argv (pkexec env LC_ALL=C zypper --non-interactive dup --dry-run — pkexec strips the environment, so LC_ALL must travel through env) used by the notifier's fresh previews (stale-cache guard, downloads-complete verification, conflict detection); (3) the notifier's inline fallback preview command (same env prefix); (4) the Rocket/WebUI preview + update commands (env LC_ALL=C — their job logs are greped for 'nothing to do', conflict markers and progress keywords, and the WebUI no-updates detection); and (5) the run-install helper's 'zypper ps -s' (greped for the English 'running processes' service-restart marker). The USER'S interactive runs (the wrapper's terminal dup) KEEP the user's locale — but the wrapper's optional-updates skip now also accepts the Swedish nothing-to-do phrasing ('Inget att göra') so it still skips correctly on localized output. LIVE-TESTED end-to-end on this box after a full install: the regenerated downloader produced an ENGLISH dry-run cache with the real pending count in the header, the notifier's parse chain returned the 'Updates Ready to Install' verdict with the correct package count (109), and the PM runtime query returns the env-prefixed argv. — v98 REBOOT-DETECTION FIX (found live while checking the user's kernel: 'zypper needs-reboot' answered 'not a built-in command' with rc=2 — it is the dnf-compat SUBCOMMAND name from the optional zypper-needs-restarting plugin; the real zypper BUILT-IN is 'zypper needs-rebooting', exit 102 = ZYPPER_EXIT_INF_REBOOT_NEEDED, 0 = not needed, verified online against the zypper man page + openSUSE sources and live on this box). ALL THREE reboot call sites called the wrong name with inconsistent rc interpretations (the wrapper treated rc0 as required; check_reboot_required + the API python treated rc1 as required): (1) the zypper-with-ps wrapper's __znh_pm_needs_reboot ALWAYS read 'no reboot required' here (plugin missing -> rc=2 -> false negative whenever a reboot was actually needed); (2) check_reboot_required (dashboard 'Reboot Required' status) fell through to a loose kernel heuristic that compared the rpm NVRA '7.3.4-1.1.x86_64' against uname '7.3.4-1-default' — a PERMANENT FALSE 'reboot required' on this box even while running the newest kernel; (3) the dashboard API python _reboot_required fell through to marker files -> always False. THE FIX, on every surface: call 'zypper needs-rebooting' (works unprivileged) — rc 102 => reboot required (definitive), rc 0 => libzypp saw no reboot flag BUT a rolling release can install a kernel without setting them, so a NEW kernel-comparison fallback still runs before concluding 'no reboot'; any other rc => straight to the fallback. The fallback (new znh_kernel_reboot_pending / __znh_kernel_reboot_pending / _kernel_reboot_pending, bash x2 + python) compares the RUNNING kernel against the NEWEST installed kernel of the same flavor, deriving each installed kernel's uname release from the FILE LIST of the kernel RPM (each kernel package owns /usr/lib/modules/<uname-r>/... — usrmerge records the canonical /usr path while /lib is a symlink; the extraction accepts both) so the comparison always uses identical uname format (rpm %RELEASE differs cosmetically: rpm 7.3.4-1.1 ships 7.3.4-1-default) and never trusts stale /lib/modules dirs — the usrmerge path detail was caught live: the first sed draft anchored ^/lib/modules and matched NOTHING on this box. LIVE-TESTED with extraction harnesses on all three surfaces: real system (running 7.3.4-1-default = the newest installed) => CURRENT / NO REBOOT everywhere (python False), and a faked running kernel of 7.3.3-1-default (still installed here, older than 7.3.4) => KERNEL PENDING / REBOOT REQUIRED everywhere (python True) — exactly the post-dup reality the old code reported wrongly in BOTH directions. — v97 TUMBLEWEED 'zypper up' BLOCK (the user's ask: 'make sure to put block on zypper update to block it and give via cli and webbui explain why block is present for tumbleweed is used for zypper dup command instead in that is bad practise'): the zypper-with-ps wrapper now REFUSES 'zypper up' / 'zypper update' on rolling openSUSE (Tumbleweed + Slowroll, detected via /etc/os-release ID/VARIANT_ID) with a full CLI explanation — Tumbleweed moves in full SNAPSHOT CHAINS and the only officially supported way between them is 'zypper dup' (dist-upgrade); 'zypper up' does a PARTIAL upgrade (skips vendor/arch changes, can split dependency chains across snapshot boundaries, can leave the system in a mixed unsupported state — the classic 'fixed it by running dup afterwards' scenario) — and points at 'zypper dup' as the command to run (which through the same wrapper also gets service-restart checks, reboot detection, optional Flatpak/Snap/Soar/brew/pipx updates and duplicate-RPM cleanup). The guard handles global flags before the verb (--non-interactive update), fires BEFORE the update flow, and covers every surface that routes through the wrapper: the fish zypper function (update/up already in its routing list), the bash/zsh aliases, the fish sudo handler ('sudo zypper up'), and direct invocations; known pre-existing gap: 'sudo zypper up' in bash/zsh bypasses (no sudo wrapper there, same as the post-update checks). Non-update commands pass through untouched. WebUI: the dashboard gains an explainer card ('Why zypper up is blocked on this system') rendered ONLY on rolling openSUSE at generation time, with the same reasoning + the dup recommendation; the install flow logs a one-line note on Tumbleweed so the block is visible at install time too. — v96 SUDOEDIT EDITOR PICKER v96 ADDITIONS (the user-approved follow-up to v95: a menu status view + a scripting list flag): (1) the interactive --set-sudo-editor menu gains an 's) status' option that prints the ACTIVE editor (read from the managed fish conf.d file, falling back to the .bashrc managed block), the persisted ZNH_SUDO_EDITOR config key, and whether both managed config files are present — then re-prompts; an out-of-range number now gets a one-line hint + re-prompt (bounded, 5 tries) instead of a hard exit, while empty/EOF and other non-numeric input still cancel immediately; the prompt shows the full option set [1-N/a/s]. (2) new --set-sudo-editor --list (alias: 'list') for scripts: the installed editor candidates on STDOUT one-per-line in smart-pick order (pipeable; rc=1 when no known editor is installed so scripts can detect it) with the status block on STDERR — backed by the same EARLY stdout/stderr fd swap the repo-key-doctor --json mode uses (before the startup banner, list printed on the saved fd 3 = the real stdout) so the banner/logs can never pollute the list. Help text documents both. — v95 SUDOEDIT EDITOR CHOICE FOR THE 'sk' ALIAS (--set-sudo-editor / --remove-sudo-editor; the user's ask: 'add this as optional editor chouce menu make also user chooce wich one should picked editor instead of kate' for fish AND bash + 'make button make them chouse what editor tey want to edit files in webb ui or flag with smart editor picker so it is easy for them'): sudoedit now uses a USER-CHOSEN editor instead of a hardcoded one — the interactive menu (run with no argument) lists every INSTALLED editor, GUI editors with a block/wait flag first (kate -b, kwrite, gedit, gnome-text-editor, xed, mousepad, pluma, featherpad, geany, code --wait, code-oss --wait, emacs) then terminal editors (micro, nano, nvim, vim, vi), plus an 'a) auto' smart-pick option (first installed editor from that order); a direct pick accepts any editor command and multi-word commands work even unquoted because the dispatch joins the remaining args (--set-sudo-editor kate -b == --set-sudo-editor "kate -b"); 'auto' goes straight to the smart pick; non-interactive contexts (WebUI quick action, piped runs) fall back config -> auto so nothing hangs. Persistence: new ZNH_SUDO_EDITOR config key with FULL 6-surface wiring (config template block + dashboard-schema string row with presets + both load_config validator passes (max 60 chars) + _mark_missing_key + the missing-key feature description + the debug print) and a WebUI Settings drawer row (advanced, presets + free entry). What gets written (an improvement over the naive echo >> config.fish recipe, which accumulates one duplicate line per run): fish gets a MANAGED conf.d file ~/.config/fish/conf.d/zz-sudo-editor.fish with 'set -gx SUDO_EDITOR "<editor>"' + 'alias sk \'SUDO_EDITOR="<editor>" sudoedit\'' (whole-file rewrite = idempotent); bash gets a MARKED block in ~/.bashrc between '# >>> zypper-auto-helper sudoedit editor (SUDO_EDITOR + sk) >>>' / '<<<' markers holding 'export SUDO_EDITOR="<editor>"' + 'alias sk="SUDO_EDITOR=\"<editor>\" sudoedit"' (the previous managed block is sed-removed first, so re-runs REPLACE it, never append duplicates); both files are syntax-checked after every write (fish -n on the conf.d file, bash -n on .bashrc) and a failed check rolls the write back; under sudo the files are chown'd back to SUDO_USER (SUDO_USER_HOME-aware like the installer). Uninstaller (per the always-update-the-uninstaller rule): --remove-sudo-editor removes the managed fish file, ONLY the marked .bashrc block (nothing else in .bashrc is touched), and the ZNH_SUDO_EDITOR conf key. The install flow applies a configured ZNH_SUDO_EDITOR right after the shell-alias step (or logs a one-line discovery hint). WebUI: two new allowlisted quick actions — 'sudo-editor' (no-arg = config/smart-pick, non-interactive-safe, needs_dash_user_env so the root job writes the DESKTOP user's fish/bash configs instead of root's) and 'sudo-editor-remove' (confirm phrase) — plus two buttons in the Quick Actions grid. Completions: the new flags added to the bash ZNH_CLI_WORDS list, the zsh _znh_cmds array, and the fish complete lines (also backfilled --repo-key-doctor, which had been missing from all three). — v94 OPENSUSE/TUMBLEWEED KEY-TRUST FIX (caught live on a Tumbleweed install: every URL-keyed repo classified UNTRUSTED and the installer reported UNHEALTHY because openSUSE/SUSE rpm stores gpg-pubkey VERSION as the 8-hex SHORT key ID while Fedora stores the full 40-hex fingerprint — trust matching now goes through znh_repo_key_doctor_fpr_matches (full 40-hex | 16-hex long ID | 8-hex short ID, case-insensitive), verified live: insync UNTRUSTED->OK and google-chrome UNTRUSTED->ROTATED (a real vendor rotation) ->repaired; UNTRUSTED is now INFORMATIONAL and never fails verification (exit 3 from fix-all, WARN lines + a normal-urgency dedup'd notification, a separate 'untrusted' count in --json/state file, badge tooltip note); and a v94 keys cache archives every key the engine imports so repaired URL-only-key repos re-classify OK on the next scan (the rpmdb ID alone can never match their imported SUBKEYS — google-chrome was repaired yet still ROTATED before this; verified live: total=14 ok=4 attention=0 untrusted=0 after one fix-all) — v93 UNIVERSAL REPO KEY DOCTOR (new --repo-key-doctor engine: detects + repairs GPG signing-key problems for ANY RPM repo — scans every enabled gpgcheck=1 repo in /etc/yum.repos.d + /etc/zypp/repos.d, fetches each gpgkey URL, classifies OK / ROTATED (trusted primary, new subkeys — the vendor key-rotation case caught live on Warp's 2026-11-04 warpdotdev subkey rotation that broke warp-terminal transactions and offline upgrades) / RPMDB-DRIFT / MISSING-FILE / UNTRUSTED (a fetched key whose primary is NOT already trusted is refused — never auto-imported; --import-new is the explicit opt-in) / UNREACHABLE; repairs use a timestamped .bak backup, a Fedora-version-aware rpm import, a per-repo cache clean, and a functional makecache / zypper-refresh verification; subcommands status|scan|fix [repo-id]|fix-all|autoheal|rollback with --dry-run/--json/--yes/--import-new; --json emits machine-readable status and every run persists /var/lib/zypper-auto/repo-key-doctor.json for tooling; file-only-key repos are probed via their repomd.xml signature so vendor rotations are caught even without a gpgkey URL (the new STALE-KEY classification); autoheal is wired in as verification CHECK 54 (TOTAL_CHECKS 53 -> 54) so the periodic zypper-auto-verify.timer auto-detects + self-heals signing-key problems and fails verification on attention states; a Repo Key Doctor copy-to-run quick-action button was added to the WebUI commands section, a Repo Keys health badge (OK/ATTN/UNKNOWN/N/A, fed by the state file, self-updating on every periodic verify cycle) was added to the dashboard feature badges, --json now includes an escaped per-repo detail field, and the STALE-KEY hint names the rpm package that OWNS the key file with the one-command 'sudo dnf reinstall <owner>' fix; the Repo Keys badge is now CLICKABLE like Media Repos (green = info overlay, yellow = opens the fix quick action, gray = opens it too) backed by two new server-side quick actions (repo-key-doctor fix-all with the REPOKEYFIX confirm phrase + repo-key-doctor-status read-only); --flat emits NDJSON (one JSON object per repo, jq-friendly, implies --json); and verification Check 54 now sends a CRITICAL desktop notification naming the affected repos when attention states are found; repo-file variables ($releasever/$basearch/$arch/$contentdir, bare + braced) are now expanded in gpgkey paths and baseurls exactly like dnf — caught live on a Fedora 44 host where every stock Fedora/RPM Fusion/Terra repo classified MISSING-FILE because the engine treated RPM-GPG-KEY-fedora-$releasever-$basearch as a literal filename; the Check 54 attention notification is now DEDUP'd — once per changed repo set + a cooldown reminder + a resolved notice, with VERIFY_REPO_KEY_NOTIFY_ENABLED / _COOLDOWN_HOURS config keys and WebUI Settings rows, fixing a live ~100-popup spam storm from a persistent attention repo on the 30-minute verify timer) — v92 DESKTOP SHORTCUT SYNC (the user's ask: 'now make it synch with shortcuts' — the follow-up to the v91 port autopilot): the generated desktop shortcut now embeds X-ZypperAuto-Shortcuts-Version, and the Smart Update check rewrites the shortcut whenever the installed copy's marker differs from the generator's — the marker is the source of truth, so shortcuts always match the deployed helper (actions, DASHBOARD_PORT behavior, translations, icons) instead of relying on the fragile legacy content heuristics (kept as belt-and-braces; pre-marker files always rewrite); the Desktop-surface copy re-syncs whenever its own marker drifts from the master; a rewrite now prints a one-line sync note; and the notification 'Open Dashboard' action's last-resort URL fallback is PORT-AWARE (reads the dashboard-http.port file v91 writes on every server start, 8765 fallback) instead of a hardcoded 8765 URL that would 404 on a moved/pinned port. The main shortcut already launches 'zypper-auto-helper --dash-open' (port-correct by construction), which the regression now pins with a drift guard against hardcoded-URL Exec lines. New focused regression regressions/test_dashboard_shortcut_sync_regression.sh with SANDBOXED runtime fixtures: first call creates the shortcut + Desktop copy with the marker, a drifted marker (90) triggers a resync with the sync note, and an up-to-date call is a no-op. — v91 DASHBOARD PORT AUTOPILOT (the user's ask: 'create config for port choose i should auto pick free port that has not conflict it should detect that. auto or manually set' + 'it should detect if a app tries use port that dashboard have it should change automatic and give user notification about that'): new DASHBOARD_PORT config key — auto (the default) or a fixed 1024-65535 port, with full wiring (shell default + /etc/zypper-auto.conf template block + dashboard-schema string row with an 'auto' preset + load_config validator that falls back to auto with a config warning on typos + missing-key registration/doc + a Settings drawer row whose Custom... field accepts any port); every dashboard server-start path (the non-root --dash-open fast path, the root run_dash_open_only, and the --dash-bg background service) now resolves the preferred port from the config, and when another application already holds it DETECTS the occupying process (ss -lptnH best-effort pid/name), MOVES to the next free port (foreground 8765-8790; the BG service keeps its own 8791-8800 range), and sends the user a desktop notification with the new URL (notify-send as the desktop user, or sudo -u + the session bus when root) — a taken manual port falls back with a clear warning so a conflict never breaks the launch, and an all-ports-busy range is an explicit warning too; the localhost Settings API's CORS origin gate now accepts ANY localhost port (was the fixed 8765-8790 range — remote origins stay rejected) so a pinned DASHBOARD_PORT can never lock the Settings drawer out; and the WebUI 'Open Live URL' button builds its URL from location.port so it always points at the port the dashboard actually serves on. — v90 media-repos VERIFY-SCHEDULE SELF-HEAL + QUIET SKEW LOGS + SKEW-RESILIENT FFMPEG SWAP (implements all four v89 follow-up suggestions: the libheif-freeworld best-effort step now lives in the shared znh_media_repos_libheif_freeworld_heal helper that ALSO runs from the periodic verification — so the freeworld complement lands the moment RPM Fusion publishes the matching build, without waiting for the next --media-repos run — and it gained a QUIET resolvability pre-check (dnf install --assumeno under LC_ALL=C, locale-proof markers 'Problem:'/'Failed to resolve') so the known-skew state logs only a friendly WARN instead of a scary EXECUTE_GUARDED FAILURE banner (the user's ask after seeing the v89 log); the ffmpeg swap gained the same skew resilience — a failed swap retries via the documented plain 'install -y ffmpeg --allowerasing' form (verified online: unlike a skewed swap transaction it can NEVER remove ffmpeg-free without installing the replacement) and both Step 5 branches now verify 'rpm -q ffmpeg' afterwards so a skipped-but-successful transaction is an honest error; and scripts/syntax-check.sh now runs shellcheck at the documented repo standard --severity=warning, overridable via SYNTAX_SHELLCHECK_SEVERITY, so the suite preflight is green again instead of failing on the 17 pre-existing style-level notes in untouched legacy regions) — v89 media-repos RPM-FUSION SKEW-PROOF MULTIMEDIA GROUP (live-caught on the user's Fedora 44 host via the WebUI quick action: 'dnf5 install @multimedia' failed as a WHOLE transaction because RPM Fusion's libheif-freeworld-1.23.6 pins libheif = 1.23.6 while Fedora updates ships libheif/libheif-ffmpeg 1.23.7 — the classic recurring freeworld-lag skew, dnf5's own hint being --skip-broken; v89 retries the group with --skip-broken so one skewed package can no longer fail the whole run, RE-PROBES the freeworld GStreamer set to verify it actually landed (rc=1 if the resolver skipped it), adds a best-effort libheif-freeworld step (the HEIC H.264/HEVC complement; non-fatal while RPM Fusion lags, retried on every run until the matching build is published), and keeps the non-interactive fully-set-up no-op OFF while libheif is installed without its freeworld complement so quick actions self-heal the gap) — v88 media-repos INTERACTIVE OFFERS (the user's ask: 'it should ask if i want to enable/install' — caught live on the fully-set-up Fedora 44 host: the run showed 'Terra Mesa override : NOT ENABLED <-- did not ask' and exited with the no-op shortcut, so the OPTIONAL component was never offered; and 'ffmpeg-free (base build) : NOT INSTALLED <-- did not ask' read like a missing component when ffmpeg-free being ABSENT is the CORRECT state whenever the full-codec ffmpeg is in use — installing it would REPLACE the full build) — v88 makes the fully-set-up no-op shortcut apply ONLY to non-interactive runs (WebUI quick actions, scripts, piped stdin keep the fast no-op; the Mesa override stays opt-in only there), so interactive runs (and dry-runs) proceed through the idempotent flow and the optional Terra Mesa prompt is shown/previewed even when the standard set is complete, plus the best-effort final refresh steps; the ffmpeg-free probe line now labels its state honestly (NOT PRESENT — expected, the full-codec ffmpeg is in use / INSTALLED — will be swapped / NOT INSTALLED — the run installs the full-codec ffmpeg directly) + arch-repos NO DUPLICATE KEY RETRIES (the second webui-faster round; live-caught from the user's v85 Garuda run, 7m2s end-to-end: the run re-ran coderkun-aur's doomed ~75s capped-HKP import chain a SECOND time in the loop after the pre-loop sync had already failed it, and re-ran ~15s of redundant gpg finger/lsign calls per already-enabled repo) — v87 adds pre-loop failure memory (a repo whose key the pre-loop sync could not import is never retried in the loop; fresh enables fail fast WITHOUT a duplicate ~75s chain, already-enabled repos log the no-retry note), and the in-loop already-enabled key-sync branch now only installs KEYRING-PACKAGE keyrings (archlinuxcn/blackarch — an already-enabled section resolves their chicken-and-egg) instead of re-running the importer for every hex key the pre-loop pass just verified + media-repos FULLY-SET-UP FIX (live-caught on the user's own Fedora 44 host: running --media-repos printed 'Terra multimedia : MISSING' in the pre-run probe, then the idempotency shortcut declared 'already fully set up (RPM Fusion + Terra + codec set present)' and exited — because the shortcut never required the Terra MULTIMEDIA subrepo, so terra-release-multimedia was never installed on a release that HAS it (verified: dnf repoquery answers terra-release-multimedia-0:44-11.noarch); the fix makes the shortcut require the subrepo WHEN it is published for the release (a repoquery publishability check, same probe Step 2 already used; releases where it is not published keep the honest no-op, and dry-run treats it as possibly-published so the preview lists the 'would probe + enable' step instead of a false no-op) + arch-repos FAIL-FAST KEYS + PRE-LOOP KEY SYNC (the webui-faster round; live-caught from the user's v84 Garuda run: the blackarch keyring install failed rc=124 — its pacman -Sy burned the whole 90s budget on pacman's OWN auto-import of coderkun-aur's unobtainable key over the broken HKP path — because the blackarch install ran at target #8 while the coderkun key sync sat unrun at #14; AND the DB03... key is verified published NOWHERE: keyserver.ubuntu.com + keys.openpgp.org + keys.mailvelope.com all miss it and every upstream keyfile link is a dead 404, so the HKP keyserver loop burned minutes per unobtainable key) — enable-all --import-keys now key-syncs EVERY importable hex-key target BEFORE the loop (local pacman-key --add from the batch pre-fetched .arm files, so no module sync ever needs pacman's keyserver import at all), every HKP pacman-key --recv-keys attempt is capped (timeout 25 per keyserver — the uncapped loop dominated the bulk run's wall-clock), and every module pacman sync adds --ask=64 (verified from pacman's alpm.h: bit 6 = the IMPORT_KEY question and --ask INVERTS the matched default — the import prompt's default Y becomes an instant REFUSAL, so a sync-time import attempt of an unobtainable key — always futile since obtainable keys were already imported by the helper's web chain — fails fast with an attributed 'key unknown' db error instead of stalling for the full timeout window); the coderkun-aur catalog note now documents the live-verified unobtainable-key situation (keep it disabled until the maintainer publishes the key) + arch-repos PROCESS-TREE-SAFE SYNCS (live-caught on the Garuda VM: an enable-all run sat FROZEN at the '[webui] stage: arch-repos archlinuxcn (5/15)' stage line even though the 90s sync timeout had already fired — when timeout SIGTERMs pacman, an orphaned pacman-key/gpg child spawned by pacman's own db-key auto-import over the slow HKP path keeps holding the $(...) command-substitution output PIPE, and the capture waits on that orphan forever; classic orphan-holds-pipe) — new znh_arch_repos_pacman_sync helper routes EVERY module pacman -Sy (single-enable FC9 validation, bulk final validation, health, keyring-package installs) through one hardened path: output captured to a TEMP FILE (orphans cannot hold a file hostage), timeout -k 15 (SIGTERM then SIGKILL follow-up), LC_ALL=C (deterministic English wording for the attribution greps on every locale), --noconfirm (auto-answers the unknown-db-key import prompt with its default Y), rc reporting via ZNH_ARCH_REPOS_SYNC_RC for direct callers, and a dirmngr flush on timeout (rc 124/137) so a pinned keyserver state cannot poison later syncs + arch-repos KEY AUTO-IMPORT + BlackArch (live-caught from the user's Garuda run: a plain sudo pacman -Sy stalled on 'fel: coderkun-aur: nyckel DB03E36F7F2BD6C3EDBF30DDC1A4F1C3A5397243 är okänd / Importera PGP-nyckel?' — the maintainer ROTATED the signing key, the wiki Key-ID is stale, AND the Swedish locale hid the failure from the old error|fail greps) — the coderkun-aur catalog key fixed to the live 40-char fingerprint; enable-all --import-keys KEY-SYNCs already-enabled repos whose catalog key is missing (heals rotated keys; warn-only, the section stays); the keyring-package flow generalized + made idempotent via pacman -Q (archlinuxcn-keyring + blackarch-keyring); BlackArch (blackarch.org, verified from the official strap.sh: direct Server https://blackarch.org/blackarch/blackarch/os/$arch + blackarch-keyring package) added to the catalog with the same chicken-and-egg write-first handling; --ask semantics verified from pacman sources (the import-key question bit is 64 and INVERTS the default, so --noconfirm is the correct auto-import mechanism) + arch-repos INCLUDE-FILE HYBRID (the user's idea) — every managed repository stanza now lives in /etc/pacman.d/zypper-auto-repos.conf and pacman.conf only ever carries ONE managed Include line for it (verified from pacman.conf(5): Include files can contain repositories; written once, idempotently); pre-v82 managed blocks in pacman.conf are auto-MIGRATED into the include file on the next enable run (python mover + pacman-conf --repo-list before/after validation with full restore on any mismatch; plain user-added sections like a pre-existing chaotic-aur are never touched); ALL read probes (section_exists FC3, ALHP level detection, list/badge enablement) check BOTH locations so unmigrated systems keep working; remove_section now removes only the NAMED repository's managed block from BOTH files (fixes a pre-v82 latent bug where the managed pass dropped EVERY managed block — nuking all other helper-enabled repos when one was removed) and the single-enable FC9 rollback switched to the bulk-style per-section removal with migration-aware conservative restore; disable/disable-all/health previews + post-removal checks + backups cover both locations; ZNH_ARCH_INCLUDE_FILE test override hook added; regression script synced (new v82 wiring assertions + include-file runtime fixtures + a drift guard that append_block never writes to pacman.conf again) + arch-repos URL states + health watchdog — dead-host vs URL-dead distinction ([HOST DOWN — key trusted] marker in list/WebUI when the key imported fine but the host is down; enable-all rollbacks log 'host down — key trusted'; health-run bug fixed: 'unreachable' used to fall through to 'unknown' in the url-state TSV) + http-only catalog URLs (the 'ada' case: permanently plain-http server) moved OUT of the enable-all bulk targets into a separate 'Refused (http-only catalog URL)' list so the failed summary only shows genuine surprises, plus [HTTP-ONLY — refused by the HTTPS failcheck] markers in list text / list --json (url_state=http-refused) / WebUI (Copy-CLI button instead of a dead-end Enable) + opt-in ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS watchdog (hours; 0=off default): installs zypper-arch-repos-health.service + .timer running '--arch-repos health --auto-disable --yes' on a schedule (pacman.conf-guarded so non-Arch hosts exit cleanly; setting it back to 0 removes the units; full config wiring: template + schema + validators + missing-key desc + Settings drawer + settings dump; the uninstaller removes the units) + archlinuxcn chicken-and-egg fixed (keyring-package repos write the section FIRST, then install the keyring from the now-existing repo, rolling back on failure — caught live: 'target not found: archlinuxcn-keyring' under import-before-write) + arch-repos WebUI key-doctor + Check-host-liveness toolbar buttons (read-only quick actions), --probe-urls CLI flag (parallel catalog URL probe, 4 concurrent — refreshes [URL DEAD]), and a compact key-health sub-badge on the Arch Repos badge (keys: present/total + keyserver state, via new status-data.json fields) + key-doctor read-only diagnostics, batch parallel key pre-fetch, URL-liveness markers (keyserver config state + repair status, live WEB#1/WEB#2 endpoint tests, keyfile config, catalog keys present/missing in the pacman keyring), batch parallel key pre-fetch (3 concurrent xargs web downloads before the enable-all loop — in-loop imports become local pacman-key --add), and URL-liveness markers ([URL DEAD] in list/WebUI from the enable/enable-all/health validation outcomes — dead hosts visible BEFORE a run) + arch-repos key import REPAIRS the system keyserver config after a web import (gpg.conf/dirmngr.conf -> keyserver hkps://keyserver.ubuntu.com, backup + dirmngr restart, once per run — makes pacman-key --refresh-keys + makepkg/AUR helpers work system-wide again), gains web#2 keys.openpgp.org VKS (40-char fingerprints) + a configurable raw-keyfile fallback (ZNH_ARCH_REPOS_KEYFILES=name=url), and the bulk run emits progressive [webui] stage lines (repo x/N) for live WebUI feedback + key import via keyserver WEB endpoint first (bypasses broken dirmngr), import-before-write, ONE final pacman -Sy (14 syncs -> 1) + nemesis_repo (erikdubois, verified from the upstream README) added to the catalog + arch-repos key import iterates known-good keyservers (pacman-key --keyserver list, dirmngr flush between attempts — kills the dead-SKS "Server indicated a failure" failures; strict 8/16/40-hex key-ID sanity; coderkun-aur catalog Key-ID typo fixed) + ALL Arch-family distros detect as pacman (expanded IDs + /etc/pacman.conf filesystem hint) + arch-repos non-Arch apply attempts are clear errors with distro-aware guidance (CLI rc=1 + WebUI always-visible Arch-only card + badge-click explanation) + enable-all bulk setup (--import-keys auto key import + smart per-repo failure handling) + per-repo SigLevel choices in CLI/WebUI + arch unofficial repo manager with hard safety checks + Arch-only WebUI (enable/disable + health + auto-disable failsafe) + notifier dedupe + stale-cache guard + copr-search TUI + media-repos all-distro + changelog title+message view + universal Flatpak remotes + dashboard + diagnostics + hardened self-update + turbo/rollback hygiene
 # This installer deploys the zypper auto-helper stack (downloader + notifier +
 # verification/auto-repair tooling), with:
 # - a live HTML "Command Center" dashboard (optional)
@@ -1653,7 +1653,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--app-worlds|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -3813,10 +3813,16 @@ SNOOZE_LONG_HOURS="24"   # used by the "1d" snooze button
 # Config key: INSTALL_CLICK_SUPPRESS_MINUTES (default 120; 0 disables)
 
 # Create log directory
-mkdir -p "${LOG_DIR}"
+# v112: best-effort creation + mode — read-only helper-only invocations
+# ('--my-tools list', '--app-worlds status', '--help', ...) are documented
+# to need NO root, but on an installed host the root-owned /var/log/
+# zypper-auto cannot be created/chmodded by the user and the bare failure
+# aborted the whole run under set -e BEFORE any dispatch. Root runs are
+# unchanged (both commands succeed); non-root runs degrade gracefully.
+mkdir -p "${LOG_DIR}" 2>/dev/null || true
 # Root log directory is readable by root and group only; individual
 # files may have their own tighter permissions (e.g. 600).
-chmod 750 "${LOG_DIR}"
+chmod 750 "${LOG_DIR}" 2>/dev/null || true
 
 # Dedicated trace log used for high-volume shell tracing and very
 # fine-grained events. This is appended to across runs so the
@@ -3933,12 +3939,18 @@ cleanup_old_logs() {
 }
 
 # Initialize log file
-echo "==============================================" | tee "${LOG_FILE}"
-echo "Zypper Auto-Helper Installation Log" | tee -a "${LOG_FILE}"
-echo "Started: $(date)" | tee -a "${LOG_FILE}"
-echo "Log file: ${LOG_FILE}" | tee -a "${LOG_FILE}"
-echo "==============================================" | tee -a "${LOG_FILE}"
-echo "" | tee -a "${LOG_FILE}"
+# v112: the banner writes are best-effort ({ ... } || true disables set -e
+# inside the group) — an unwritable root-owned LOG_FILE no longer aborts a
+# non-root helper-only run before dispatch (tee still passes the lines to
+# stdout, so the console output is unchanged for everyone).
+{
+    echo "==============================================" | tee "${LOG_FILE}"
+    echo "Zypper Auto-Helper Installation Log" | tee -a "${LOG_FILE}"
+    echo "Started: $(date)" | tee -a "${LOG_FILE}"
+    echo "Log file: ${LOG_FILE}" | tee -a "${LOG_FILE}"
+    echo "==============================================" | tee -a "${LOG_FILE}"
+    echo "" | tee -a "${LOG_FILE}"
+} 2>/dev/null || true
 
 # Logging / debug configuration
 # Global debug flag, can be enabled via --debug on the CLI or via
@@ -4019,11 +4031,17 @@ _log_write() {
     line="[${level}] ${ts} [RUN=${RUN_ID}]${trace_tag} ${msg}"
 
     # 1) Always write clean text to LOG_FILE
-    echo "${line}" >> "${LOG_FILE}"
+    # v112: best-effort — a non-root helper-only run (documented: read-only
+    # subcommands need no root) would abort at this bare append when LOG_FILE
+    # is root-owned; root runs are unchanged. The 2>/dev/null comes FIRST so
+    # the shell's own redirection-failure message is silenced too.
+    echo "${line}" 2>/dev/null >> "${LOG_FILE}" || true
 
     # 2) Mirror structured lines into TRACE_LOG (best-effort)
     if [ -n "${TRACE_LOG:-}" ]; then
-        echo "${line}" >> "${TRACE_LOG}" 2>/dev/null || true
+        # v112: 2>/dev/null FIRST so the shell's own redirection-failure
+        # message is silenced for non-root runs (semantics unchanged).
+        echo "${line}" 2>/dev/null >> "${TRACE_LOG}" || true
     fi
 
     # 2b) Dashboard live log: a stable file name that the HTML dashboard can
@@ -10674,10 +10692,20 @@ ZNH_SCRUB_GHOST_EOF
 # Load external configuration if present, otherwise create a default template.
 load_config() {
     if [ -f "${CONFIG_FILE}" ]; then
-        log_info "Loading configuration from ${CONFIG_FILE}"
-        # shellcheck source=/etc/zypper-auto.conf
-        # shellcheck disable=SC1091
-        . "${CONFIG_FILE}"
+        if [ -r "${CONFIG_FILE}" ]; then
+            log_info "Loading configuration from ${CONFIG_FILE}"
+            # shellcheck source=/etc/zypper-auto.conf
+            # shellcheck disable=SC1091
+            . "${CONFIG_FILE}"
+        else
+            # v112: a non-root READ-ONLY run (the help/my-tools/app-worlds
+            # surfaces) on a host where the config is root-only (this script's
+            # umask 077 leaves it 600, and it carries WEBHOOK_URL so it is
+            # deliberately NOT made world-readable) proceeds with defaults
+            # instead of aborting at the bare source. Root runs are unchanged
+            # (root always reads the file, exactly as before).
+            log_warn "Configuration ${CONFIG_FILE} is not readable by this user; continuing with defaults (read-only surface)."
+        fi
     else
         log_info "No configuration found at ${CONFIG_FILE}; generating default config"
         cat > "${CONFIG_FILE}" << 'EOF'
@@ -15657,6 +15685,29 @@ generate_dashboard() {
              per file-driven tool) — see _znhMyToolsRender. -->
         <div id="my-tools-cards" style="margin-top: 10px; display:grid; gap: 12px;">(loading the tool catalog…)</div>
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">The vfio state refreshes from the localhost API (127.0.0.1:8766) on every data cycle, plus one live upstream probe per dashboard open (v108); install/update/remove run via allowlisted quick actions with confirmation phrases.</div>
+      </details>
+
+      <!-- App Worlds (v112): Android via Waydroid + macOS via Darling — the -->
+      <!-- open FlowOS trick (apps from other ecosystems appear in the KDE -->
+      <!-- menu via freedesktop .desktop entries). The state + buttons are -->
+      <!-- JS-rendered from /api/app-worlds/status (see _znhAppWorldsRender). -->
+      <details id="app-worlds-drawer" style="margin-top: 16px;">
+        <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ App Worlds (Android via Waydroid + macOS via Darling — the open FlowOS trick)</summary>
+        <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
+          Install an app from ANOTHER ecosystem and it just appears in your KDE menu — the one thing
+          FlowOS sells, rebuilt from open tools you control. Both worlds work through the standard
+          freedesktop .desktop mechanism: Android (Waydroid) runs a full Android/LineageOS system in an
+          LXC container sharing your kernel and writes its app launchers into
+          ~/.local/share/applications by itself; macOS (Darling) is the Darwin/macOS translation layer
+          (CLI-first — GUI is experimental), installed from the upstream nightly builds and
+          sha256-verified before anything is touched. Android installs enable waydroid-container and
+          ALWAYS pass the OTA URLs (Fedora's waydroid build ships empty channels, so a bare
+          'waydroid init' fails). Honest limits: Waydroid is a ROOTFUL LXC container (weaker isolation
+          than podman/distrobox — not a security sandbox); on Fedora, Darling has no FFmpeg 8 /
+          libjpeg 8, so audio/video decoding and JPEG are unavailable.
+        </div>
+        <div id="app-worlds-status" style="margin-top: 10px; display:grid; gap: 12px;">(loading the App Worlds state…)</div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">State refreshes from the localhost API (127.0.0.1:8766) on every data cycle; installs/removes run via allowlisted quick actions with confirmation phrases (ANDROIDINSTALL / ANDROIDREMOVE / MACOSINSTALL / MACOSREMOVE).</div>
       </details>
 
       <div style="margin-top: 14px;">
@@ -36011,6 +36062,145 @@ generate_dashboard() {
         });
     } catch (eMTW) {}
 
+    // ---- App Worlds drawer (v112): Android via Waydroid + macOS via Darling.
+    // State renders from /api/app-worlds/status; every button routes through
+    // the allowlisted quick actions. NOTE: string concatenation only — the
+    // dashboard heredoc is unquoted, so JS template literals or dollar signs
+    // would be expanded by bash (the same rule as the arch-repos renderer).
+    var _znhAppWorldsData = null;
+    function _znhAppWorldsEscape(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function _znhAppWorldsRender() {
+        var el = document.getElementById('app-worlds-status');
+        if (!el) return;
+        var d = _znhAppWorldsData || {};
+        var a = d.android || {};
+        var m = d.macos || {};
+        var html = [];
+        // --- Android (Waydroid) card ---
+        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
+        html.push('<div style="font-weight:900; color:var(--text);">Android — Waydroid (full Android in an LXC container sharing this kernel)</div>');
+        if (a.installed) {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + '</div>');
+        } else {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed. vanilla = plain LineageOS, no Google (default) • gapps = Play Store (register the device at google.com/android/uncertified first, 10-20 min wait).</div>');
+        }
+        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-android-install" title="Install waydroid from the official Fedora repo, enable the container service, and run waydroid init with the OTA URLs (vanilla image — the Fedora build ships EMPTY OTA channels so they are always passed). ANDROIDINSTALL confirmation.">Install (vanilla)</button>');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-android-install-gapps" title="The same install flow with the GAPPS image (Play Store included). Register the device at google.com/android/uncertified before the first login. ANDROIDINSTALL confirmation.">Install (gapps)</button>');
+        if (a.installed) {
+            html.push('<button class="pill" type="button" data-qa="app-worlds-android-remove" style="border-color: rgba(239,68,68,0.45);" title="Stop + remove Waydroid. Android data (images + ~/.local/share/waydroid) is KEPT; purge it afterwards with: sudo zypper-auto-helper --app-worlds android remove --purge-data. ANDROIDREMOVE confirmation.">Remove</button>');
+        }
+        html.push('</div>');
+        html.push('</div>');
+        // --- macOS (Darling) card ---
+        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
+        html.push('<div style="font-weight:900; color:var(--text);">macOS — Darling (the Darwin/macOS translation layer; CLI-first, GUI experimental)</div>');
+        if (m.installed) {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • nightly ' + _znhAppWorldsEscape(m.build_date || 'unknown') + ' @ ' + _znhAppWorldsEscape(m.commit || 'unknown') + ' • arch ' + _znhAppWorldsEscape(m.arch) + (m.update_available ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span>' : '') + '</div>');
+        } else {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed. The newest upstream nightly is downloaded, sha256-verified, and installed into /opt/darling (x86_64/arm64, glibc 2.36+ required).</div>');
+        }
+        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-macos-install" title="Install the newest Darling nightly (macho + host archives from the same day folder, sha256-verified before anything is touched, extracted into /opt/darling). MACOSINSTALL confirmation.">Install nightly</button>');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-macos-check" title="Read-only live probe of the Darling nightly server — refreshes the update-available state.">Check for update</button>');
+        if (m.installed) {
+            html.push('<button class="pill" type="button" data-qa="app-worlds-macos-update" title="Install the newest nightly over the current one (an unchanged build is an honest no-op). MACOSINSTALL confirmation.">Update</button>');
+            html.push('<button class="pill" type="button" data-qa="app-worlds-macos-remove" style="border-color: rgba(239,68,68,0.45);" title="Stop Darling and remove /opt/darling + the darling command link. The ~/.darling prefix (your macOS data) is KEPT. MACOSREMOVE confirmation.">Remove</button>');
+        }
+        html.push('</div>');
+        html.push('</div>');
+        el.innerHTML = html.join('');
+        // Wire the buttons through the standard Quick Action confirm flow.
+        var awBind = function(sel, conf) {
+            var btn = el.querySelector(sel);
+            if (!btn) return;
+            btn.addEventListener('click', function(ev) {
+                try { if (ev) addRipple(btn, ev.clientX, ev.clientY); } catch (eR) {}
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen(conf);
+                } else {
+                    copyCmd(conf.copy_cmd, btn);
+                }
+            });
+        };
+        awBind('[data-qa="app-worlds-android-install"]', {
+            action: 'app-worlds-android-install',
+            title: 'App Worlds: Install Android (Waydroid, vanilla)',
+            desc: 'Install waydroid from the official Fedora repo, enable waydroid-container, and initialize the VANILLA Android image (plain LineageOS, no Google) with the OTA URLs always passed (Fedora ships empty channels). ~1.4GB image download.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds android install --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-android-install-gapps"]', {
+            action: 'app-worlds-android-install-gapps',
+            title: 'App Worlds: Install Android (Waydroid, gapps)',
+            desc: 'The same install flow with the GAPPS image (Google Play included). Register the device at google.com/android/uncertified before the first Play Store login (10-20 min). ~1.4GB image download.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds android install --image gapps --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-android-remove"]', {
+            action: 'app-worlds-android-remove',
+            title: 'App Worlds: Remove Android (Waydroid)',
+            desc: 'Stop the session + container, disable the service, and remove the waydroid package. Android data (images + ~/.local/share/waydroid) is KEPT — purge it afterwards with --purge-data.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds android remove --yes',
+            danger: true,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-macos-install"]', {
+            action: 'app-worlds-macos-install',
+            title: 'App Worlds: Install macOS (Darling nightly)',
+            desc: 'Probe the newest Darling nightly, download the macho + host archives + SHA256SUMS, verify the sha256 sums, then extract into /opt/darling (the documented replace path) and link the darling command. Fedora gap: no FFmpeg 8/libjpeg 8 (no A/V decoding, no JPEG).',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds macos install --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-macos-check"]', {
+            action: 'app-worlds-macos-check',
+            title: 'App Worlds: Check Darling for update (read-only)',
+            desc: 'Live probe of the Darling nightly server — refreshes the update-available state shown in this drawer. Read-only.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds macos check',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-macos-update"]', {
+            action: 'app-worlds-macos-update',
+            title: 'App Worlds: Update macOS (Darling)',
+            desc: 'Install the newest Darling nightly over the current one (darling shutdown, /opt/darling replaced, re-extract). An unchanged build is an honest no-op.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds macos update --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-macos-remove"]', {
+            action: 'app-worlds-macos-remove',
+            title: 'App Worlds: Remove macOS (Darling)',
+            desc: 'Stop Darling and remove /opt/darling + the darling command link. The ~/.darling prefix (your macOS data) is KEPT — remove it manually if you want it gone.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds macos remove --yes',
+            danger: true,
+            interactive: false
+        });
+    }
+    function _znhAppWorldsFetch() {
+        var el = document.getElementById('app-worlds-status');
+        if (!el) return;
+        if (typeof _api !== 'function') return;
+        _api('/api/app-worlds/status').then(function(r) {
+            _znhAppWorldsData = r || {};
+            _znhAppWorldsRender();
+        }).catch(function(err) {
+            var msg = (err && err.message) ? err.message : 'API not reachable';
+            el.textContent = '(failed to load the App Worlds state: ' + msg + ' — start the API with: sudo zypper-auto-helper --dash-api-on)';
+        });
+    }
+    try { _znhAppWorldsFetch(); } catch (eAW0) {}
+    try {
+        window.addEventListener('znh-data-updated', function() {
+            try { _znhAppWorldsFetch(); } catch (eAW1) {}
+        });
+    } catch (eAW2) {}
+
     // Wire self-update UI (channel toggle + changelog fetch).
     _wireSelfUpdateUI();
     // Wire Snapper manager UI.
@@ -39866,9 +40056,25 @@ log_info ">>> Running Sanity Checks..."
 log_debug "EUID: $EUID"
 
 if [ "$EUID" -ne 0 ]; then
-  log_error "This script must be run with sudo or as root."
-  update_status "FAILED: Script not run as root"
-  exit 1
+  # v112: the READ-ONLY helper-only surfaces no longer require root — the
+  # repo has documented "read-only subcommands (list/status/check) need no
+  # root" since v107, but this unconditional guard aborted every non-root
+  # run before any dispatch (even '--help' died with "must be run with sudo"
+  # on an installed host, because the earlier v112 log-init fixes were also
+  # needed to survive this far). The state-changing subcommands of these
+  # flags are STILL root-gated by their own need_root helpers (a non-root
+  # '--app-worlds android install' elevates via sudo or fails honestly), and
+  # every other surface keeps the hard root requirement unchanged.
+  case "${1:-}" in
+    --help|-h|help|--my-tools|--app-worlds)
+      log_warn "Non-root invocation of the read-only '${1}' surface: proceeding (installs/state changes still require sudo)."
+      ;;
+    *)
+      log_error "This script must be run with sudo or as root."
+      update_status "FAILED: Script not run as root"
+      exit 1
+      ;;
+  esac
 fi
 log_success "Root privileges confirmed"
 
@@ -51576,6 +51782,13 @@ run_uninstall_helper_only() {
     echo "hole) — your own SigLevel values return from the '#ZNHNOSIG' markers; the manual"
     echo "equivalent is: sudo zypper-auto-helper --arch-repos nosig-off."
     echo "The enable/disable state log stays at /var/lib/zypper-auto/arch-repos-state.tsv."
+    echo "App Worlds (v112): the helper's own state file" | tee -a "${LOG_FILE}"
+    echo "(/var/lib/zypper-auto/app-worlds-state.json) + its download cache" | tee -a "${LOG_FILE}"
+    echo "(/var/cache/zypper-auto/app-worlds) are removed; the DEPLOYED Waydroid and Darling" | tee -a "${LOG_FILE}"
+    echo "installs are intentionally KEPT (installed Android/macOS apps still depend on" | tee -a "${LOG_FILE}"
+    echo "them) — remove them BEFORE uninstalling the helper with:" | tee -a "${LOG_FILE}"
+    echo "  sudo zypper-auto-helper --app-worlds android remove" | tee -a "${LOG_FILE}"
+    echo "  sudo zypper-auto-helper --app-worlds macos remove" | tee -a "${LOG_FILE}"
     echo "The enable history stays at /var/lib/zypper-auto/copr-history.tsv"
     echo "(repos this helper enabled + when). To remove ONLY the repos this"
     echo "helper enabled, review that file (or run: zypper-auto-helper"
@@ -51622,6 +51835,10 @@ run_uninstall_helper_only() {
     echo "    remove each with its own uninstaller (sudo <tool> --uninstall-self) or --my-tools <tool> remove." | tee -a "${LOG_FILE}"
     echo "    The curated catalog files in /etc/zypper-auto/my-tools.d/ are USER-OWNED and kept" | tee -a "${LOG_FILE}"
     echo "    (delete them manually if you want them gone)." | tee -a "${LOG_FILE}"
+    echo "  - App Worlds (v112): the helper's state (/var/lib/zypper-auto/app-worlds-state.json)" | tee -a "${LOG_FILE}"
+    echo "    + the empty-only download cache (/var/cache/zypper-auto/app-worlds) — the DEPLOYED" | tee -a "${LOG_FILE}"
+    echo "    Waydroid/Darling installs are KEPT (apps still depend on them); remove them first" | tee -a "${LOG_FILE}"
+    echo "    with: sudo zypper-auto-helper --app-worlds android remove / --app-worlds macos remove" | tee -a "${LOG_FILE}"
     echo "  - Dashboard API state + history DB: /var/lib/zypper-auto/dashboard-history.sqlite3 (and -wal/-shm)" | tee -a "${LOG_FILE}"
         echo "    plus: /var/lib/zypper-auto/dashboard-api.* /var/lib/zypper-auto/dashboard-schema.json" | tee -a "${LOG_FILE}"
         echo "    plus: /var/lib/zypper-auto/distro-upgrade.json (distro-upgrade detection state for the WebUI)" | tee -a "${LOG_FILE}"
@@ -51776,6 +51993,15 @@ run_uninstall_helper_only() {
     execute_guarded "Remove shared PM helper directory if empty (${PM_RUNTIME_HELPER_DIR})" rmdir "${PM_RUNTIME_HELPER_DIR}" || true
     # v107: same empty-only cleanup for the My Tools cache dir.
     execute_guarded "Remove My Tools cache dir if empty (/usr/local/lib/zypper-auto/my-tools)" rmdir "/usr/local/lib/zypper-auto/my-tools" || true
+
+    # v112: App Worlds helper-owned state (the DEPLOYED Waydroid/Darling
+    # installs are intentionally KEPT — installed Android/macOS apps still
+    # depend on them; remove them via the module BEFORE uninstalling:
+    # 'sudo zypper-auto-helper --app-worlds android remove' / 'macos remove').
+    execute_guarded "Remove App Worlds state files (deployed Waydroid/Darling kept)" rm -f \
+        /var/lib/zypper-auto/app-worlds-state.json || true
+    # Same empty-only cleanup for the App Worlds download cache dir.
+    execute_guarded "Remove App Worlds cache dir if empty (/var/cache/zypper-auto/app-worlds)" rmdir "/var/cache/zypper-auto/app-worlds" || true
 
     # Remove the compatibility symlink only when it points to the helper we installed.
     if [ -L /usr/bin/zypper-auto-helper ]; then
@@ -60206,6 +60432,1037 @@ znh_my_tools_remove_flow() {
     return 0
 }
 
+# --- v112: App Worlds module (Android via Waydroid + macOS via Darling) ---
+#
+# The "FlowOS trick" done with open tools (the cross-distro app layer): an
+# app from ANOTHER OS ecosystem is installed and it just appears in the KDE
+# menu, because every world ultimately drops freedesktop .desktop entries:
+#   android -> Waydroid: a full Android (LineageOS) system in an LXC container
+#              sharing the host kernel; installed Android apps write their own
+#              .desktop launchers into ~/.local/share/applications.
+#   macos   -> Darling: the macOS/Darwin translation layer (the Wine-for-
+#              macOS), CLI-first (GUI is experimental); installs to /opt/darling.
+#
+# FACTS VERIFIED LIVE (2026-12-23) BEFORE THIS MODULE WAS WRITTEN (no guessing):
+#   - Waydroid 1.6.3 ships in the OFFICIAL Fedora repository; the stock Fedora
+#     kernel carries binder support BUILT-IN ('grep binder /proc/filesystems'
+#     answers 'nodev binder'; the 7.3+ kernels use the Rust binder driver) —
+#     no DKMS module is needed on Fedora.
+#   - THE FEDORA GOTCHA (live-verified on Fedora 45): Fedora's waydroid build
+#     ships with EMPTY OTA channels, so a bare 'waydroid init' fails with
+#     "You must provide 'System OTA' and 'Vendor OTA' URLs" — every init this
+#     module runs therefore ALWAYS passes
+#       -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor
+#   - Image choice at init: -s VANILLA (plain LineageOS, no Google; the safe
+#     default here) or -s GAPPS (Play Store; the device must be registered at
+#     https://google.com/android/uncertified, 10-20 min wait).
+#   - Darling (docs.darlinghq.org, Dec 2026): the recommended install is the
+#     NIGHTLY builds. The downloads.darlinghq.org browser was reverse-
+#     engineered LIVE (a JS app over an Oracle object-storage bucket); this
+#     module drives that bucket API directly:
+#       GET <api>?fields=name,size&delimiter=/&limit=1000[&prefix=<p>]
+#     Nightlies live in nightly/<YYYYMMDD>/ (kept 7 days; verified live
+#     2026-12-23: 20261214..20261221 present) as
+#       darling-<date>-<commit>-macho.tar.xz         (always needed; ~294MB)
+#       darling-<date>-<commit>-host-<x86_64|arm64>.tar.xz (host arch; ~6.4MB)
+#       darling-<date>-<commit>-SHA256SUMS
+#     Both archives unpack into /opt/darling (the path is built-in; extract as
+#     root so the setuid darling launcher keeps its bit). Update = darling
+#     shutdown + rm -rf /opt/darling + re-extract (upstream-documented).
+#     Upstream-documented Fedora 45 gaps: FFmpeg 8 + libjpeg 8 are missing
+#     (Fedora ships 9 / .62), so A/V decoding and JPEG-via-libjpeg are
+#     unavailable; CLI tools work.
+#
+# Subcommands (run_app_worlds_only):
+#   --app-worlds [status] [--json]         both worlds (read-only, no root)
+#   --app-worlds android [status] [--json]
+#   --app-worlds android install [--image vanilla|gapps] [--dry-run] [--yes]
+#   --app-worlds android remove [--purge-data] [--dry-run] [--yes]
+#   --app-worlds macos [status] [--json]
+#   --app-worlds macos check [--json]      live nightly probe (read-only)
+#   --app-worlds macos install|update [--dry-run] [--yes]
+#   --app-worlds macos remove [--dry-run] [--yes]
+#
+# Override hooks for regression/sandbox tests (never set in production):
+#   ZNH_APP_WORLDS_STATE_DIR, ZNH_APP_WORLDS_CACHE_DIR,
+#   ZNH_APP_WORLDS_SUDO_MODE=never (fixture mode: package installs / systemctl
+#   / root-only extraction steps are LOGGED, not run; sudo is never prefixed),
+#   ZNH_APP_WORLDS_WAYDROID_BIN, ZNH_APP_WORLDS_WAYDROID_DATA_DIR,
+#   ZNH_APP_WORLDS_DARLING_BIN, ZNH_APP_WORLDS_DARLING_ROOT,
+#   ZNH_APP_WORLDS_DARLING_LINK, ZNH_APP_WORLDS_DARLING_API (points the whole
+#   nightly probe+download chain at a fixture server).
+ZNH_APP_WORLDS_STATE_DIR="${ZNH_APP_WORLDS_STATE_DIR:-/var/lib/zypper-auto}"
+ZNH_APP_WORLDS_STATE_FILE="${ZNH_APP_WORLDS_STATE_DIR}/app-worlds-state.json"
+ZNH_APP_WORLDS_WAYDROID_BIN="${ZNH_APP_WORLDS_WAYDROID_BIN:-}"
+ZNH_APP_WORLDS_WAYDROID_DATA_DIR="${ZNH_APP_WORLDS_WAYDROID_DATA_DIR:-/var/lib/waydroid}"
+ZNH_APP_WORLDS_DARLING_BIN="${ZNH_APP_WORLDS_DARLING_BIN:-}"
+ZNH_APP_WORLDS_DARLING_ROOT="${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}"
+ZNH_APP_WORLDS_DARLING_LINK="${ZNH_APP_WORLDS_DARLING_LINK:-/usr/local/bin/darling}"
+ZNH_APP_WORLDS_DARLING_API="${ZNH_APP_WORLDS_DARLING_API:-https://objectstorage.eu-frankfurt-1.oraclecloud.com/n/frkl6trjljgg/b/darlinghq/o}"
+ZNH_APP_WORLDS_CACHE_DIR="${ZNH_APP_WORLDS_CACHE_DIR:-/var/cache/zypper-auto/app-worlds}"
+ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA="https://ota.waydro.id/system"
+ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA="https://ota.waydro.id/vendor"
+# Fresh-probe globals (the my-tools v108 pattern): set by
+# znh_app_worlds_darling_check, consumed by status --json so the answer
+# reflects the LIVE probe even when the state file cannot be written (e.g. a
+# non-root dashboard server). A failed probe leaves them empty.
+ZNH_APP_WORLDS_PROBE_DATE=""
+ZNH_APP_WORLDS_PROBE_COMMIT=""
+ZNH_APP_WORLDS_PROBE_UPD=""
+_ZNH_AW_AS_ROOT=()
+
+znh_app_worlds_fixture_mode() {
+    # Fixture mode for sandbox/regression runs (never set in production):
+    # sudo is never prefixed and system-mutating steps (package installs,
+    # systemctl, extraction into /) are LOGGED instead of run.
+    [ "${ZNH_APP_WORLDS_SUDO_MODE:-auto}" = "never" ]
+}
+
+znh_app_worlds_need_root() {
+    # Same contract as znh_my_tools_need_root: populates _ZNH_AW_AS_ROOT
+    # ("" as root; "sudo" when elevation is available). Fixture mode never
+    # prefixes sudo.
+    _ZNH_AW_AS_ROOT=()
+    if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null; then return 0; fi
+    if znh_app_worlds_fixture_mode; then return 0; fi
+    if command -v sudo >/dev/null 2>&1; then
+        _ZNH_AW_AS_ROOT=(sudo)
+        return 0
+    fi
+    log_error "Root privileges are required to ${1:-do this} and sudo is not available. Re-run with sudo."
+    return 1
+}
+
+znh_app_worlds_waydroid_cmd() {
+    # Prints the waydroid command to invoke (the sandbox BIN hook wins, then
+    # the managed /opt path is irrelevant for waydroid, then PATH; empty when
+    # not installed). Read-only.
+    if [ -n "${ZNH_APP_WORLDS_WAYDROID_BIN}" ] && [ -x "${ZNH_APP_WORLDS_WAYDROID_BIN}" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_WAYDROID_BIN}"
+        return 0
+    fi
+    if command -v waydroid >/dev/null 2>&1; then
+        command -v waydroid
+        return 0
+    fi
+    printf '%s' ''
+    return 0
+}
+
+znh_app_worlds_darling_cmd() {
+    # Prints the darling command to invoke (sandbox BIN hook, the managed
+    # /opt/darling install, then PATH; empty when not installed). Read-only.
+    if [ -n "${ZNH_APP_WORLDS_DARLING_BIN}" ] && [ -x "${ZNH_APP_WORLDS_DARLING_BIN}" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_DARLING_BIN}"
+        return 0
+    fi
+    if [ -x "${ZNH_APP_WORLDS_DARLING_ROOT}/bin/darling" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_DARLING_ROOT}/bin/darling"
+        return 0
+    fi
+    if command -v darling >/dev/null 2>&1; then
+        command -v darling
+        return 0
+    fi
+    printf '%s' ''
+    return 0
+}
+
+znh_app_worlds_state_read() {
+    # Args: <world> <field> — prints one field of the world's state record
+    # (the my-tools state pattern with a 'worlds' root; empty when missing).
+    # Read-only.
+    local _awr_world="$1" _awr_field="$2"
+    [ -r "${ZNH_APP_WORLDS_STATE_FILE}" ] || { printf '%s' ''; return 0; }
+    ZNH_AW_STATE_FILE="${ZNH_APP_WORLDS_STATE_FILE}" \
+    ZNH_AW_WORLD="${_awr_world}" \
+    ZNH_AW_FIELD="${_awr_field}" \
+    python3 - <<'PYAWR' 2>/dev/null || printf '%s' ''
+import json, os, sys
+try:
+    with open(os.environ["ZNH_AW_STATE_FILE"], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    val = (data.get("worlds") or {}).get(os.environ["ZNH_AW_WORLD"], {}).get(os.environ["ZNH_AW_FIELD"], "")
+    sys.stdout.write("" if val is None else str(val))
+except Exception:
+    pass
+PYAWR
+    return 0
+}
+
+znh_app_worlds_state_set() {
+    # Args: <world> <field> <value> — set ONE field on a world's state record
+    # (record created when missing). Atomic tmp+rename, mode 0644 (the
+    # my-tools state pattern). Best-effort: never fails the caller.
+    local _aws_world="$1" _aws_field="$2" _aws_value="$3" _aws_dir
+    [ -n "${_aws_world}" ] && [ -n "${_aws_field}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    _aws_dir="$(dirname "${ZNH_APP_WORLDS_STATE_FILE}")"
+    mkdir -p "${_aws_dir}" 2>/dev/null || return 0
+    ZNH_AW_STATE_FILE="${ZNH_APP_WORLDS_STATE_FILE}" \
+    ZNH_AW_WORLD="${_aws_world}" \
+    ZNH_AW_FIELD="${_aws_field}" \
+    ZNH_AW_VALUE="${_aws_value}" \
+    python3 - <<'PYAWS' 2>/dev/null || true
+import json, os, tempfile
+path = os.environ["ZNH_AW_STATE_FILE"]
+world = os.environ["ZNH_AW_WORLD"]
+field = os.environ["ZNH_AW_FIELD"]
+value = os.environ["ZNH_AW_VALUE"]
+data = {"worlds": {}}
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        loaded = json.load(fh)
+    if isinstance(loaded, dict) and isinstance(loaded.get("worlds"), dict):
+        data = loaded
+except Exception:
+    data = {"worlds": {}}
+rec = data["worlds"].setdefault(world, {})
+if not isinstance(rec, dict):
+    rec = {}
+    data["worlds"][world] = rec
+if field in ("installed", "update_available"):
+    value = "true" if str(value).strip().lower() in ("1", "true", "yes", "on") else "false"
+rec[field] = value
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False, mode="w", encoding="utf-8")
+try:
+    with tmp as fh:
+        json.dump(data, fh, ensure_ascii=True, indent=2)
+        fh.write("\n")
+    os.replace(tmp.name, path)
+    os.chmod(path, 0o644)
+except Exception:
+    try:
+        os.unlink(tmp.name)
+    except Exception:
+        pass
+PYAWS
+    return 0
+}
+
+znh_app_worlds_android_probe() {
+    # Read-only Android/Waydroid state probes -> the ZNH_AW_ANDROID_* globals
+    # (no root needed; used by status text/JSON and the WebUI drawer).
+    ZNH_AW_ANDROID_INSTALLED=0
+    ZNH_AW_ANDROID_SERVICE="unknown"
+    ZNH_AW_ANDROID_BINDER=0
+    ZNH_AW_ANDROID_BINDERFS=0
+    ZNH_AW_ANDROID_INITIALIZED=0
+    ZNH_AW_ANDROID_IMAGE=""
+    ZNH_AW_ANDROID_VERSION=""
+    ZNH_AW_ANDROID_DESKTOP_ENTRIES=0
+    local _awap_cmd _awap_apps _awap_n
+    _awap_cmd="$(znh_app_worlds_waydroid_cmd)"
+    [ -n "${_awap_cmd}" ] && ZNH_AW_ANDROID_INSTALLED=1
+    if [ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ]; then
+        ZNH_AW_ANDROID_IMAGE="$(znh_app_worlds_state_read android image)"
+        ZNH_AW_ANDROID_VERSION="$(znh_app_worlds_state_read android version)"
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        # systemctl is-active PRINTS the state word but exits NON-ZERO for
+        # every non-active state (inactive=3, failed=1, ...) — an || fallback
+        # would append a second line to the capture (caught live by the v112
+        # harness: "inactive\nunknown"). Capture the word; only fall back to
+        # 'unknown' when systemctl printed nothing at all.
+        ZNH_AW_ANDROID_SERVICE="$(env LC_ALL=C systemctl is-active waydroid-container.service 2>/dev/null || true)"
+        [ -n "${ZNH_AW_ANDROID_SERVICE}" ] || ZNH_AW_ANDROID_SERVICE="unknown"
+    fi
+    if env LC_ALL=C grep -qw binder /proc/filesystems 2>/dev/null; then
+        ZNH_AW_ANDROID_BINDER=1
+    fi
+    if [ -d /dev/binderfs ] && [ -n "$(ls -A /dev/binderfs 2>/dev/null || true)" ]; then
+        ZNH_AW_ANDROID_BINDERFS=1
+    fi
+    if [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] \
+       || [ -d "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/images" ]; then
+        ZNH_AW_ANDROID_INITIALIZED=1
+    fi
+    _awap_apps="${SUDO_USER_HOME:-${HOME:-}}/.local/share/applications"
+    if [ -d "${_awap_apps}" ]; then
+        _awap_n="$(find "${_awap_apps}" -maxdepth 1 -type f -iname '*aydroid*.desktop' 2>/dev/null | wc -l || true)"
+        ZNH_AW_ANDROID_DESKTOP_ENTRIES="${_awap_n:-0}"
+    fi
+    return 0
+}
+
+znh_app_worlds_macos_probe() {
+    # Read-only macOS/Darling state probes -> the ZNH_AW_MACOS_* globals.
+    ZNH_AW_MACOS_INSTALLED=0
+    ZNH_AW_MACOS_BUILD_DATE=""
+    ZNH_AW_MACOS_COMMIT=""
+    ZNH_AW_MACOS_PREFIX=0
+    ZNH_AW_MACOS_ARCH="$(uname -m 2>/dev/null || printf '%s' 'unknown')"
+    ZNH_AW_MACOS_GLIBC_OK=0
+    local _awmp_glibc
+    if [ -n "$(znh_app_worlds_darling_cmd)" ]; then
+        ZNH_AW_MACOS_INSTALLED=1
+        ZNH_AW_MACOS_BUILD_DATE="$(znh_app_worlds_state_read macos build_date)"
+        ZNH_AW_MACOS_COMMIT="$(znh_app_worlds_state_read macos commit)"
+    fi
+    if { [ -n "${SUDO_USER_HOME:-}" ] && [ -d "${SUDO_USER_HOME}/.darling" ]; } \
+       || { [ -z "${SUDO_USER_HOME:-}" ] && [ -d "${HOME:-}/.darling" ]; }; then
+        ZNH_AW_MACOS_PREFIX=1
+    fi
+    _awmp_glibc=""
+    if command -v ldd >/dev/null 2>&1; then
+        _awmp_glibc="$(env LC_ALL=C ldd --version 2>/dev/null | head -n1 || true)"
+    fi
+    # glibc >= 2.36 (upstream requirement): 2.36-2.39, 2.40+, or 3.x.
+    case "${_awmp_glibc}" in
+        *2.3[6-9]*|*2.[4-9][0-9]*|*3.[0-9]*) ZNH_AW_MACOS_GLIBC_OK=1 ;;
+    esac
+    return 0
+}
+
+znh_app_worlds_status_json() {
+    # Args: [world] — ONE-LINE JSON (the v111 lesson: the new
+    # /api/app-worlds/status endpoint and the quick-action allowlist extract
+    # a single line starting with '{' and json.loads it). No arg = the full
+    # module state; 'android'/'macos' = that world's object only.
+    znh_app_worlds_android_probe
+    znh_app_worlds_macos_probe
+    local _awsj_world="${1:-}" _awsj_upd _awsj_lat_date _awsj_lat_commit _awsj_android _awsj_macos
+    _awsj_upd="$(znh_app_worlds_state_read macos update_available)"
+    [ -n "${_awsj_upd}" ] || _awsj_upd="false"
+    # Fresh probe values win (the probe-globals pattern); fall back to the
+    # persisted latest_* state fields.
+    _awsj_lat_date="${ZNH_APP_WORLDS_PROBE_DATE}"
+    _awsj_lat_commit="${ZNH_APP_WORLDS_PROBE_COMMIT}"
+    [ -n "${_awsj_lat_date}" ] || _awsj_lat_date="$(znh_app_worlds_state_read macos latest_build_date)"
+    [ -n "${_awsj_lat_commit}" ] || _awsj_lat_commit="$(znh_app_worlds_state_read macos latest_commit)"
+    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s}' \
+        "$([ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_SERVICE}")" \
+        "$([ "${ZNH_AW_ANDROID_BINDER}" -eq 1 ] && printf true || printf false)" \
+        "$([ "${ZNH_AW_ANDROID_BINDERFS}" -eq 1 ] && printf true || printf false)" \
+        "$([ "${ZNH_AW_ANDROID_INITIALIZED}" -eq 1 ] && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_IMAGE}")" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_VERSION}")" \
+        "${ZNH_AW_ANDROID_DESKTOP_ENTRIES}")"
+    _awsj_macos="$(printf '{"installed":%s,"build_date":"%s","commit":"%s","prefix_present":%s,"arch":"%s","glibc_ok":%s,"update_available":%s,"latest_build_date":"%s","latest_commit":"%s"}' \
+        "$([ "${ZNH_AW_MACOS_INSTALLED}" -eq 1 ] && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_BUILD_DATE}")" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_COMMIT}")" \
+        "$([ "${ZNH_AW_MACOS_PREFIX}" -eq 1 ] && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_ARCH}")" \
+        "$([ "${ZNH_AW_MACOS_GLIBC_OK}" -eq 1 ] && printf true || printf false)" \
+        "${_awsj_upd}" \
+        "$(__znh_distro_upgrade_json_escape "${_awsj_lat_date}")" \
+        "$(__znh_distro_upgrade_json_escape "${_awsj_lat_commit}")")"
+    if [ "${_awsj_world}" = "android" ]; then
+        printf '%s\n' "${_awsj_android}"
+        return 0
+    fi
+    if [ "${_awsj_world}" = "macos" ]; then
+        printf '%s\n' "${_awsj_macos}"
+        return 0
+    fi
+    printf '{"module":"app-worlds","android":%s,"macos":%s}\n' "${_awsj_android}" "${_awsj_macos}"
+    return 0
+}
+
+znh_app_worlds_print_status() {
+    # Args: [world] — the human-readable status (read-only, plain stdout so a
+    # non-root dashboard/API run can never hit an unwritable LOG_FILE tee).
+    local _awps_world="${1:-}"
+    znh_app_worlds_android_probe
+    znh_app_worlds_macos_probe
+    echo ""
+    echo "App Worlds — apps from other ecosystems that appear in your menu (open FlowOS-style)"
+    echo "==================================================================="
+    if [ -z "${_awps_world}" ] || [ "${_awps_world}" = "android" ]; then
+        echo ""
+        echo "Android — Waydroid (a full Android/LineageOS system in an LXC container sharing this kernel):"
+        if [ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ]; then
+            echo "  waydroid command  : installed${ZNH_AW_ANDROID_VERSION:+ (state version: ${ZNH_AW_ANDROID_VERSION})}"
+            echo "  container service : ${ZNH_AW_ANDROID_SERVICE}"
+            echo "  kernel binder     : $([ "${ZNH_AW_ANDROID_BINDER}" -eq 1 ] && printf '%s' 'present (built into this kernel)' || printf '%s' 'MISSING — Waydroid cannot run on this kernel')"
+            echo "  binderfs mounted  : $([ "${ZNH_AW_ANDROID_BINDERFS}" -eq 1 ] && printf '%s' 'yes (/dev/binderfs)' || printf '%s' 'not yet (the service mounts it on start)')"
+            echo "  initialized       : $([ "${ZNH_AW_ANDROID_INITIALIZED}" -eq 1 ] && printf '%s' "yes (image: ${ZNH_AW_ANDROID_IMAGE:-unknown})" || printf '%s' 'NO — run: sudo zypper-auto-helper --app-worlds android install')"
+            echo "  menu entries      : ${ZNH_AW_ANDROID_DESKTOP_ENTRIES} Android/Waydroid .desktop launcher(s) in ~/.local/share/applications"
+        else
+            echo "  Not installed."
+            echo "  Install with: sudo zypper-auto-helper --app-worlds android install [--image gapps]"
+        fi
+        echo "  Honest caveats    : rootful LXC (weaker isolation than podman/distrobox — not a security sandbox);"
+        echo "                      NVIDIA-proprietary/VM hosts need software rendering (see the install notes)."
+    fi
+    if [ -z "${_awps_world}" ] || [ "${_awps_world}" = "macos" ]; then
+        echo ""
+        echo "macOS — Darling (the Darwin/macOS translation layer; CLI-first, GUI experimental):"
+        if [ "${ZNH_AW_MACOS_INSTALLED}" -eq 1 ]; then
+            echo "  darling command   : installed (nightly ${ZNH_AW_MACOS_BUILD_DATE:-unknown} @ ${ZNH_AW_MACOS_COMMIT:-unknown})"
+            echo "  install root      : ${ZNH_APP_WORLDS_DARLING_ROOT}"
+            echo "  user prefix       : $([ "${ZNH_AW_MACOS_PREFIX}" -eq 1 ] && printf '%s' 'present (~/.darling)' || printf '%s' 'not created yet (created on first darling shell)')"
+        else
+            echo "  Not installed."
+            echo "  Install the newest nightly with: sudo zypper-auto-helper --app-worlds macos install"
+        fi
+        echo "  Machine support   : arch ${ZNH_AW_MACOS_ARCH}, glibc >= 2.36: $([ "${ZNH_AW_MACOS_GLIBC_OK}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'NO (nightly builds need glibc 2.36+)')"
+        echo "  Honest caveats    : CLI tools are the reliable surface (GUI is experimental); on Fedora the upstream-"
+        echo "                      documented gaps apply (no FFmpeg 8 / libjpeg 8 -> no A/V decoding, no JPEG via libjpeg)."
+    fi
+    echo ""
+    return 0
+}
+
+znh_app_worlds_darling_latest() {
+    # Args: <arch x86_64|arm64> — prints
+    #   "date|commit|macho_name|host_name|sums_name|macho_size|host_size"
+    # for the NEWEST complete nightly set (both archives + the sums file from
+    # the SAME day folder — upstream requires they match). Read-only network
+    # probe of the bucket API behind downloads.darlinghq.org.
+    local _awdl_arch="${1:-x86_64}" _awdl_api="${ZNH_APP_WORLDS_DARLING_API}" _awdl_tmp _awdl_day _awdl_out
+    command -v curl >/dev/null 2>&1 || { log_error "[app-worlds] curl is required to probe the Darling nightly server (install it with: $(znh_install_hint_for_package curl))."; return 1; }
+    _awdl_tmp="$(mktemp)"
+    if ! curl -fsSL --max-time 25 --connect-timeout 8 "${_awdl_api}?fields=name,size&delimiter=/&limit=1000&prefix=nightly/" -o "${_awdl_tmp}" 2>/dev/null; then
+        rm -f "${_awdl_tmp}" 2>/dev/null || true
+        log_error "[app-worlds] could not reach the Darling nightly listing (${_awdl_api}). Try again later."
+        return 1
+    fi
+    _awdl_day="$(python3 -c '
+import json, re, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    days = [p[:-1].rsplit("/", 1)[-1] for p in (data.get("prefixes") or []) if re.fullmatch(r"nightly/[0-9]{8}/", p)]
+    sys.stdout.write(max(days) if days else "")
+except Exception:
+    pass
+' "${_awdl_tmp}" 2>/dev/null || true)"
+    if [ -z "${_awdl_day}" ]; then
+        rm -f "${_awdl_tmp}" 2>/dev/null || true
+        log_error "[app-worlds] the Darling nightly listing carries no day folders (nightly/YYYYMMDD/) — the bucket layout changed? Report this."
+        return 1
+    fi
+    if ! curl -fsSL --max-time 25 --connect-timeout 8 "${_awdl_api}?fields=name,size&limit=1000&prefix=nightly/${_awdl_day}/" -o "${_awdl_tmp}" 2>/dev/null; then
+        rm -f "${_awdl_tmp}" 2>/dev/null || true
+        log_error "[app-worlds] could not list the Darling nightly ${_awdl_day} folder."
+        return 1
+    fi
+    _awdl_out="$(python3 -c '
+import json, re, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    macho = host = sums = None
+    for o in (data.get("objects") or []):
+        n = o.get("name") or ""
+        m = re.fullmatch(r"nightly/[0-9]{8}/darling-([0-9]{8})-([0-9a-f]+)-macho\.tar\.xz", n)
+        if m:
+            macho = (m.group(1), m.group(2), n, int(o.get("size") or 0))
+        m = re.fullmatch(r"nightly/[0-9]{8}/darling-([0-9]{8})-([0-9a-f]+)-host-([a-z0-9_]+)\.tar\.xz", n)
+        if m and m.group(3) == sys.argv[2]:
+            host = (m.group(1), m.group(2), n, int(o.get("size") or 0))
+        m = re.fullmatch(r"nightly/[0-9]{8}/darling-([0-9]{8})-([0-9a-f]+)-SHA256SUMS", n)
+        if m:
+            sums = (m.group(1), m.group(2), n, 0)
+    if macho and host and sums and macho[0] == host[0] == sums[0] and macho[1] == host[1] == sums[1]:
+        sys.stdout.write("%s|%s|%s|%s|%s|%d|%d" % (macho[0], macho[1], macho[2], host[2], sums[2], macho[3], host[3]))
+except Exception:
+    pass
+' "${_awdl_tmp}" "${_awdl_arch}" 2>/dev/null || true)"
+    rm -f "${_awdl_tmp}" 2>/dev/null || true
+    if [ -z "${_awdl_out}" ]; then
+        log_error "[app-worlds] the Darling nightly ${_awdl_day} folder has no complete set for ${_awdl_arch} (macho + host + SHA256SUMS) — try again tomorrow."
+        return 1
+    fi
+    printf '%s' "${_awdl_out}"
+    return 0
+}
+
+znh_app_worlds_darling_check() {
+    # Read-only live nightly probe (the my-tools v108 pattern): fills the
+    # probe globals (date/commit/update) and persists update_available +
+    # latest_* best-effort (a non-root run cannot write the state file — the
+    # status --json answer still carries the fresh values).
+    local _awc_arch _awc_pair _awc_cur
+    _awc_arch="$(uname -m 2>/dev/null || printf '%s' 'x86_64')"
+    case "${_awc_arch}" in
+        x86_64|aarch64) ;;
+        *) log_error "[app-worlds] Darling needs x86_64 or aarch64 (this machine: ${_awc_arch})."; return 1 ;;
+    esac
+    _awc_pair="$(znh_app_worlds_darling_latest "$( [ "${_awc_arch}" = "aarch64" ] && printf '%s' 'arm64' || printf '%s' 'x86_64' )")" || return 1
+    ZNH_APP_WORLDS_PROBE_DATE="$(printf '%s' "${_awc_pair}" | cut -d'|' -f1)"
+    ZNH_APP_WORLDS_PROBE_COMMIT="$(printf '%s' "${_awc_pair}" | cut -d'|' -f2)"
+    export ZNH_APP_WORLDS_PROBE_DATE ZNH_APP_WORLDS_PROBE_COMMIT
+    _awc_cur="$(znh_app_worlds_state_read macos build_date)"
+    if [ -n "${_awc_cur}" ] && [ "${_awc_cur}" = "${ZNH_APP_WORLDS_PROBE_DATE}" ]; then
+        ZNH_APP_WORLDS_PROBE_UPD="false"
+    elif [ -n "${_awc_cur}" ]; then
+        ZNH_APP_WORLDS_PROBE_UPD="true"
+    else
+        ZNH_APP_WORLDS_PROBE_UPD=""
+    fi
+    export ZNH_APP_WORLDS_PROBE_UPD
+    if [ -n "${ZNH_APP_WORLDS_PROBE_UPD}" ]; then
+        znh_app_worlds_state_set macos update_available "${ZNH_APP_WORLDS_PROBE_UPD}"
+        znh_app_worlds_state_set macos latest_build_date "${ZNH_APP_WORLDS_PROBE_DATE}"
+        znh_app_worlds_state_set macos latest_commit "${ZNH_APP_WORLDS_PROBE_COMMIT}"
+    fi
+    return 0
+}
+
+znh_app_worlds_android_install() {
+    # Args: <image vanilla|gapps> <dry> <yes> — install Waydroid + init the
+    # Android images. Confirm-gated (ANDROIDINSTALL); the OTA URLs are ALWAYS
+    # passed because Fedora's waydroid build ships EMPTY channels.
+    local _awai_image="$1" _awai_dry="$2" _awai_yes="$3"
+    local _awai_interactive _awai_c _awai_pkg _awai_cmd _awai_flag
+    case "${_awai_image}" in
+        vanilla|gapps) ;;
+        *) log_error "[app-worlds] --image needs vanilla or gapps."; return 1 ;;
+    esac
+    [ "${_awai_image}" = "gapps" ] && _awai_flag="GAPPS" || _awai_flag="VANILLA"
+    echo "" | tee -a "${LOG_FILE}"
+    echo "App Worlds — Android (Waydroid) install [image: ${_awai_image}]" | tee -a "${LOG_FILE}"
+    echo "  Steps: kernel binder failcheck -> install the waydroid package via ${SYSTEM_PKG_MANAGER} -> enable waydroid-container.service -> waydroid init -s ${_awai_flag} (the OTA URLs are ALWAYS passed: Fedora's waydroid build ships EMPTY OTA channels, so a bare init fails) -> state + usage notes" | tee -a "${LOG_FILE}"
+    if [ "${_awai_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: install '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}, enable + start waydroid-container.service, and run 'waydroid init -s ${_awai_flag} -c ${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA} -v ${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}' (downloads ~1.4GB of Android images)." | tee -a "${LOG_FILE}"
+        log_info "Dry-run mode: nothing was changed."
+        update_status "DRY-RUN: App Worlds android install (no changes made)"
+        return 0
+    fi
+    _awai_interactive=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awai_interactive=0; fi
+    if [ "${_awai_interactive}" -eq 1 ]; then
+        read -r -p "Type ANDROIDINSTALL to install Waydroid (${_awai_image} image) now: " _awai_c || true
+        echo ""
+        if [ "${_awai_c}" != "ANDROIDINSTALL" ]; then
+            log_info "Not confirmed (expected ANDROIDINSTALL); aborting. Nothing was changed."
+            return 1
+        fi
+    else
+        if [ "${_awai_yes}" -ne 1 ]; then
+            log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."
+            return 1
+        fi
+        log_info "[app-worlds] non-interactive install confirmed via --yes."
+    fi
+    # FC-binder: a kernel without the binder IPC filesystem can never run
+    # Waydroid (Fedora stock kernels carry it built-in; custom kernels may
+    # not). Refuse BEFORE anything is installed. Skipped in fixture mode so
+    # sandbox harnesses can drive the flow on any kernel.
+    if ! znh_app_worlds_fixture_mode; then
+        if ! env LC_ALL=C grep -qw binder /proc/filesystems 2>/dev/null; then
+            echo "" | tee -a "${LOG_FILE}"
+            echo "ERROR: this kernel does not expose the binder IPC filesystem ('grep binder /proc/filesystems' finds nothing) — Waydroid cannot run on it." | tee -a "${LOG_FILE}"
+            echo "Fedora's stock kernel carries binder built-in (the 7.3+ kernels use the Rust binder driver); a custom/patched kernel without it needs binder enabled. Nothing was changed." | tee -a "${LOG_FILE}"
+            log_error "FAILCHECK (kernel binder): refusing to install Waydroid on a kernel without binder support."
+            update_status "REFUSED: android install (no kernel binder)"
+            return 1
+        fi
+    fi
+    # Wayland note (informational, not a failcheck — KDE Plasma 6 defaults to Wayland).
+    if [ -n "${SUDO_USER:-}" ] && command -v ls >/dev/null 2>&1; then
+        if ! ls /run/user/*/wayland-* >/dev/null 2>&1 && ! ls /run/user/*/*wayland* >/dev/null 2>&1; then
+            log_warn "[app-worlds] no Wayland socket detected for any local session — Waydroid draws through Wayland; an X11-only session will not work."
+        fi
+    fi
+    # 1) Package (Fedora: official repo; Arch: extra; Debian 14+/Ubuntu 26.10+: official).
+    _awai_pkg="$(znh_resolve_package_name "waydroid")"
+    if [ -n "$(znh_app_worlds_waydroid_cmd)" ]; then
+        log_info "[app-worlds] the waydroid command is already present — skipping the package install."
+    elif znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would install '${_awai_pkg}' via ${SYSTEM_PKG_MANAGER}."
+    else
+        log_info "[app-worlds] installing '${_awai_pkg}' via ${SYSTEM_PKG_MANAGER}..."
+        update_status "Installing waydroid..."
+        if ! znh_install_package_via_system_pm "${_awai_pkg}"; then
+            log_error "Failed to install ${_awai_pkg} via ${SYSTEM_PKG_MANAGER}."
+            log_info "Manual install hint: $(znh_install_hint_for_package "${_awai_pkg}")"
+            if [ "$(znh_media_repos_detect_family 2>/dev/null || true)" = "suse" ]; then
+                log_info "openSUSE note: waydroid is not in the official zypper repos — follow the community guide (Waydroid discussion #1463) or use the Fedora/Docker image route."
+            fi
+            update_status "FAILED: waydroid package install"
+            return 1
+        fi
+    fi
+    _awai_cmd="$(znh_app_worlds_waydroid_cmd)"
+    [ -n "${_awai_cmd}" ] || { log_error "[app-worlds] the waydroid command was not found after the install step."; update_status "FAILED: waydroid command missing"; return 1; }
+    # 2) Service (Fedora's package preset enables it; idempotent here).
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would enable + start waydroid-container.service."
+    else
+        znh_app_worlds_need_root "enable the waydroid container service" || return 1
+        if command -v systemctl >/dev/null 2>&1; then
+            if ! execute_guarded "Enable + start waydroid-container.service" systemctl enable --now waydroid-container.service; then
+                log_warn "[app-worlds] could not enable waydroid-container.service (non-fatal; start it manually: sudo systemctl enable --now waydroid-container)."
+            fi
+        fi
+    fi
+    # 3) Init — the Fedora OTA fix is baked in: Fedora's build ships EMPTY
+    #    channels, so the URLs are ALWAYS passed (-c/-v).
+    znh_app_worlds_need_root "run 'waydroid init'" || return 1
+    log_info "[app-worlds] running waydroid init -s ${_awai_flag} with the OTA channels (-c ${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA} -v ${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}) — first run downloads ~1.4GB of Android images..."
+    update_status "Initializing Waydroid (downloading Android images)..."
+    if ! ${_ZNH_AW_AS_ROOT[@]+"${_ZNH_AW_AS_ROOT[@]}"} "${_awai_cmd}" init -s "${_awai_flag}" -c "${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA}" -v "${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}"; then
+        log_error "'waydroid init' failed (the image download needs network; re-run, or check https://docs.waydro.id). Nothing else was changed."
+        update_status "FAILED: waydroid init"
+        return 1
+    fi
+    if ! [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ]; then
+        log_warn "[app-worlds] ${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg was not created — init may not have completed; check 'waydroid status'."
+    fi
+    # 4) State + usage.
+    znh_app_worlds_state_set android installed true
+    znh_app_worlds_state_set android image "${_awai_image}"
+    znh_app_worlds_state_set android system_ota "${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA}"
+    znh_app_worlds_state_set android vendor_ota "${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}"
+    znh_app_worlds_state_set android installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date 2>/dev/null || printf '%s' 'unknown')"
+    echo "" | tee -a "${LOG_FILE}"
+    echo "How to use Android apps now:" | tee -a "${LOG_FILE}"
+    echo "  1. Launch 'Waydroid' from the KDE menu, or run: waydroid show-full-ui  (session commands run as YOUR user — never sudo)" | tee -a "${LOG_FILE}"
+    echo "  2. Sideload APKs:  waydroid app install ~/Downloads/app.apk" | tee -a "${LOG_FILE}"
+    echo "  3. Installed Android apps appear in the KDE launcher by themselves (they write .desktop entries into ~/.local/share/applications)." | tee -a "${LOG_FILE}"
+    if [ "${_awai_image}" = "gapps" ]; then
+        echo "  GAPPS note: before the first Play Store login, register this device at https://google.com/android/uncertified (allow 10-20 minutes)." | tee -a "${LOG_FILE}"
+    fi
+    echo "  Update the Android images later with: sudo waydroid upgrade" | tee -a "${LOG_FILE}"
+    echo "  NVIDIA-proprietary GPU or a VM? enable software rendering: add ro.hardware.gralloc=default and ro.hardware.egl=swiftshader under [properties] in ${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg, then: sudo waydroid upgrade -o" | tee -a "${LOG_FILE}"
+    echo "  Honest note: Waydroid is a ROOTFUL LXC container — weaker isolation than podman/distrobox; do not treat it as a security sandbox." | tee -a "${LOG_FILE}"
+    log_success "[app-worlds] Android (Waydroid) installed + initialized (${_awai_image})."
+    update_status "SUCCESS: App Worlds android install (${_awai_image})"
+    return 0
+}
+
+znh_app_worlds_android_remove() {
+    # Args: <purge_data 0|1> <dry> <yes> — stop everything, remove the
+    # package; the Android DATA (/var/lib/waydroid images + ~/.local/share/
+    # waydroid) is KEPT by default and only removed with --purge-data
+    # (path-guarded). Confirm-gated (ANDROIDREMOVE).
+    local _awar_purge="$1" _awar_dry="$2" _awar_yes="$3"
+    local _awar_interactive _awar_c _awar_cmd _awar_present
+    _awar_cmd="$(znh_app_worlds_waydroid_cmd)"
+    _awar_present=0
+    { [ -n "${_awar_cmd}" ] || [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] \
+      || [ -n "$(znh_app_worlds_state_read android installed)" ]; } && _awar_present=1
+    if [ "${_awar_present}" -eq 0 ]; then
+        log_info "[app-worlds] Android (Waydroid) is not installed — nothing to remove."
+        return 0
+    fi
+    echo "" | tee -a "${LOG_FILE}"
+    echo "App Worlds — Android (Waydroid) removal" | tee -a "${LOG_FILE}"
+    echo "  Steps: stop the session (as the desktop user) -> stop the container -> disable waydroid-container.service -> remove the waydroid package -> drop the helper state. Android DATA is KEPT unless --purge-data is given (/var/lib/waydroid + ~/.local/share/waydroid)." | tee -a "${LOG_FILE}"
+    if [ "${_awar_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: stop session + container, disable the service, remove '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}, and drop the app-worlds android state${_awar_purge:+ WITH --purge-data: also rm -rf ${ZNH_APP_WORLDS_WAYDROID_DATA_DIR} + ~/.local/share/waydroid}." | tee -a "${LOG_FILE}"
+        log_info "Dry-run mode: nothing was changed."
+        update_status "DRY-RUN: App Worlds android remove (no changes made)"
+        return 0
+    fi
+    _awar_interactive=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awar_interactive=0; fi
+    if [ "${_awar_interactive}" -eq 1 ] && [ "${_awar_purge}" -ne 1 ]; then
+        read -r -p "Also PURGE the Android data (images + ~/.local/share/waydroid — deletes every Android app)? [y/N]: " _awar_c || true
+        echo ""
+        case "${_awar_c}" in y|Y) _awar_purge=1 ;; esac
+    fi
+    if [ "${_awar_interactive}" -eq 1 ]; then
+        read -r -p "Type ANDROIDREMOVE to remove Waydroid${_awar_purge:+ AND purge its data} now: " _awar_c || true
+        echo ""
+        if [ "${_awar_c}" != "ANDROIDREMOVE" ]; then
+            log_info "Not confirmed (expected ANDROIDREMOVE); aborting. Nothing was changed."
+            return 1
+        fi
+    else
+        if [ "${_awar_yes}" -ne 1 ]; then
+            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes (and --purge-data for the data wipe)."
+            return 1
+        fi
+    fi
+    znh_app_worlds_need_root "remove the waydroid package" || return 1
+    # 1) Stop the session as the desktop user (best-effort).
+    if [ -n "${_awar_cmd}" ]; then
+        if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+            execute_guarded "Stop the Waydroid session (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awar_cmd}" session stop || true
+        else
+            execute_guarded "Stop the Waydroid session" "${_awar_cmd}" session stop || true
+        fi
+        execute_guarded "Stop the Waydroid container" ${_ZNH_AW_AS_ROOT[@]+"${_ZNH_AW_AS_ROOT[@]}"} "${_awar_cmd}" container stop || true
+    fi
+    # 2) Service off + package out.
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would disable waydroid-container.service and remove '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}."
+    else
+        if command -v systemctl >/dev/null 2>&1; then
+            execute_guarded "Disable waydroid-container.service" systemctl disable --now waydroid-container.service || true
+        fi
+        if ! znh_install_package_via_system_pm_remove "$(znh_resolve_package_name "waydroid")"; then
+            log_warn "[app-worlds] could not remove the waydroid package via ${SYSTEM_PKG_MANAGER} (non-fatal; remove it manually: $(znh_install_hint_for_package "waydroid" | sed 's/install /remove /'))"
+        fi
+    fi
+    # 3) Data purge (opt-in, path-guarded — never a blind rm -rf).
+    if [ "${_awar_purge}" -eq 1 ]; then
+        case "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" in
+            /var/lib/waydroid|/tmp/*|${HOME:-/nonexistent}/*)
+                if [ -d "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" ]; then
+                    execute_guarded "Purge the Waydroid image/data dir (${ZNH_APP_WORLDS_WAYDROID_DATA_DIR})" rm -rf -- "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" || true
+                fi
+                ;;
+            *) log_warn "[app-worlds] refusing to purge a non-standard data dir '${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}' — remove it manually if you really want to." ;;
+        esac
+        local _awar_user_data="${SUDO_USER_HOME:-${HOME:-}}/.local/share/waydroid"
+        case "${_awar_user_data}" in
+            */.local/share/waydroid)
+                if [ -d "${_awar_user_data}" ]; then
+                    execute_guarded "Purge the Android user data (${_awar_user_data})" rm -rf -- "${_awar_user_data}" || true
+                fi
+                ;;
+        esac
+    else
+        log_info "[app-worlds] Android data KEPT (${ZNH_APP_WORLDS_WAYDROID_DATA_DIR} + ~/.local/share/waydroid). Purge it with: sudo zypper-auto-helper --app-worlds android remove --purge-data --yes"
+    fi
+    # 4) State drop.
+    znh_app_worlds_state_set android installed false
+    znh_app_worlds_state_set android image ""
+    log_success "[app-worlds] Android (Waydroid) removed${_awar_purge:+ with data purge}."
+    update_status "SUCCESS: App Worlds android removed"
+    return 0
+}
+
+znh_app_worlds_darling_install() {
+    # Args: <mode install|update> <dry> <yes> — install/replace the Darling
+    # NIGHTLY build (macho + host archives from the same day folder,
+    # sha256-verified, extracted into /). Update mode is an honest no-op when
+    # the newest build is already installed. Confirm-gated (MACOSINSTALL).
+    local _awmi_mode="$1" _awmi_dry="$2" _awmi_yes="$3"
+    local _awmi_arch _awmi_pair _awmi_date _awmi_commit _awmi_macho _awmi_host _awmi_sums _awmi_msize _awmi_hsize
+    local _awmi_cur _awmi_interactive _awmi_c _awmi_free _awmi_dep _awmi_sha _awmi_base _awmi_tmp
+    # FC-arch: Darling needs x86_64 or arm64 (upstream requirement).
+    _awmi_arch="$(uname -m 2>/dev/null || printf '%s' 'unknown')"
+    case "${_awmi_arch}" in
+        x86_64|aarch64) ;;
+        *) log_error "[app-worlds] Darling needs x86_64 or aarch64 (this machine: ${_awmi_arch}). Nothing was changed."; return 1 ;;
+    esac
+    # FC-glibc (upstream: nightly builds start on glibc 2.36+). Skipped in
+    # fixture mode so sandbox harnesses run on any host.
+    if ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_macos_probe
+        if [ "${ZNH_AW_MACOS_GLIBC_OK}" -ne 1 ]; then
+            log_error "[app-worlds] this system's glibc is older than 2.36 — the Darling nightly builds cannot start here (build from source instead: https://docs.darlinghq.org/build-instructions.html). Nothing was changed."
+            update_status "REFUSED: macos install (glibc too old)"
+            return 1
+        fi
+    fi
+    # Disk-space note (~300MB archive + ~1GB installed).
+    _awmi_free="$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+    if [ -n "${_awmi_free}" ] && [ "${_awmi_free}" -lt 2500 ] 2>/dev/null; then
+        log_warn "[app-worlds] only ${_awmi_free}MB free on / — the Darling install needs ~2.5GB (archive + install)."
+    fi
+    # Probe the newest nightly set.
+    _awmi_pair="$(znh_app_worlds_darling_latest "$( [ "${_awmi_arch}" = "aarch64" ] && printf '%s' 'arm64' || printf '%s' 'x86_64' )")" || return 1
+    IFS='|' read -r _awmi_date _awmi_commit _awmi_macho _awmi_host _awmi_sums _awmi_msize _awmi_hsize <<<"${_awmi_pair}"
+    _awmi_base="$( [ "${_awmi_arch}" = "aarch64" ] && printf '%s' 'arm64' || printf '%s' 'x86_64' )"
+    # Update mode: the honest no-op on an unchanged build.
+    _awmi_cur="$(znh_app_worlds_state_read macos build_date)"
+    if [ "${_awmi_mode}" = "update" ] && [ -n "${_awmi_cur}" ] && [ "${_awmi_cur}" = "${_awmi_date}" ] \
+       && [ -n "$(znh_app_worlds_darling_cmd)" ]; then
+        echo "" | tee -a "${LOG_FILE}"
+        echo "Darling nightly ${_awmi_date}-${_awmi_commit} is already installed — nothing to do." | tee -a "${LOG_FILE}"
+        znh_app_worlds_state_set macos update_available false
+        update_status "NO-OP: Darling already at the newest nightly (${_awmi_date})"
+        return 0
+    fi
+    echo "" | tee -a "${LOG_FILE}"
+    echo "App Worlds — macOS (Darling) ${_awmi_mode} [nightly ${_awmi_date} @ ${_awmi_commit}]" | tee -a "${LOG_FILE}"
+    echo "  Plan: best-effort runtime deps via ${SYSTEM_PKG_MANAGER} -> download the two archives + SHA256SUMS into ${ZNH_APP_WORLDS_CACHE_DIR} (macho $(awk -v b="${_awmi_msize}" 'BEGIN{printf "%.0f", b/1048576}')MB + host-${_awmi_base} $(awk -v b="${_awmi_hsize}" 'BEGIN{printf "%.0f", b/1048576}')MB) -> sha256 verification -> darling shutdown -> replace ${ZNH_APP_WORLDS_DARLING_ROOT} (the documented update path) -> extract both archives into / -> link /usr/local/bin/darling -> state" | tee -a "${LOG_FILE}"
+    echo "  Honest gaps on Fedora (upstream-documented): no FFmpeg 8 / libjpeg 8 -> no A/V decoding, no JPEG via libjpeg; CLI tools are the reliable surface (GUI experimental)." | tee -a "${LOG_FILE}"
+    if [ "${_awmi_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: install the missing runtime deps, download ${_awmi_macho} + ${_awmi_host} + ${_awmi_sums}, verify the sha256 sums, and install Darling into ${ZNH_APP_WORLDS_DARLING_ROOT}." | tee -a "${LOG_FILE}"
+        log_info "Dry-run mode: nothing was changed."
+        update_status "DRY-RUN: App Worlds macos ${_awmi_mode} (no changes made)"
+        return 0
+    fi
+    _awmi_interactive=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awmi_interactive=0; fi
+    if [ "${_awmi_interactive}" -eq 1 ]; then
+        read -r -p "Type MACOSINSTALL to install the Darling nightly ${_awmi_date} (replaces ${ZNH_APP_WORLDS_DARLING_ROOT}): " _awmi_c || true
+        echo ""
+        if [ "${_awmi_c}" != "MACOSINSTALL" ]; then
+            log_info "Not confirmed (expected MACOSINSTALL); aborting. Nothing was changed."
+            return 1
+        fi
+    else
+        if [ "${_awmi_yes}" -ne 1 ]; then
+            log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."
+            return 1
+        fi
+        log_info "[app-worlds] non-interactive install confirmed via --yes."
+    fi
+    znh_app_worlds_need_root "install Darling into ${ZNH_APP_WORLDS_DARLING_ROOT}" || return 1
+    # 1) Runtime deps, best-effort (upstream: 'most desktop systems have
+    #    nearly all of them already'); missing optional ones only disable
+    #    features, so failures are WARN-only. On rpm hosts, already-installed
+    #    deps are skipped so the transaction stays small.
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would install the Darling runtime deps via ${SYSTEM_PKG_MANAGER}."
+    else
+        log_info "[app-worlds] ensuring the Darling runtime deps (best-effort, warn-only)..."
+        for _awmi_dep in xz libglvnd-egl libglvnd-glx libglvnd-opengl libglvnd-gles mesa-libGLU ocl-icd vulkan-loader mesa-libgbm libX11 libXcursor libXext libXi libXrandr libxkbfile libxkbcommon libwayland-client libwayland-cursor libwayland-egl cairo fontconfig freetype libpng giflib libtiff dbus-libs pulseaudio-libs fuse-libs; do
+            if command -v rpm >/dev/null 2>&1 && rpm -q "${_awmi_dep}" >/dev/null 2>&1; then
+                continue
+            fi
+            if ! znh_install_package_via_system_pm "${_awmi_dep}"; then
+                log_warn "[app-worlds] optional dep '${_awmi_dep}' could not be installed (non-fatal — the feature it provides is just unavailable)."
+            fi
+        done
+        # llvm libs: Fedora 45 documents llvm21-libs; older releases name it llvm-libs.
+        if ! { command -v rpm >/dev/null 2>&1 && rpm -q llvm-libs >/dev/null 2>&1; }; then
+            if ! znh_install_package_via_system_pm "llvm-libs" \
+               && ! znh_install_package_via_system_pm "llvm21-libs"; then
+                log_warn "[app-worlds] the llvm runtime libs could not be installed (non-fatal)."
+            fi
+        fi
+    fi
+    # 2) Download into the managed cache.
+    mkdir -p "${ZNH_APP_WORLDS_CACHE_DIR}" 2>/dev/null || { log_error "[app-worlds] cannot create the cache dir ${ZNH_APP_WORLDS_CACHE_DIR}."; return 1; }
+    log_info "[app-worlds] downloading the Darling nightly ${_awmi_date} (macho + host-${_awmi_base} + SHA256SUMS)..."
+    update_status "Downloading the Darling nightly..."
+    for _awmi_dep in "${_awmi_macho}" "${_awmi_host}" "${_awmi_sums}"; do
+        _awmi_tmp="${ZNH_APP_WORLDS_CACHE_DIR}/$(basename "${_awmi_dep}")"
+        if ! curl -fL --retry 3 --max-time 1800 --connect-timeout 10 -o "${_awmi_tmp}" "${ZNH_APP_WORLDS_DARLING_API}/${_awmi_dep}"; then
+            log_error "Download failed: $(basename "${_awmi_dep}") — nothing was changed (the previous install, if any, is untouched)."
+            update_status "FAILED: Darling download"
+            return 1
+        fi
+    done
+    # 3) sha256 verification (upstream's own recipe: sha256sum -c
+    #    --ignore-missing; the sums list the bare archive names).
+    if ! ( cd "${ZNH_APP_WORLDS_CACHE_DIR}" && env LC_ALL=C sha256sum -c --ignore-missing "$(basename "${_awmi_sums}")" ); then
+        log_error "FAILCHECK (sha256): the downloaded Darling archives do NOT match ${_awmi_sums} — refusing to install. Delete ${ZNH_APP_WORLDS_CACHE_DIR} and retry."
+        update_status "REFUSED: Darling sha256 mismatch"
+        return 1
+    fi
+    # 4) Stop a running Darling (best-effort; upstream's documented pre-step).
+    _awmi_cur="$(znh_app_worlds_darling_cmd)"
+    if [ -n "${_awmi_cur}" ]; then
+        if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+            execute_guarded "Stop running Darling (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awmi_cur}" shutdown || true
+        else
+            execute_guarded "Stop running Darling" "${_awmi_cur}" shutdown || true
+        fi
+    fi
+    # 5) Replace the install (the documented update path) — path-guarded.
+    if ! znh_app_worlds_fixture_mode; then
+        case "${ZNH_APP_WORLDS_DARLING_ROOT}" in
+            /opt/darling) ;;
+            *) log_error "[app-worlds] refusing to replace a non-standard Darling root '${ZNH_APP_WORLDS_DARLING_ROOT}' (only /opt/darling is replaced outside fixture mode)."; return 1 ;;
+        esac
+        if [ -d "${ZNH_APP_WORLDS_DARLING_ROOT}" ]; then
+            execute_guarded "Remove the previous Darling install (${ZNH_APP_WORLDS_DARLING_ROOT})" rm -rf -- "${ZNH_APP_WORLDS_DARLING_ROOT}" || true
+        fi
+        log_info "[app-worlds] extracting the archives into / (upstream's setuid-preserving recipe)..."
+        update_status "Installing Darling into ${ZNH_APP_WORLDS_DARLING_ROOT}..."
+        if ! execute_guarded "Extract the Darling macho archive" tar -xJf "${ZNH_APP_WORLDS_CACHE_DIR}/$(basename "${_awmi_macho}")" -C /; then
+            log_error "Extracting the macho archive failed — nothing else was changed."
+            update_status "FAILED: Darling extract (macho)"
+            return 1
+        fi
+        if ! execute_guarded "Extract the Darling host-${_awmi_base} archive" tar -xJf "${ZNH_APP_WORLDS_CACHE_DIR}/$(basename "${_awmi_host}")" -C /; then
+            log_error "Extracting the host archive failed — the macho tree is already in place; re-run the install to complete it."
+            update_status "FAILED: Darling extract (host)"
+            return 1
+        fi
+    else
+        log_info "[app-worlds][fixture] would replace ${ZNH_APP_WORLDS_DARLING_ROOT} and extract both archives into /."
+        mkdir -p "${ZNH_APP_WORLDS_DARLING_ROOT}/bin" 2>/dev/null || true
+    fi
+    # 6) The darling command link + verification.
+    if [ -x "${ZNH_APP_WORLDS_DARLING_ROOT}/bin/darling" ]; then
+        if execute_guarded "Link the darling command (${ZNH_APP_WORLDS_DARLING_LINK})" ln -sfn "${ZNH_APP_WORLDS_DARLING_ROOT}/bin/darling" "${ZNH_APP_WORLDS_DARLING_LINK}"; then
+            log_success "[app-worlds] the 'darling' command is linked at ${ZNH_APP_WORLDS_DARLING_LINK}."
+        else
+            log_warn "[app-worlds] could not link ${ZNH_APP_WORLDS_DARLING_LINK} — add ${ZNH_APP_WORLDS_DARLING_ROOT}/bin to PATH instead."
+        fi
+    else
+        log_warn "[app-worlds] ${ZNH_APP_WORLDS_DARLING_ROOT}/bin/darling was not found after the install — check the extraction above."
+    fi
+    # 7) State + usage.
+    _awmi_sha="$(sha256sum "${ZNH_APP_WORLDS_CACHE_DIR}/$(basename "${_awmi_macho}")" 2>/dev/null | awk '{print $1}' || true)"
+    znh_app_worlds_state_set macos installed true
+    znh_app_worlds_state_set macos build_date "${_awmi_date}"
+    znh_app_worlds_state_set macos commit "${_awmi_commit}"
+    znh_app_worlds_state_set macos sha256 "${_awmi_sha}"
+    znh_app_worlds_state_set macos arch "${_awmi_base}"
+    znh_app_worlds_state_set macos installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date 2>/dev/null || printf '%s' 'unknown')"
+    znh_app_worlds_state_set macos update_available false
+    echo "" | tee -a "${LOG_FILE}"
+    echo "How to use macOS software now:" | tee -a "${LOG_FILE}"
+    echo "  1. Start a Darling shell (creates ~/.darling on first run):  darling shell" | tee -a "${LOG_FILE}"
+    echo "  2. Inside the shell: uname prints Darwin; install .pkg software with:  installer -pkg <file.pkg> -target /" | tee -a "${LOG_FILE}"
+    echo "  3. Mount disk images:  hdiutil attach SomeApp.dmg  (or from the host: darling open ~/Downloads/SomeApp.dmg)" | tee -a "${LOG_FILE}"
+    echo "  4. GUI apps are EXPERIMENTAL — CLI tools are the reliable surface (the honest limit)." | tee -a "${LOG_FILE}"
+    echo "  Update to a newer nightly later with: sudo zypper-auto-helper --app-worlds macos update" | tee -a "${LOG_FILE}"
+    log_success "[app-worlds] macOS (Darling) ${_awmi_mode} complete (nightly ${_awmi_date} @ ${_awmi_commit})."
+    update_status "SUCCESS: App Worlds macos ${_awmi_mode} (${_awmi_date})"
+    return 0
+}
+
+znh_app_worlds_darling_remove() {
+    # Args: <dry> <yes> — darling shutdown + remove /opt/darling + the
+    # command link; the USER PREFIX (~/.darling — the user's macOS data) is
+    # KEPT with the manual hint. Confirm-gated (MACOSREMOVE).
+    local _awmr_dry="$1" _awmr_yes="$2"
+    local _awmr_interactive _awmr_c _awmr_cmd _awmr_present
+    _awmr_cmd="$(znh_app_worlds_darling_cmd)"
+    _awmr_present=0
+    { [ -n "${_awmr_cmd}" ] || [ -d "${ZNH_APP_WORLDS_DARLING_ROOT}" ] \
+      || [ -n "$(znh_app_worlds_state_read macos installed)" ]; } && _awmr_present=1
+    if [ "${_awmr_present}" -eq 0 ]; then
+        log_info "[app-worlds] macOS (Darling) is not installed — nothing to remove."
+        return 0
+    fi
+    echo "" | tee -a "${LOG_FILE}"
+    echo "App Worlds — macOS (Darling) removal" | tee -a "${LOG_FILE}"
+    echo "  Steps: darling shutdown (best-effort) -> remove ${ZNH_APP_WORLDS_DARLING_ROOT} (path-guarded) -> remove the ${ZNH_APP_WORLDS_DARLING_LINK} link -> drop the helper state. The USER PREFIX (~/.darling) is KEPT — it is your macOS data." | tee -a "${LOG_FILE}"
+    if [ "${_awmr_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: stop Darling, rm -rf ${ZNH_APP_WORLDS_DARLING_ROOT}, remove ${ZNH_APP_WORLDS_DARLING_LINK}, and drop the app-worlds macos state (the ~/.darling prefix is kept)." | tee -a "${LOG_FILE}"
+        log_info "Dry-run mode: nothing was changed."
+        update_status "DRY-RUN: App Worlds macos remove (no changes made)"
+        return 0
+    fi
+    _awmr_interactive=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awmr_interactive=0; fi
+    if [ "${_awmr_interactive}" -eq 1 ]; then
+        read -r -p "Type MACOSREMOVE to remove Darling now (the ~/.darling prefix is kept): " _awmr_c || true
+        echo ""
+        if [ "${_awmr_c}" != "MACOSREMOVE" ]; then
+            log_info "Not confirmed (expected MACOSREMOVE); aborting. Nothing was changed."
+            return 1
+        fi
+    else
+        if [ "${_awmr_yes}" -ne 1 ]; then
+            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes."
+            return 1
+        fi
+    fi
+    znh_app_worlds_need_root "remove the Darling install" || return 1
+    if [ -n "${_awmr_cmd}" ]; then
+        if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+            execute_guarded "Stop running Darling (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awmr_cmd}" shutdown || true
+        else
+            execute_guarded "Stop running Darling" "${_awmr_cmd}" shutdown || true
+        fi
+    fi
+    case "${ZNH_APP_WORLDS_DARLING_ROOT}" in
+        /opt/darling|/tmp/*|${HOME:-/nonexistent}/*)
+            if [ -d "${ZNH_APP_WORLDS_DARLING_ROOT}" ]; then
+                execute_guarded "Remove the Darling install (${ZNH_APP_WORLDS_DARLING_ROOT})" rm -rf -- "${ZNH_APP_WORLDS_DARLING_ROOT}" || true
+            fi
+            ;;
+        *) log_warn "[app-worlds] refusing to remove a non-standard Darling root '${ZNH_APP_WORLDS_DARLING_ROOT}' — remove it manually if you really want to." ;;
+    esac
+    if [ -L "${ZNH_APP_WORLDS_DARLING_LINK}" ] || [ -e "${ZNH_APP_WORLDS_DARLING_LINK}" ]; then
+        execute_guarded "Remove the darling command link (${ZNH_APP_WORLDS_DARLING_LINK})" rm -f -- "${ZNH_APP_WORLDS_DARLING_LINK}" || true
+    fi
+    znh_app_worlds_state_set macos installed false
+    znh_app_worlds_state_set macos build_date ""
+    znh_app_worlds_state_set macos commit ""
+    znh_app_worlds_state_set macos update_available false
+    log_info "[app-worlds] the ~/.darling prefix (your macOS data) was KEPT — remove it manually with: rm -rf ~/.darling"
+    log_success "[app-worlds] macOS (Darling) removed."
+    update_status "SUCCESS: App Worlds macos removed"
+    return 0
+}
+
+run_app_worlds_only() {
+    # v112: CLI runner for --app-worlds (the App Worlds module: Android via
+    # Waydroid + macOS via Darling). Read-only subcommands (status/check)
+    # need no root; install/remove are confirm-gated and elevate via the
+    # sudo-aware helper.
+    local _aw_cmd="status" _aw_world="" _aw_json=0 _aw_dry=0 _aw_yes=0 _aw_image="vanilla" _aw_purge=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            status) _aw_cmd="status" ;;
+            android|macos)
+                [ -z "${_aw_world}" ] || { log_error "Only one world per invocation (got '$1' after '${_aw_world}')."; return 1; }
+                _aw_world="$1"
+                _aw_cmd="status"
+                ;;
+            install|update|remove)
+                [ -n "${_aw_world}" ] || { log_error "Subcommand '$1' needs a world first: --app-worlds <android|macos> $1"; return 1; }
+                _aw_cmd="$1"
+                ;;
+            check)
+                [ "${_aw_world}" = "macos" ] || { log_error "'check' applies to the macos world only (android has no upstream probe)."; return 1; }
+                _aw_cmd="check"
+                ;;
+            --image)
+                shift || true
+                case "${1:-}" in vanilla|gapps) _aw_image="${1:-}" ;; *) log_error "--image needs vanilla or gapps."; return 1 ;; esac
+                ;;
+            --image=*)
+                _aw_image="${1#--image=}"
+                case "${_aw_image}" in vanilla|gapps) ;; *) log_error "--image needs vanilla or gapps."; return 1 ;; esac
+                ;;
+            --purge-data) _aw_purge=1 ;;
+            --dry-run) _aw_dry=1 ;;
+            --yes|-y|--assume-yes|--non-interactive) _aw_yes=1; ZNH_NON_INTERACTIVE=1 ;;
+            --json) _aw_json=1 ;;
+            *)
+                log_error "Unknown option for --app-worlds: $1"
+                log_error "Usage: zypper-auto-helper --app-worlds [status [--json] | android [status|install [--image vanilla|gapps]|remove [--purge-data]] | macos [status|check|install|update|remove]] [--dry-run] [--yes]"
+                return 1
+                ;;
+        esac
+        shift || true
+    done
+    if [ -z "${_aw_world}" ]; then
+        if [ "${_aw_json}" -eq 1 ]; then
+            znh_app_worlds_status_json
+        else
+            znh_app_worlds_print_status
+        fi
+        return 0
+    fi
+    case "${_aw_world}:${_aw_cmd}" in
+        android:status)
+            if [ "${_aw_json}" -eq 1 ]; then znh_app_worlds_status_json android; else znh_app_worlds_print_status android; fi
+            return 0
+            ;;
+        macos:status)
+            if [ "${_aw_json}" -eq 1 ]; then znh_app_worlds_status_json macos; else znh_app_worlds_print_status macos; fi
+            return 0
+            ;;
+        macos:check)
+            if znh_app_worlds_darling_check; then
+                if [ "${_aw_json}" -eq 1 ]; then
+                    printf '{"world":"macos","latest_build_date":"%s","latest_commit":"%s","update_available":"%s","installed":"%s"}\n' \
+                        "${ZNH_APP_WORLDS_PROBE_DATE}" "${ZNH_APP_WORLDS_PROBE_COMMIT}" \
+                        "${ZNH_APP_WORLDS_PROBE_UPD}" \
+                        "$([ -n "$(znh_app_worlds_darling_cmd)" ] && printf true || printf false)"
+                else
+                    echo ""
+                    echo "Darling nightly probe: newest build ${ZNH_APP_WORLDS_PROBE_DATE} @ ${ZNH_APP_WORLDS_PROBE_COMMIT}${ZNH_APP_WORLDS_PROBE_UPD:+ — UPDATE AVAILABLE}"
+                fi
+                return 0
+            fi
+            log_error "[app-worlds] the Darling nightly probe failed (network?)."
+            return 1
+            ;;
+        android:install)
+            znh_app_worlds_android_install "${_aw_image}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        android:remove)
+            znh_app_worlds_android_remove "${_aw_purge}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        macos:install|macos:update)
+            znh_app_worlds_darling_install "${_aw_cmd}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        macos:remove)
+            znh_app_worlds_darling_remove "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        *)
+            log_error "Unknown --app-worlds subcommand combination: ${_aw_world} ${_aw_cmd}"
+            return 1
+            ;;
+    esac
+}
+
 run_my_tools_only() {
     # v109: CLI runner for --my-tools — fully CATALOG-DRIVEN: any tool defined
     # in the catalog (built-in + curated files) is dispatchable; read-only
@@ -60607,6 +61864,39 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          'remove' runs vfio's own --uninstall-self + drops the helper"
     echo "                          cache/state. --dry-run + --json supported; --probe forces a"
     echo "                          live upstream check in status."
+    echo "  --app-worlds [status]   App Worlds: install apps from OTHER ecosystems and they appear in"
+    echo "                          your KDE menu (the open FlowOS trick — every world drops"
+    echo "                          freedesktop .desktop entries). Read-only status needs no root."
+    echo "  --app-worlds android install [--image vanilla|gapps]"
+    echo "                          ANDROID via Waydroid (full Android/LineageOS in an LXC container"
+    echo "                          sharing your kernel; in the OFFICIAL Fedora repo; the stock"
+    echo "                          Fedora kernel carries binder built-in). Kernel binder"
+    echo "                          failcheck; enables waydroid-container.service; 'waydroid init'"
+    echo "                          ALWAYS passes the OTA URLs (Fedora's build ships EMPTY channels"
+    echo "                          — a bare init fails). vanilla = plain LineageOS (default);"
+    echo "                          gapps = Play Store (register the device at"
+    echo "                          google.com/android/uncertified first). APK sideload:"
+    echo "                          waydroid app install <file.apk>; Android apps show up in the"
+    echo "                          KDE launcher by themselves. NOTE: rootful LXC — weaker"
+    echo "                          isolation than podman/distrobox."
+    echo "  --app-worlds android remove [--purge-data]"
+    echo "                          Stop + remove Waydroid; Android data (images +"
+    echo "                          ~/.local/share/waydroid) is KEPT unless --purge-data."
+    echo "  --app-worlds macos install|update"
+    echo "                          MACOS via Darling (the Darwin/macOS translation layer;"
+    echo "                          CLI-first, GUI experimental) — installs the NEWEST NIGHTLY"
+    echo "                          from downloads.darlinghq.org: probes the bucket API,"
+    echo "                          downloads macho + host archives + SHA256SUMS, VERIFIES the"
+    echo "                          sha256 sums BEFORE touching anything, then extracts into"
+    echo "                          /opt/darling (the documented replace path) and links the"
+    echo "                          'darling' command. 'update' is an honest no-op when the"
+    echo "                          newest build is installed; x86_64/arm64 + glibc 2.36+ gated;"
+    echo "                          on Fedora no FFmpeg 8/libjpeg 8 (no A/V decode, no JPEG)."
+    echo "  --app-worlds macos check|remove"
+    echo "                          check = live nightly probe (read-only); remove = darling"
+    echo "                          shutdown + rm /opt/darling (the ~/.darling prefix is KEPT)."
+    echo "  --app-worlds status --json is what the WebUI 'App Worlds' drawer reads (via the"
+    echo "                          /api/app-worlds/status endpoint)."
     echo "  --reset-config          Reset /etc/zypper-auto.conf to documented defaults (with backup)"
     echo "  --stale-module-dirs     Audit/quarantine stale non-bootable /lib/modules dirs (safe helper)"
     echo "  --reset-downloads       Clear cached download/notifier state and restart timers (alias: --reset-state)"
@@ -60892,6 +62182,19 @@ elif [[ "${1:-}" == "--my-tools" ]]; then
     trap - ERR
     set +e
     run_my_tools_only "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--app-worlds" ]]; then
+    # v112: App Worlds — Android (Waydroid) + macOS (Darling) support. The
+    # same trap - ERR / rc-propagation pattern as --my-tools: read-only
+    # subcommands (status/check) need no root; install/remove are
+    # confirm-gated and may intentionally return non-zero.
+    log_info "App Worlds (Android via Waydroid + macOS via Darling) helper-only mode requested"
+    shift || true
+    trap - ERR
+    set +e
+    run_app_worlds_only "$@"
     rc=$?
     set -e
     exit $rc
@@ -65514,7 +66817,7 @@ install_shell_completions() {
     local ZNH_CLI_WORDS
     # Keep this as a single line so the generated completion scripts are
     # syntactically robust across distros/shells.
-ZNH_CLI_WORDS="install debug snapper scrub-ghost --verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback --soar --brew --pip-package --pipx --setup-SF --reset-config --stale-module-dirs --reset-downloads --reset-state --rm-conflict --logs --log --live-logs --analyze --health --test-notify --status --dashboard --generate-dashboard --dash-open --dash-stop --dash-install --dash-api-on --dash-api-off --dash-api-status --send-webhook --webhook --diag-logs-on --diag-logs-off --snapshot-state --diag-bundle --diag-logs-runner --show-logs --show-loggs --set-sudo-editor --remove-sudo-editor --repo-key-doctor --my-tools --uninstall-zypper --debug --help -h help"
+ZNH_CLI_WORDS="install debug snapper scrub-ghost --verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback --soar --brew --pip-package --pipx --setup-SF --reset-config --stale-module-dirs --reset-downloads --reset-state --rm-conflict --logs --log --live-logs --analyze --health --test-notify --status --dashboard --generate-dashboard --dash-open --dash-stop --dash-install --dash-api-on --dash-api-off --dash-api-status --send-webhook --webhook --diag-logs-on --diag-logs-off --snapshot-state --diag-bundle --diag-logs-runner --show-logs --show-loggs --set-sudo-editor --remove-sudo-editor --repo-key-doctor --my-tools --app-worlds --uninstall-zypper --debug --help -h help"
 
     # Snapper submenu
     local ZNH_SNAPPER_SUB
@@ -65625,7 +66928,7 @@ _znh_cmds=(
   install debug snapper scrub-ghost
   --verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback
   --soar --brew --pip-package --pipx --setup-SF
-  --repo-key-doctor --set-sudo-editor --remove-sudo-editor --my-tools
+  --repo-key-doctor --set-sudo-editor --remove-sudo-editor --my-tools --app-worlds
   --stale-module-dirs
   --reset-config --reset-downloads --reset-state --rm-conflict
   --logs --log --live-logs --analyze --health
@@ -65773,11 +67076,16 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from scrub-ghost' -f -
 # common option-like commands
 complete -c zypper-auto-helper -f -a "--verify --repair --diagnose --check --self-check --self-update --self-update-rollback --rollback --debug"
 complete -c zypper-auto-helper -f -a "--soar --brew --pip-package --pipx --setup-SF"
-complete -c zypper-auto-helper -f -a "--repo-key-doctor --set-sudo-editor --remove-sudo-editor --my-tools"
+complete -c zypper-auto-helper -f -a "--repo-key-doctor --set-sudo-editor --remove-sudo-editor --my-tools --app-worlds"
 
 # v109: My Tools submenu (tool names from the catalog)
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --my-tools' -f -a "${MT_FISH_TOOLS}"
 ${MT_FISH_EDITIONS_BLOCK}
+
+# v112: App Worlds submenu (Android via Waydroid + macOS via Darling)
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android' -f -a "status install remove --image --purge-data --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from macos' -f -a "status check install update remove --dry-run --yes --json"
 complete -c zypper-auto-helper -f -a "--stale-module-dirs"
 complete -c zypper-auto-helper -f -a "--reset-config --reset-downloads --reset-state --rm-conflict"
 complete -c zypper-auto-helper -f -a "--logs --log --live-logs --analyze --health"
@@ -74349,6 +75657,75 @@ def _quick_action_table() -> dict:
         # are generated from the helper's own catalog ('--my-tools list --json'),
         # so curated file tools get quick actions automatically; the phrases
         # come from the catalog files. See _my_tools_quick_actions().
+
+        # v112: App Worlds — Android (Waydroid) + macOS (Darling). Static
+        # entries (the module surface is fixed); phrases ANDROIDINSTALL /
+        # ANDROIDREMOVE / MACOSINSTALL / MACOSREMOVE. Timeouts are sized for
+        # the ~1.4GB waydroid image downloads and the ~300MB darling macho
+        # archive. The remove actions KEEP user data (Android images/prefix)
+        # by default — the helper's never-destroy-user-data posture.
+        "app-worlds-status": {
+            "title": "App Worlds: status (read-only)",
+            "cmd": [HELPER_BIN, "--app-worlds", "status", "--json"],
+            "timeout_s": 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Read-only state of both App Worlds: Android/Waydroid (installed, container service, kernel binder, initialized, image, KDE menu entries) and macOS/Darling (installed, nightly build, update flag). Feeds the WebUI App Worlds drawer.",
+        },
+        "app-worlds-android-install": {
+            "title": "App Worlds: Install Android (Waydroid, vanilla)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "install", "--yes"],
+            "timeout_s": 40 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDINSTALL",
+            "explain": "Install Android via Waydroid: waydroid from the official Fedora repo (kernel binder failcheck first — the stock Fedora kernel carries it built-in), enable + start waydroid-container.service, then 'waydroid init -s VANILLA' with the OTA URLs ALWAYS passed (Fedora's waydroid build ships EMPTY OTA channels, so a bare init fails). Downloads ~1.4GB of Android images (plain LineageOS, no Google). Installed Android apps write their own .desktop launchers into ~/.local/share/applications, so they appear in the KDE menu by themselves.",
+            "warning": "Waydroid is a ROOTFUL LXC container — weaker isolation than podman/distrobox; do not treat it as a security sandbox. First launch after a reboot is slower (the container spins up).",
+        },
+        "app-worlds-android-install-gapps": {
+            "title": "App Worlds: Install Android (Waydroid, gapps)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "install", "--image", "gapps", "--yes"],
+            "timeout_s": 40 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDINSTALL",
+            "explain": "The same Waydroid install flow with the GAPPS image (Google Play Store included). Before the first Play Store login, register the device ID at https://google.com/android/uncertified (allow 10-20 minutes) or Play login fails.",
+            "warning": "Same as the vanilla install (rootful LXC — not a security sandbox), plus the GAPPS image ships Google's proprietary apps.",
+        },
+        "app-worlds-android-remove": {
+            "title": "App Worlds: Remove Android (Waydroid)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "remove", "--yes"],
+            "timeout_s": 15 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDREMOVE",
+            "explain": "Stop the Waydroid session + container, disable the service, and remove the waydroid package via the system package manager. Android DATA (the /var/lib/waydroid images + ~/.local/share/waydroid) is KEPT by default; purge it afterwards with: sudo zypper-auto-helper --app-worlds android remove --purge-data --yes",
+            "warning": "This removes the waydroid package system-wide. Android app data is kept unless you purge it explicitly.",
+        },
+        "app-worlds-macos-install": {
+            "title": "App Worlds: Install macOS (Darling nightly)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "install", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "MACOSINSTALL",
+            "explain": "Install the NEWEST Darling nightly (docs.darlinghq.org's recommended route): probe the bucket API behind downloads.darlinghq.org, download the macho + host archives + SHA256SUMS into the managed cache, VERIFY the sha256 sums before anything is touched, run 'darling shutdown', replace /opt/darling (the documented update path), extract both archives into / (setuid launcher preserved), and link the 'darling' command. CLI-first usage: 'darling shell', 'installer -pkg <f.pkg> -target /', 'hdiutil attach <f.dmg>'.",
+            "warning": "Darling is CLI-first — GUI apps are experimental. On Fedora the upstream-documented gaps apply: no FFmpeg 8 / libjpeg 8 (no audio/video decoding, no JPEG via libjpeg). Nightly builds are untested upstream snapshots.",
+        },
+        "app-worlds-macos-update": {
+            "title": "App Worlds: Update macOS (Darling)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "update", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "MACOSINSTALL",
+            "explain": "Install the newest Darling nightly over the current one (the same probe + sha256-verified download + replace flow as a fresh install). Already at the newest nightly? The run is an honest no-op.",
+            "warning": "This replaces /opt/darling wholesale (the documented update path). Your ~/.darling prefix (macOS data) is kept.",
+        },
+        "app-worlds-macos-remove": {
+            "title": "App Worlds: Remove macOS (Darling)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "remove", "--yes"],
+            "timeout_s": 10 * 60,
+            "needs_confirm": True,
+            "phrase": "MACOSREMOVE",
+            "explain": "Stop Darling (best-effort), remove the /opt/darling install and the darling command link, and drop the helper's state. The ~/.darling prefix (your macOS data) is KEPT — remove it manually with 'rm -rf ~/.darling' if you want it gone.",
+            "warning": "This removes the Darling install system-wide. Your ~/.darling prefix is kept.",
+        },
     }
 
     try:
@@ -78192,8 +79569,36 @@ class Handler(BaseHTTPRequestHandler):
                 return _json_response(self, 502, {"error": "my-tools probe failed", "rc": rc}, origin)
             return _json_response(self, 200, data, origin)
 
+        # --- App Worlds (v112): Android (Waydroid) + macOS (Darling) state ---
+        # Runs the helper's own read-only status command (local probes only:
+        # command presence, systemctl is-active, /proc/filesystems, the
+        # app-worlds state file) and returns it as JSON for the WebUI
+        # drawer. The install/remove/check quick actions are allowlisted
+        # separately (see _quick_action_table).
+        if path == "/api/app-worlds/status":
+            rc, out = _run_cmd(
+                [HELPER_BIN, "--app-worlds", "status", "--json"],
+                timeout_s=25,
+                log=getattr(self.server, "_znh_log", None),
+            )
+            data = None
+            if rc == 0 and out:
+                for ln in (out or "").splitlines():
+                    s = ln.strip()
+                    if s.startswith("{"):
+                        try:
+                            cand = json.loads(s)
+                            if isinstance(cand, dict):
+                                data = cand
+                                break
+                        except Exception:
+                            continue
+            if data is None:
+                return _json_response(self, 502, {"error": "app-worlds status failed", "rc": rc}, origin)
+            return _json_response(self, 200, data, origin)
+
         # If we got here and the path is under an auth-required prefix, it's not implemented.
-        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/"):
+        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/") or path.startswith("/api/app-worlds/"):
             return _json_response(self, 404, {"error": "not found"}, origin)
 
         if path == "/api/ping":

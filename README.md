@@ -37,6 +37,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
   - Reporting issues
   - Feature highlights (v93–v107)
   - My tools (vfio — external GitHub tools)
+  - App Worlds (Android via Waydroid + macOS via Darling)
   - The goal
   - Key features
   - How it works (architecture)
@@ -59,6 +60,7 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 - [Reporting issues](#reporting-issues-top)
 - [Feature highlights (v93–v107)](#feature-highlights)
 - [My tools (vfio — external GitHub tools)](#my-tools)
+- [App Worlds (Android via Waydroid + macOS via Darling)](#app-worlds)
 - [The goal](#goal)
 - [Key features](#key-features)
 - [How it works (architecture)](#architecture)
@@ -121,6 +123,37 @@ The newest engine capabilities at a glance — moved here from the front page so
 **Curated catalog (v109):** the tool registry is FILE-DRIVEN — the installer deploys a sample `/etc/zypper-auto/my-tools.d/vfio.conf` (never overwritten on re-install), and you add more tools by dropping `<name>.conf` files there. Each file is `key=value` lines: `name=`, `description=`, `repo=owner/name`, `script=`, `binary=`, `edition.default=`, `edition.<ed>.endpoint=`, `edition.<ed>.format=sha|tag`, `edition.<ed>.label=`, `edition.<ed>.asset=`, `phrase.install=`, `phrase.remove=`, optional `api_base=`/`raw_base=`/`notes=`. Every curated tool automatically gets a CLI subcommand, a `list --json` entry, a WebUI card with Install/Update/Check/Remove buttons, and quick actions with your own confirmation phrases — zero code changes needed.
 
 **CLI:** `zypper-auto-helper --my-tools [list|<tool> [status [--probe] [--json]|install [--edition <ed>]|update|remove] [--dry-run] [--yes]` — `list` shows the whole catalog, `status` reads the local state (add `--probe` for a live upstream check), `install`/`update` run the fetch + own-installer flow (per-tool confirmation phrase), and `remove` runs the tool's own `--uninstall-self` plus drops only the helper's own cache/state entry. Shell completions updated for bash/zsh/fish.
+
+-----
+
+<a id="app-worlds"></a>
+## 🌍 App Worlds (Android via Waydroid + macOS via Darling)
+
+Install an app from **another ecosystem** and it **just appears in your KDE menu** — the one thing FlowOS sells, rebuilt from open tools you already control (new in **v112**: CLI `--app-worlds` + a WebUI drawer). Both worlds work through the standard **freedesktop `.desktop` mechanism**: the app worlds write their launchers into `~/.local/share/applications` themselves, so nothing closed-source is needed for the "it just appears" part.
+
+### 🤖 Android — Waydroid (full Android in an LXC container sharing your kernel)
+
+- **`sudo zypper-auto-helper --app-worlds android install [--image vanilla|gapps]`** installs **waydroid** from the **official Fedora repository** (the stock Fedora kernel carries binder **built-in** — verified live; a kernel-binder failcheck refuses custom kernels without it), enables `waydroid-container.service`, and initializes the Android images. **The Fedora gotcha is handled for you:** Fedora's waydroid build ships **empty OTA channels**, so a bare `waydroid init` fails — the module **always** passes `-c https://ota.waydro.id/system -v https://ota.waydro.id/vendor` (verified live on Fedora 45).
+- **Image choice:** `vanilla` (default — plain LineageOS, no Google) or `gapps` (Play Store included; register the device at `google.com/android/uncertified` first, 10–20 min wait).
+- **Using it:** launch *Waydroid* from the KDE menu or `waydroid show-full-ui` (session commands run as **your user**, never sudo); sideload APKs with `waydroid app install ~/Downloads/app.apk` — installed Android apps **appear in the KDE launcher by themselves** (they write their own `.desktop` entries). Update images later with `sudo waydroid upgrade`; NVIDIA-proprietary/VM hosts can enable software rendering (the module prints the exact recipe).
+- **Honest limits:** Waydroid is a **rootful LXC** container — weaker isolation than podman/distrobox, so it is **not** a security sandbox.
+- **Removal:** `sudo zypper-auto-helper --app-worlds android remove [--purge-data]` stops everything and removes the package; the Android data (images + `~/.local/share/waydroid`) is **kept by default** — `--purge-data` (path-guarded, confirm phrase ANDROIDREMOVE) wipes it.
+
+### 🍎 macOS — Darling (the Darwin/macOS translation layer; CLI-first, GUI experimental)
+
+- **`sudo zypper-auto-helper --app-worlds macos install`** installs the **newest upstream NIGHTLY** (the docs-recommended route): the module drives the object-storage API behind `downloads.darlinghq.org` directly (reverse-engineered live), downloads the `macho` + `host-<arch>` archives + `SHA256SUMS` **from the same day folder**, **verifies the sha256 sums before anything is touched**, runs `darling shutdown`, replaces `/opt/darling` (the documented update path — path-guarded), extracts both archives into `/` (upstream's setuid-preserving recipe), and links the `darling` command. `x86_64`/`arm64` + `glibc 2.36+` gated.
+- **Using it:** `darling shell` (creates `~/.darling` on first run), `installer -pkg <file.pkg> -target /`, `hdiutil attach <file.dmg>` / `darling open ~/Downloads/SomeApp.dmg`. **GUI apps are experimental — CLI tools are the reliable surface.**
+- **Honest limits (Fedora):** upstream-documented gaps — no FFmpeg 8 / libjpeg 8 on Fedora, so audio/video decoding and JPEG via libjpeg are unavailable.
+- **Updates:** `--app-worlds macos check` (read-only live nightly probe) and `--app-worlds macos update` (an unchanged build is an honest no-op).
+- **Removal:** `--app-worlds macos remove` (MACOSREMOVE) removes `/opt/darling` + the command link and **keeps your `~/.darling` prefix** (your macOS data) with the manual hint.
+
+### 🖥️ The WebUI drawer
+
+A new **App Worlds** drawer (right after *My Tools*) renders live state from the auth-gated read-only `GET /api/app-worlds/status` endpoint (runs `--app-worlds status --json` server-side; refreshes on every data cycle) with **Android Install (vanilla/gapps) + Remove** and **macOS Install / Check / Update / Remove** buttons, all routed through **seven new allowlisted quick actions** with confirmation phrases (`ANDROIDINSTALL` / `ANDROIDREMOVE` / `MACOSINSTALL` / `MACOSREMOVE`) — the same confirm-phrase safety model as every other WebUI action. `--app-worlds status` (text or `--json`) needs no root.
+
+### 🧹 Uninstaller posture
+
+The uninstaller removes only the helper's own state (`/var/lib/zypper-auto/app-worlds-state.json`) + its empty-only download cache; the **deployed Waydroid/Darling installs are intentionally kept** (installed Android/macOS apps still depend on them — the same convention as vfio and the arch repos), with the removal commands printed in the dry-run list. Shell completions updated for bash/zsh/fish.
 
 -----
 
