@@ -67863,7 +67863,10 @@ fi
     esac
     [ -n "$_files" ] || continue
     while IFS= read -r _f; do
-        [ -n "_f" ] || continue
+        # v125.1 (user-reported): the guard tested the LITERAL string "_f"
+        # (always non-empty — dead code), masked only by the regex on the
+        # next line; a reorder would have let an empty line through.
+        [ -n "$_f" ] || continue
         printf '%s\n' "$_f" | grep -Eq '^/(usr/)?(local/)?(s?bin|games)/[^/]+$' || continue
         [ -x "$_f" ] || continue
         echo ">> bin candidate: $(basename "$_f") ($_f)"
