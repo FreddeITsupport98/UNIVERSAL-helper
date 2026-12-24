@@ -62506,7 +62506,7 @@ znh_app_worlds_linux_destroy() {
     [ -n "${_awld_box}" ] || { log_error "destroy needs a box name: --app-worlds linux destroy <box>."; return 1; }
     echo "" | tee -a "${LOG_FILE}"
     echo "App Worlds — destroy the '${_awld_box}' distrobox" | tee -a "${LOG_FILE}"
-    echo "  Removes the whole container AND every app exported from it (host menu entries stop working)." | tee -a "${LOG_FILE}"
+    echo "  Removes the whole container AND every app exported from it (their host menu icons are removed with it)." | tee -a "${LOG_FILE}"
     if [ "${_awld_dry}" -eq 1 ]; then
         echo "[dry-run] Would run: distrobox rm --force ${_awld_box}" | tee -a "${LOG_FILE}"
         return 0
@@ -62525,7 +62525,9 @@ znh_app_worlds_linux_destroy() {
     fi
     znh_app_worlds_state_boxes_add "${_awld_box}" remove
     [ "${_awld_box}" = "${ZNH_APP_WORLDS_LINUX_BOX}" ] && znh_app_worlds_state_set linux installed false
-    log_success "[app-worlds] box '${_awld_box}' destroyed."
+    # v124.8: the box's exported launchers go WITH it — no dead menu icons.
+    znh_box_launchers_cleanup "${_awld_box}"
+    log_success "[app-worlds] box '${_awld_box}' destroyed (its menu icons were removed with it)."
     update_status "SUCCESS: App Worlds linux box destroyed (${_awld_box})"
     return 0
 }
@@ -66551,6 +66553,32 @@ znh_app_worlds_launcher_path() {
     return 0
 }
 
+znh_box_launchers_cleanup() {
+    # Args: <box> — v124.8 (the user's question): a DELETED box must not
+    # leave DEAD menu icons behind. TWO launcher kinds reference a box
+    # (both live-verified): distrobox-export app entries
+    # '<box>-<id>.desktop' with Exec 'distrobox-enter -n <box> -- ...', AND
+    # distrobox's OWN box entry '<box>.desktop' (written by every
+    # 'distrobox create') with Exec 'distrobox enter <box>' (space form,
+    # no -n) + a Remove action. When the box goes away BOTH become dead
+    # icons that trash the menu. This removes exactly the files whose EXEC
+    # references THIS box in either form (never just a name-prefix match —
+    # a foreign file is never touched) and is a no-op when nothing matches.
+    local _blc_box="$1" _blc_dir _blc_f _blc_n=0
+    _blc_dir="$(znh_app_worlds_apps_dir)"
+    [ -d "${_blc_dir}" ] || return 0
+    for _blc_f in "${_blc_dir}"/*.desktop; do
+        [ -f "${_blc_f}" ] || continue
+        if grep -Eq "^Exec=.*distrobox-enter[[:space:]]+-n[[:space:]]+${_blc_box}([[:space:]]|\$)" "${_blc_f}" 2>/dev/null \
+           || grep -Eq "^Exec=.*distrobox[[:space:]]+enter[[:space:]]+${_blc_box}([[:space:]]|\$)" "${_blc_f}" 2>/dev/null; then
+            rm -f -- "${_blc_f}"
+            _blc_n=$((_blc_n + 1))
+        fi
+    done
+    [ "${_blc_n}" -eq 0 ] || log_info "[app-worlds] removed ${_blc_n} launcher(s) exported from the now-deleted box '${_blc_box}' (they would have been dead menu icons)."
+    return 0
+}
+
 znh_app_worlds_menu_hygiene() {
     # Args: <ids csv> — post-export .desktop touch-ups (idempotent).
     local _mh_ids="$1" _mh_id _mh_f _mh_n=0 _mh_dir
@@ -66637,6 +66665,34 @@ znh_app_worlds_heal() {
                 fi
             fi
         done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+    fi
+    # v124.8 (the user's question) — the ORPHAN SWEEP: a box deleted by ANY
+    # path (plain 'podman rm', 'distrobox rm', the destroy flows) leaves its
+    # exported launchers as DEAD menu icons. Both kinds are covered: the
+    # distrobox-export app entries ('distrobox-enter -n <box>') AND
+    # distrobox's own box entry ('distrobox enter <box>' — written by every
+    # 'distrobox create'). Every .desktop whose EXEC enters a box that no
+    # longer exists is removed here (Exec-referenced only — our own
+    # uni-auto-* handlers, the Android *aydroid* launchers, and every
+    # non-distrobox launcher never match; a stopped box still EXISTS and is
+    # never touched).
+    if command -v podman >/dev/null 2>&1; then
+        local _hl_f _hl_box _hl_orph=0
+        znh_app_worlds_user_cmd
+        for _hl_f in "$(znh_app_worlds_apps_dir)"/*.desktop; do
+            [ -f "${_hl_f}" ] || continue
+            case "$(basename "${_hl_f}")" in uni-auto-*|*aydroid*) continue ;; esac
+            _hl_box="$(sed -n -e 's/^Exec=.*distrobox-enter[[:space:]]\+-n[[:space:]]\+\([^[:space:]]*\).*/\1/p' -e 's/^Exec=.*distrobox[[:space:]]\+enter[[:space:]]\+\([^[:space:]]*\).*/\1/p' "${_hl_f}" 2>/dev/null | head -n1)"
+            [ -n "${_hl_box}" ] || continue
+            if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_hl_box}" 2>/dev/null; then
+                rm -f -- "${_hl_f}"
+                _hl_orph=$((_hl_orph + 1))
+            fi
+        done
+        if [ "${_hl_orph}" -gt 0 ]; then
+            _hl_fixed="${_hl_fixed:+${_hl_fixed}; }removed ${_hl_orph} dead launcher(s)"
+            log_info "[app-worlds] heal: removed ${_hl_orph} dead launcher(s) whose boxes no longer exist."
+        fi
     fi
     # 2) Linux world: prune state app entries whose exported launchers are
     #    provably gone (the .desktop files no longer exist). The PACKAGE is
@@ -68252,13 +68308,16 @@ znh_pm_bridge_box() {
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox rm --force "${_pbb_box}" 2>/dev/null || true
             znh_pm_bridge_state_set "${_pbb_pm}" created false
             znh_pm_bridge_state_desktops_set "${_pbb_pm}" ""
+            # v124.8: the old box's exported launchers go WITH it (the fresh
+            # box starts empty — dead icons must not survive the rebuild).
+            znh_box_launchers_cleanup "${_pbb_box}"
             if ! znh_app_worlds_linux_ensure_box "${_pbb_box}" "${_pbb_image}"; then return 1; fi   # v122 live-caught: the real function name
             znh_pm_bridge_state_set "${_pbb_pm}" created true
             log_success "[pm-bridge] the '${_pbb_box}' box recreated from ${_pbb_image}."
             ;;
         destroy)
             echo ""
-            echo "PM bridge: destroying the '${_pbb_box}' box removes EVERY app installed through '${_pbb_pm}' (host launchers stop working)."
+            echo "PM bridge: destroying the '${_pbb_box}' box removes EVERY app installed through '${_pbb_pm}' (its host menu icons are removed with it)."
             # v124 Phase 0: a box DESTROY is DESTRUCTIVE — never silent at any
             # level, and deliberately NO --yes bypass (destroy needs a human).
             znh_consent destructive PMBRIDGE 0 \
@@ -68269,7 +68328,9 @@ znh_pm_bridge_box() {
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox rm --force "${_pbb_box}" 2>/dev/null || true
             znh_pm_bridge_state_set "${_pbb_pm}" created false
             znh_pm_bridge_state_desktops_set "${_pbb_pm}" ""
-            log_success "[pm-bridge] the '${_pbb_box}' box destroyed."
+            # v124.8: the exported launchers go WITH the box — no dead icons.
+            znh_box_launchers_cleanup "${_pbb_box}"
+            log_success "[pm-bridge] the '${_pbb_box}' box destroyed (its menu icons were removed with it)."
             ;;
         *)
             echo "${_pbb_pm} -> box '${_pbb_box}' (image ${_pbb_image}); actions: recreate | destroy"
