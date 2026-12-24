@@ -50671,6 +50671,18 @@ run_reset_download_state_only() {
               "${USER_CACHE_DIR}/last-output.txt" || true
     fi
 
+    # 3. v125.7.1 (the user's housekeeping note): the Windows-installer
+    #    staging cache — --reset-downloads is the explicit "clear caches"
+    #    surface, so the WHOLE winstage dir goes (an in-flight interactive
+    #    install would lose its staged copy; re-run the install to
+    #    re-stage). Works in both the sudo and the plain-user context.
+    local _rds_winstage
+    for _rds_winstage in "${SUDO_USER_HOME:-}" "${HOME:-}"; do
+        [ -n "${_rds_winstage}" ] || continue
+        [ -d "${_rds_winstage}/.cache/zypper-auto/winstage" ] || continue
+        execute_guarded "Clear the Windows installer staging cache" rm -rf -- "${_rds_winstage}/.cache/zypper-auto/winstage" || true
+    done
+
     log_success "Download/notifier state reset completed"
     update_status "SUCCESS: zypper-auto-helper download/notifier state reset"
 }
@@ -64666,7 +64678,7 @@ znh_app_worlds_windows_pod() {
     case "${1:-status}" in
         start|stop|status|wait-ready) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null ;;
         autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null ;;
-        refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh </dev/null; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
+        refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh </dev/null; znh_win_install_stage_prune >/dev/null; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
         *) log_error "pod actions: start|stop|status|wait-ready|autostart on|off|refresh"; return 1 ;;
     esac
     return $?
@@ -64761,6 +64773,35 @@ znh_win_install_fail() {
     echo "[windows] fix: $3"
     znh_notify_desktop "Windows install failed" "$1: $2" critical >/dev/null 2>&1 || true
     return 1
+}
+
+znh_win_install_stage_prune() {
+    # v125.7.1 (the user's housekeeping note): staged installer copies in
+    # ~/.cache/zypper-auto/winstage are deliberately NOT deleted at install
+    # time — the interactive installer in the guest still needs the file
+    # AFTER this helper returns — so they are swept LATER instead: anything
+    # older than 7 days goes (no installer click-through takes a week), on
+    # every heal pass (daily) and every 'pod refresh'; --reset-downloads
+    # empties the dir outright. Prints the number pruned; the heal folds it
+    # into its Outcome line. Age-gated ONLY — a copy staged today is never
+    # touched, so an in-flight interactive install is always safe.
+    # Sandbox hook: ZNH_APP_WORLDS_WINSTAGE_DIR (never set in production).
+    local _wsp_dir _wsp_n
+    _wsp_dir="${ZNH_APP_WORLDS_WINSTAGE_DIR:-${HOME:-/tmp}/.cache/zypper-auto/winstage}"
+    if [ ! -d "${_wsp_dir}" ]; then
+        printf '0'
+        return 0
+    fi
+    _wsp_n="$(find "${_wsp_dir}" -maxdepth 1 -type f -mtime +7 2>/dev/null | wc -l | tr -d '[:space:]')"
+    case "${_wsp_n}" in
+        ''|*[!0-9]*) _wsp_n=0 ;;
+    esac
+    if [ "${_wsp_n}" -gt 0 ]; then
+        find "${_wsp_dir}" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
+        log_info "[windows] winstage sweep: pruned ${_wsp_n} staged installer copy(ies) older than 7 days from ${_wsp_dir}."
+    fi
+    printf '%s' "${_wsp_n}"
+    return 0
 }
 
 znh_app_worlds_windows_install_app() {
@@ -67475,6 +67516,14 @@ znh_app_worlds_heal() {
     # box-native sudo elevation BEFORE the registry rebuild so what the UI
     # shows actually works.
     znh_box_launchers_pkexec_repair
+    # v125.7.1 (the user's housekeeping note): the LATER sweep for staged
+    # Windows installer copies (age-gated >7 days — never at install time:
+    # the guest's interactive installer still needs the file after the
+    # helper returns). The count lands in the Outcome line.
+    local _hl_wsp
+    _hl_wsp="$(znh_win_install_stage_prune)"
+    [ "${_hl_wsp:-0}" -gt 0 ] 2>/dev/null \
+        && _hl_fixed="${_hl_fixed:+${_hl_fixed}; }pruned ${_hl_wsp} staged win installer(s)"
     # 3) Registry rebuild so the UI reflects reality.
     znh_app_registry_build
     # 4) Report through the session-aware notifier (P1) — only when
