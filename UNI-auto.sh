@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.15"
+ZNH_VERSION="122.16"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -41228,6 +41228,13 @@ TOTAL_CHECKS=56
     # Repo refresh hints so we can decide whether to run deeper GPG repairs.
     REPO_REFRESH_FAILED=0
     REPO_REFRESH_USED_GPG_IMPORT=0
+    # v122.16 (the live-caught false-UNHEALTHY): a repo-refresh failure in
+    # Check 21 DEFERS its run verdict — the deep-GPG check (42) re-tests the
+    # refresh later in the SAME run; a recovery proves the failure was a
+    # transient mirror blip (not a failed check), a persistent failure is
+    # then counted for real. 0 = no failure; 1 = pending the re-test;
+    # 2 = resolved (either way).
+    REPO_REFRESH_PENDING=0
 
     # Track whether zypper appears to be legitimately running (lock held by a
     # live process). When true, we avoid running zypper-based checks/repairs
@@ -42642,7 +42649,9 @@ else
                         REPO_REFRESH_FAILED=0
                     else
                         log_error "  ✗ Repository refresh still failing after keyring remediation"
-                        VERIFICATION_FAILED=1
+                        # v122.16: DEFER the run verdict — the deep check
+                        # re-tests later in this same run.
+                        REPO_REFRESH_PENDING=1
                     fi
                 else
                     log_error "  ✗ Repository refresh failed even after force repair attempts"
@@ -42650,7 +42659,15 @@ else
                         log_info "  → Refresh failure output (first 20 lines):"
                         printf '%s\n' "${refresh_combined_output}" | head -n 20 | sed 's/^/    /' | tee -a "${LOG_FILE}"
                     fi
-                    VERIFICATION_FAILED=1
+                    # v122.16 (the live-caught false-UNHEALTHY run): DO NOT
+                    # fail the whole run here — a later check (42, the deep
+                    # GPG pass) re-tests the refresh within THIS run. A
+                    # recovery means the failure was a transient mirror
+                    # blip (the live case: 'Usable URL not found' on the
+                    # Fedora metalink, recovered seconds later); a persistent
+                    # failure is counted for real there (or by the
+                    # finalization pass when the deep check never runs).
+                    REPO_REFRESH_PENDING=1
                 fi
             fi
         fi
@@ -43902,6 +43919,18 @@ else
         if [ "${gpg_test_rc}" -eq 0 ] 2>/dev/null; then
             log_success "✓ Repository refresh recovered (signature handling looks consistent)"
             REPO_REFRESH_FAILED=0
+            # v122.16: resolve a PENDING Check-21 failure — the refresh
+            # works again within the SAME run, so the earlier failure was
+            # TRANSIENT (a mirror/metalink blip): count it as detected+fixed,
+            # NOT as a failed check. This is exactly the live case: Check 21
+            # failed on the metalink, this check refreshed fine seconds
+            # later, yet the run used to stay UNHEALTHY.
+            if [ "${REPO_REFRESH_PENDING:-0}" -eq 1 ] 2>/dev/null; then
+                REPO_REFRESH_PENDING=2
+                REPAIR_ATTEMPTS=$((REPAIR_ATTEMPTS + 1))
+                PROBLEMS_DETECTED=$((PROBLEMS_DETECTED + 1))
+                log_success "  ✓ The earlier refresh failure was TRANSIENT — recovered later in this run; not counted as a failed check"
+            fi
         elif verify_pm_output_looks_signature_error "${gpg_test_out}"; then
             log_warn "⚠ Refresh failure looks GPG/signature-related. Attempting backend-native keyring remediation..."
             REPAIR_ATTEMPTS=$((REPAIR_ATTEMPTS + 1))
@@ -43915,6 +43944,15 @@ else
         else
             log_info "ℹ Refresh failed, but output does not look GPG/signature-related; skipping deep keyring repair"
             printf '%s\n' "${gpg_test_out}" | head -n 20 | tee -a "${LOG_FILE}"
+            # v122.16: the refresh is STILL failing and it is NOT a
+            # signature issue — a pending Check-21 failure becomes the real
+            # verdict here (persistent, non-transient).
+            if [ "${REPO_REFRESH_PENDING:-0}" -eq 1 ] 2>/dev/null; then
+                REPO_REFRESH_PENDING=2
+                log_error "✗ Repository refresh is persistently failing (re-tested later in this run) — counted as a failed check"
+                PROBLEMS_DETECTED=$((PROBLEMS_DETECTED + 1))
+                VERIFICATION_FAILED=1
+            fi
         fi
     fi
 fi
@@ -44649,6 +44687,16 @@ if declare -f znh_fm_handlers_healthy >/dev/null 2>&1; then
     fi
 else
     log_warn "⚠ fm engine unavailable (older embedded copy); skipping"
+fi
+
+# v122.16 finalization: a repo-refresh failure that was deferred (pending)
+# but NEVER resolved — the deep check was skipped (heavy-check cooldown,
+# zypper lock, unsupported PM) — is counted for real here so a persistent
+# failure can never silently pass.
+if [ "${REPO_REFRESH_PENDING:-0}" -eq 1 ] 2>/dev/null; then
+    log_error "✗ Repository refresh failed and the in-run re-test never ran — counted as a failed check (re-verified next cycle)"
+    PROBLEMS_DETECTED=$((PROBLEMS_DETECTED + 1))
+    VERIFICATION_FAILED=1
 fi
 
 VERIFICATION_LAST_PROBLEMS_FIXED=$PROBLEMS_FIXED
