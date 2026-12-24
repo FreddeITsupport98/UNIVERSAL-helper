@@ -64698,6 +64698,10 @@ WSZ
         "to start the unattended Windows '${_ewsu_ed}' provision now" \
         "Not confirmed (expected WINSETUP); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive windows setup requires --yes." || return 1
+    # v125.10 (live-caught): an interrupted first install leaves the pod in
+    # 'Created' state — ensure it is RUNNING before 'winpodx setup' (which
+    # never starts it itself when the config already exists).
+    znh_win_pod_ensure_running || return 1
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ed}" >/dev/null 2>&1 </dev/null || true
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
@@ -64771,6 +64775,10 @@ znh_app_worlds_windows_reprovision() {
     znh_app_worlds_state_set windows edition "${_ewrp_ed}"
     znh_app_worlds_state_set windows progress "reprovisioning ${_ewrp_ed}"
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage </dev/null; then
+        # v125.10: a recreate can leave the pod 'Created' the same way —
+        # ensure it is RUNNING before waiting (the wait would otherwise hit
+        # the same nobody-starts-it deadlock).
+        znh_win_pod_ensure_running || true
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 </dev/null || true
         znh_app_worlds_windows_menu_hygiene
         znh_app_registry_build
@@ -64898,6 +64906,43 @@ znh_app_worlds_windows_apps_feed() {
         [ -n "${_ewaf_name}" ] || continue
         printf '%s\t%s\n' "${_ewaf_name}" "$(printf '%s' "${_ewaf_line}" | sed 's/^[[:space:]*-]*[[:space:]]*//' | cut -c1-40)"
     done < <(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewaf_cmd}" app list </dev/null 2>/dev/null || true)
+    return 0
+}
+
+znh_win_pod_ensure_running() {
+    # v125.10 (live-caught: a windows-setup job waited 10 minutes on
+    # '[1/4] Waiting for container' for a container nobody started): after
+    # an interrupted FIRST install (the upstream installer's port conflict
+    # this morning), the pod sits in 'Created' state and 'winpodx setup' —
+    # finding an existing config — SKIPS its own create/start and just
+    # waits (the 10-minute timeout FAIL). Every flow that calls
+    # 'winpodx setup' now ensures the pod is actually RUNNING first; the
+    # classic start failure (a mapped host port held by another app) is
+    # DETECTED and named, never a bare timeout.
+    local _wpe_port
+    command -v podman >/dev/null 2>&1 || return 0
+    znh_app_worlds_user_cmd
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
+        return 0   # no pod yet — winpodx setup creates + starts it itself
+    fi
+    if env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
+        return 0
+    fi
+    log_info "[windows] the pod exists but is not running (created/stopped) — starting it now ('winpodx setup' with an existing config never starts it itself; live-caught: the 10-minute 'Waiting for container' timeout)..."
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start winpodx-windows >/dev/null 2>&1; then
+        # The classic rootlessport bind failure: one of the mapped host
+        # ports is held by another app (the v125.5 live-catch was exactly
+        # this: the dashboard on 8765). Name the port, not a timeout.
+        for _wpe_port in 3390 4445 8007 8765; do
+            if ss -tln 2>/dev/null | grep -q "127.0.0.1:${_wpe_port} "; then
+                log_error "[windows] the pod cannot start — its mapped host port ${_wpe_port} is already in use by another app. Find the holder with: ss -tlnp | grep ${_wpe_port} — free it and re-run."
+                return 1
+            fi
+        done
+        log_error "[windows] 'podman start winpodx-windows' failed — run it by hand for the exact error: podman start winpodx-windows"
+        return 1
+    fi
+    log_info "[windows] the pod is starting (dockur boots Windows; the first boot downloads the edition ISO + installs — attach with: winpodx pod wait-ready --logs)."
     return 0
 }
 
@@ -84823,6 +84868,93 @@ def _quick_action_table() -> dict:
             "needs_confirm": True,
             "phrase": "PMBRIDGE",
             "explain": "Remove every PM bridge shim (both the system-wide /usr/local/bin copies and the per-user fallback) + the PATH snippets. The boxes and their installed apps are KEPT. PMBRIDGE confirmation.",
+        },
+        # v125.10 (live-caught: 'unsupported action: app-worlds-linux-new'
+        # in the API log — the app-worlds drawer buttons rendered from local
+        # confs, but NO app-worlds action was ever in this table, so every
+        # Run on that card was rejected before a job could spawn): the whole
+        # static app-worlds button family gets server-side entries here.
+        "app-worlds-android-install": {
+            "title": "App Worlds: Install Android (Waydroid, vanilla)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "install", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDINSTALL",
+            "explain": "Install waydroid from the official Fedora repo, enable waydroid-container, and initialize the VANILLA Android image (plain LineageOS, no Google) with the OTA URLs always passed (Fedora ships empty channels). ~1.4GB image download. ANDROIDINSTALL confirmation.",
+        },
+        "app-worlds-android-install-gapps": {
+            "title": "App Worlds: Install Android (Waydroid, gapps)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "install", "--image", "gapps", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDINSTALL",
+            "explain": "The same install flow with the GAPPS image (Google Play included). Register the device at google.com/android/uncertified before the first Play Store login (10-20 min). ~1.4GB image download. ANDROIDINSTALL confirmation.",
+        },
+        "app-worlds-android-remove": {
+            "title": "App Worlds: Remove Android (Waydroid)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "remove", "--yes"],
+            "timeout_s": 10 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDREMOVE",
+            "explain": "Stop the session + container, disable the service, and remove the waydroid package. Android data (images + ~/.local/share/waydroid) is KEPT — purge it afterwards with --purge-data. ANDROIDREMOVE confirmation.",
+            "warning": "Removes Waydroid from the host (Android data kept).",
+        },
+        "app-worlds-macos-install": {
+            "title": "App Worlds: Install macOS (Darling nightly)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "install", "--yes"],
+            "timeout_s": 15 * 60,
+            "needs_confirm": True,
+            "phrase": "MACOSINSTALL",
+            "explain": "Probe the newest Darling nightly, download the macho + host archives + SHA256SUMS, verify the sha256 sums, then extract into /opt/darling and link the darling command. Fedora gap: no FFmpeg 8/libjpeg 8. MACOSINSTALL confirmation.",
+        },
+        "app-worlds-macos-check": {
+            "title": "App Worlds: Check Darling for update (read-only)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "check"],
+            "timeout_s": 5 * 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Live probe of the Darling nightly server — refreshes the update-available state shown in the drawer. Read-only.",
+        },
+        "app-worlds-macos-update": {
+            "title": "App Worlds: Update macOS (Darling)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "update", "--yes"],
+            "timeout_s": 15 * 60,
+            "needs_confirm": True,
+            "phrase": "MACOSINSTALL",
+            "explain": "Install the newest Darling nightly over the current one (an unchanged build is an honest no-op). MACOSINSTALL confirmation.",
+        },
+        "app-worlds-macos-remove": {
+            "title": "App Worlds: Remove macOS (Darling)",
+            "cmd": [HELPER_BIN, "--app-worlds", "macos", "remove", "--yes"],
+            "timeout_s": 5 * 60,
+            "needs_confirm": True,
+            "phrase": "MACOSREMOVE",
+            "explain": "Stop Darling and remove /opt/darling + the darling command link. The ~/.darling prefix (your macOS data) is KEPT. MACOSREMOVE confirmation.",
+            "warning": "Removes the Darling install (your ~/.darling data kept).",
+        },
+        "app-worlds-linux-boxes": {
+            "title": "App Worlds: List distroboxes (read-only)",
+            "cmd": [HELPER_BIN, "--app-worlds", "linux", "boxes"],
+            "timeout_s": 90,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Read-only listing of every distrobox container on this machine (user context).",
+        },
+        "app-worlds-linux-new": {
+            "title": "App Worlds: New standard linux box",
+            "cmd": [HELPER_BIN, "--app-worlds", "linux", "new", "--yes"],
+            "timeout_s": 15 * 60,
+            "needs_confirm": True,
+            "phrase": "LINUXUSE",
+            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world's box (new .deb installs land in it). The first run downloads the image (slow). LINUXUSE confirmation.",
+        },
+        "app-worlds-flatpak-update-all": {
+            "title": "App Worlds: Update every Flatpak app",
+            "cmd": [HELPER_BIN, "--app-worlds", "flatpak", "update", "all", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "FLATPAKINSTALL",
+            "explain": "Run flatpak update for every installed app (FLATPAKINSTALL confirmation). The daily app-worlds timer probes for updates and notifies you once when the set changes.",
         },
         "windows-status": {
             "title": "Windows world: status (read-only)",
