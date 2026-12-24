@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.17"
+ZNH_VERSION="122.18"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65082,6 +65082,73 @@ znh_windows_graphical_env() {
     return 0
 }
 
+znh_windows_apply_desktop_ergonomics() {
+    # v122.18 (the user's ask — the SCRIPT STANDARD for RemoteApp
+    # ergonomics, applied at engine setup AND every pod start):
+    #   1) KWin BorderSize >= Large — KWin draws the local frame of every
+    #      RemoteApp window, and the Breeze default (Normal) is thin and
+    #      hard to grab; Large makes every window edge easy to grab. User
+    #      choices of Very Large / Huge (even easier) are KEPT; a smaller
+    #      or unset value is set to the standard. Applied LIVE via the
+    #      session bus (dbus-send, qdbus fallback) when possible.
+    #   2) winpodx rdp.extra_flags defaults to '+window-drag
+    #      /dynamic-resolution' (full-content window dragging + live
+    #      resize) — set only when EMPTY; a user's custom flags are never
+    #      clobbered. Both flags are on winpodx's own allowlist.
+    # Idempotent; fixture-gated; safe no-op when winpodx is absent.
+    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags
+    _ewe_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewe_cmd}" ] || return 0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + winpodx window-drag)."
+        return 0
+    fi
+    # USER-surface (kwinrc + the winpodx config live in the desktop user's
+    # home) — dispatch as that user when the helper runs as root (-H forces
+    # the right HOME for kreadconfig6/kwriteconfig6).
+    _ewe_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    [ -z "${_ewe_user}" ] && _ewe_user="${SUDO_USER:-}"
+    local _ewe_runner=()
+    if [ "$(id -u)" -eq 0 ] 2>/dev/null && [ -n "${_ewe_user}" ]; then
+        _ewe_runner=(sudo -H -u "${_ewe_user}" --)
+    fi
+    # 1) KWin border size.
+    _ewe_cur="$(${_ewe_runner[@]+"${_ewe_runner[@]}"} kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key BorderSize 2>/dev/null || true)"
+    case "${_ewe_cur}" in
+        "Very Large"|"Huge")
+            log_info "[windows] KWin border size already '${_ewe_cur}' (>= the standard Large) — kept."
+            ;;
+        *)
+            ${_ewe_runner[@]+"${_ewe_runner[@]}"} kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key BorderSize "Large" >/dev/null 2>&1 || true
+            # Live reconfigure on the session bus (best-effort; the dbus
+            # dependency is ensured by the engine flow).
+            _ewe_rt="/run/user/$(id -u "${_ewe_user:-${USER:-}}" 2>/dev/null || echo 0)"
+            ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="${_ewe_rt}" DBUS_SESSION_BUS_ADDRESS="unix:path=${_ewe_rt}/bus" \
+                dbus-send --session --dest=org.kde.KWin --type=method_call /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 \
+              || ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="${_ewe_rt}" DBUS_SESSION_BUS_ADDRESS="unix:path=${_ewe_rt}/bus" \
+                qdbus org.kde.KWin /KWin reconfigure >/dev/null 2>&1 \
+              || true
+            log_success "[windows] RemoteApp ergonomics: KWin window borders set to Large (easy edge grabbing; live-applied)."
+            ;;
+    esac
+    # 2) winpodx rdp.extra_flags — the standard flags when EMPTY (a custom
+    #    value is the user's; never clobbered). Read from the toml DIRECTLY
+    #    (fast, never the hangy CLI).
+    _ewe_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
+    _ewe_flags=""
+    [ -f "${_ewe_toml}" ] && _ewe_flags="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*extra_flags[[:space:]]*=/{gsub(/[[:space:]"]/,""); gsub(/^extra_flags=/,""); print; exit}' "${_ewe_toml}" 2>/dev/null || true)"
+    if [ -z "${_ewe_flags}" ]; then
+        if ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewe_cmd}" config set rdp.extra_flags "+window-drag /dynamic-resolution" >/dev/null 2>&1 </dev/null; then
+            log_success "[windows] RemoteApp ergonomics: rdp.extra_flags defaults set (+window-drag /dynamic-resolution — full-content dragging + live resize; override: winpodx config set rdp.extra_flags <flags>)."
+        else
+            log_warn "[windows] could not set the default rdp.extra_flags — run: winpodx config set rdp.extra_flags \"+window-drag /dynamic-resolution\""
+        fi
+    else
+        log_info "[windows] rdp.extra_flags already set (${_ewe_flags}) — kept."
+    fi
+    return 0
+}
+
 znh_windows_ensure_rdp_user() {
     # v122.13 (the user's live report: 'Windows credentials are not
     # configured (empty username). Run winpodx setup ... or set one with
@@ -65310,6 +65377,15 @@ znh_app_worlds_ensure_engine_windows() {
     # FORCE the Podman backend (config exists or not — set after setup too).
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_winpodx_cmd)" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
+    # v122.18 (the user's ask — the ergonomics STANDARD): the live KWin
+    # reconfigure needs dbus-send (dbus-tools) or qdbus on the host —
+    # ensure one exists (best-effort; the border standard still applies on
+    # next login without it), then apply the standard itself.
+    if ! command -v dbus-send >/dev/null 2>&1 && ! command -v qdbus >/dev/null 2>&1; then
+        znh_install_package_via_system_pm "$(znh_resolve_package_name "dbus-tools")" \
+            || log_warn "[windows] could not install dbus-send/qdbus via ${SYSTEM_PKG_MANAGER} — the KWin border standard applies on next login instead of live."
+    fi
+    znh_windows_apply_desktop_ergonomics
     log_success "[windows] engine ready (Podman backend; Docker is never used)."
     update_status "SUCCESS: windows engine provisioned"
     return 0
@@ -65660,7 +65736,12 @@ znh_app_worlds_windows_pod() {
         start|stop|status|wait-ready)
             # v122.13: starting also auto-fills an EMPTY RDP username (the
             # live-caught credentials error) before the pod comes up.
-            [ "${1:-status}" = "start" ] && znh_windows_ensure_rdp_user
+            # v122.18: and applies the RemoteApp ergonomics standard
+            # (KWin large borders + window-drag) at every session start.
+            if [ "${1:-status}" = "start" ]; then
+                znh_windows_ensure_rdp_user
+                znh_windows_apply_desktop_ergonomics
+            fi
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null
             ;;
         autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null ;;
