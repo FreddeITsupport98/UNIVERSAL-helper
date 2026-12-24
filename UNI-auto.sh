@@ -4742,6 +4742,7 @@ __znh_write_dashboard_schema_json() {
     "ZNH_APP_WORLDS_AUTOMATION": {"type": "enum", "allowed": ["guided","assisted","unattended"], "default": "guided"},
     "ZNH_APP_WORLDS_PREWARM": {"type": "enum", "allowed": ["off","common","all"], "default": "off"},
     "ZNH_APP_WORLDS_AMBIGUITY": {"type": "enum", "allowed": ["ask","auto"], "default": "ask"},
+    "ZNH_PM_BRIDGE_EXPORT_BIN": {"type": "bool", "default": "true"},
     "ZNH_MY_TOOLS_VFIO_EDITION": {"type": "enum", "allowed": ["rolling","stable"], "default": "stable"},
     "VERIFY_MY_TOOLS_NOTIFY_ENABLED": {"type": "bool", "default": "true"},
     "VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
@@ -11243,6 +11244,15 @@ ZNH_APP_WORLDS_PREWARM=off
 #                   disambiguation stays ask forever.
 ZNH_APP_WORLDS_AMBIGUITY=ask
 
+# ZNH_PM_BRIDGE_EXPORT_BIN (the CLI binary-export plan, v125 Phase E)
+# When true (default), 'sudo apt install cowsay' (any bridge PM) exports the
+# NAMED packages' own executables to ~/.local/bin — 'cowsay moo' then works
+# on the host, transparently inside the box (lazy-start on first run).
+# GUARDED: never shadows a host command (denylist + host-collision check);
+# 'apt remove cowsay' prunes the wrappers again. false = keep CLI tools
+# inside the box (GUI export is unaffected).
+ZNH_PM_BRIDGE_EXPORT_BIN=true
+
 # ZNH_MY_TOOLS_VFIO_EDITION (v107)
 # Which vfio edition the My Tools module tracks + installs. The tool script is
 # NEVER baked into this helper — it is always fetched fresh from
@@ -12219,6 +12229,8 @@ EOF
     validate_allowed_set ZNH_APP_WORLDS_AUTOMATION guided "guided,assisted,unattended"
     validate_allowed_set ZNH_APP_WORLDS_PREWARM off "off,common,all"
     validate_allowed_set ZNH_APP_WORLDS_AMBIGUITY ask "ask,auto"
+    # v125 Phase E: the CLI binary-export toggle
+    validate_bool_flag ZNH_PM_BRIDGE_EXPORT_BIN true
 
     # v107 My Tools (vfio edition + update notifications)
     validate_allowed_set ZNH_MY_TOOLS_VFIO_EDITION stable "rolling,stable"
@@ -12632,6 +12644,7 @@ EOF
     _mark_missing_key "ZNH_APP_WORLDS_AUTOMATION"
     _mark_missing_key "ZNH_APP_WORLDS_PREWARM"
     _mark_missing_key "ZNH_APP_WORLDS_AMBIGUITY"
+    _mark_missing_key "ZNH_PM_BRIDGE_EXPORT_BIN"
     _mark_missing_key "AUTO_REPAIR_TRY_REMOUNT_RW"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_ENABLED"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS"
@@ -12874,6 +12887,9 @@ EOF
                     ;;
                 ZNH_APP_WORLDS_AMBIGUITY)
                     log_info "  - ZNH_APP_WORLDS_AMBIGUITY: what a genuine choice does (ask = stop and ask; auto = pick the sane default, record it, notify — reversible). Implied by unattended; destructive picks stay ask."
+                    ;;
+                ZNH_PM_BRIDGE_EXPORT_BIN)
+                    log_info "  - ZNH_PM_BRIDGE_EXPORT_BIN: when true (default), bridge installs export the NAMED packages' own CLI commands to ~/.local/bin (guarded — never shadows a host command; removed again on remove)."
                     ;;
                 ZNH_SUDO_EDITOR)
                     log_info "  - ZNH_SUDO_EDITOR: optional editor for sudoedit (SUDO_EDITOR + the 'sk' alias), applied by --set-sudo-editor / the install flow / the WebUI; empty default, 'auto' = smart pick."
@@ -22455,6 +22471,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_AUTOMATION', type: 'enum', label: 'Zero-input: automation policy (guided / assisted / unattended)', advanced: true, help: 'guided (default) confirms every action. assisted: one yes covers the SAFE classes — sandbox engine provisioning + sandbox installs run silently (each logged "[auto] allowed by policy"); host installs, removes/destroys, and physical actions still prompt. unattended: also host .rpm installs via the OPT-IN narrow elevation (--app-worlds elevation) and auto-picks on ambiguity. Removes/destroys + physical (BIOS, reboot, Windows ISO) are NEVER silent at any level.' },
         { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
         { key: 'ZNH_APP_WORLDS_AMBIGUITY', type: 'enum', label: 'Zero-input: ambiguity mode (ask / auto)', advanced: true, help: 'What a genuine CHOICE does when several containers provide a package manager or a bare-name search returns multiple hits. ask (default) stops and asks. auto picks the sane default (our bridge box first; Flathub-verified > exact name > first hit), RECORDS it, and sends a notification — always reversible with one command. Implied by unattended; an explicit ask always wins. Destructive picks stay ask forever.' },
+        { key: 'ZNH_PM_BRIDGE_EXPORT_BIN', type: 'bool', label: 'PM bridge: export CLI commands to ~/.local/bin', advanced: true, help: 'When ON (default), sudo apt install cowsay (any bridge PM) exports the NAMED packages\' own executables to ~/.local/bin — cowsay moo then works in your host shell, transparently inside the box. GUARDED: never shadows a host command (denylist + collision check); apt remove prunes the wrappers. OFF = CLI tools stay inside the box (GUI export unaffected).' },
         { key: 'VERIFY_LOW_IMPACT_ENABLED', type: 'bool', label: 'Verify: smart low-impact mode (background failures)' },
         { key: 'VERIFY_LOW_IMPACT_FAIL_STREAK', type: 'int', label: 'Verify: low-impact activation after consecutive failures' },
         { key: 'VERIFY_LOW_IMPACT_HEAVY_CHECK_COOLDOWN_MINUTES', type: 'int', label: 'Verify: heavy-check cooldown in low-impact mode (minutes)' },
@@ -45630,7 +45647,7 @@ run_diag_logs_runner_only() {
         fi
         echo "Config snapshot (${CONFIG_FILE}):"
         if [ -f "${CONFIG_FILE}" ]; then
-grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_AMBIGUITY|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOOZE_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
+grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_AMBIGUITY|ZNH_PM_BRIDGE_EXPORT_BIN|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOOZE_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
 
             # Webhook URL is treated as a secret; only log a redacted host.
             wh="$(__znh_conf_peek_value WEBHOOK_URL)"
@@ -62803,6 +62820,19 @@ for pm, rec in pb_pms.items():
             "origin": "pm-bridge " + str(pm), "box": str(rec.get("box", "")),
             "update_available": False, "isolation": "rootless podman (strong)",
         })
+    # v125 Phase E4: the bridge's exported CLI commands — one registry row per
+    # wrapper (the state's bin_<pkg> fields hold comma-joined wrapper paths),
+    # so 'app list' + the All-Apps drawer show CLI tools too.
+    for fld, bval in rec.items():
+        if not str(fld).startswith("bin_") or not bval:
+            continue
+        for wpath in [x for x in str(bval).split(",") if x]:
+            wname = os.path.basename(wpath)
+            apps.append({
+                "world": "bridge", "id": wname, "name": wname, "version": "",
+                "origin": "pm-bridge " + str(pm) + " (cli)", "box": str(rec.get("box", "")),
+                "update_available": False, "isolation": "rootless podman (strong)",
+            })
 # v121: the Windows world (winpodx RemoteApp apps, one per line "id\tname").
 try:
     with open(os.environ.get("ZNH_AW_REG_WIN", ""), "r", encoding="utf-8") as fh:
@@ -64589,10 +64619,12 @@ znh_enter_container() {
             [ -n "${_ent_dsk}" ] || continue
             _ent_id="$(basename "${_ent_dsk}" .desktop)"
             log_info "[enter] '${_ent_id}' was installed inside '${_ent_box}' — exporting it to your menu..."
-            # v124.9 (the gap round): the export gets one retry — a transient
-            # distrobox-enter hiccup previously dropped the icon with only a
-            # warn (seen live: one of xterm's two launchers failed once).
-            if znh_retry 2 3 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_ent_box}" -- distrobox-export --app "${_ent_dsk}" >/dev/null 2>&1; then
+            # v124.9 (the gap round): the export gets one retry. v125 live-fix:
+            # </dev/null — the enter child was EATING THE LOOP STDIN (the
+            # real cause of the live "one of xterm's two launchers failed" —
+            # not a transient: only the first export of a multi-app session
+            # ever ran).
+            if znh_retry 2 3 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_ent_box}" -- distrobox-export --app "${_ent_dsk}" >/dev/null 2>&1 </dev/null; then
                 _ent_exp="${_ent_exp:+${_ent_exp},}${_ent_id}"
             else
                 log_warn "[enter] could not export '${_ent_id}' — run it yourself inside the box: distrobox-export --app ${_ent_dsk}"
@@ -66833,6 +66865,14 @@ ZNH_PM_BRIDGE_IMAGE_GENTOO="${ZNH_PM_BRIDGE_IMAGE_GENTOO:-docker.io/library/gent
 # ENABLED bridge PM in this order (config-overridable; native PMs are never
 # in the chain — pkg is for the foreign worlds; the host's own PM stays).
 ZNH_PM_BRIDGE_PKG_ORDER="${ZNH_PM_BRIDGE_PKG_ORDER:-apt,pacman,apk,zypper,xbps-install}"
+# v125 Phase E (the CLI binary-export plan): export the NAMED packages' OWN
+# executables to ~/.local/bin so 'sudo apt install cowsay' leaves 'cowsay'
+# runnable ON THE HOST (guarded — never shadows a host command; removes
+# prune the wrappers again). GUI export is unaffected.
+ZNH_PM_BRIDGE_EXPORT_BIN="${ZNH_PM_BRIDGE_EXPORT_BIN:-true}"
+# v125 Phase E0: names NEVER exported — shadowing any of these would break
+# the host or the bridge itself (the host-collision check refuses the rest).
+ZNH_PM_BRIDGE_BIN_DENYLIST="${ZNH_PM_BRIDGE_BIN_DENYLIST:-sh bash dash zsh fish env sudo su pkexec doas login passwd mount umount systemctl init ls cp mv rm cat echo printf test true false kill ps dnf rpm yum zypper apt apt-get dpkg pacman paru yay apk xbps-install xbps-query emerge flatpak podman docker distrobox distrobox-enter distrobox-export python python2 python3 perl ruby node}"
 
 znh_pm_bridge_pms_spec() {
     # Prints the PM catalog, one spec per line:
@@ -67402,6 +67442,62 @@ znh_pm_bridge_is_remove_verb() {
     return 1
 }
 
+znh_pm_bridge_bin_exportable() {
+    # Args: <cmdname> — 0 = safe to export to ~/.local/bin, 1 = refuse.
+    # v125 Phase E0: the native-PM-guard instinct applied to exported
+    # binaries. (a) the denylist — shadowing any of these breaks the host or
+    # the bridge itself; (b) a host-collision check against a FIXED host PATH
+    # (never the live one — an already-exported wrapper in ~/.local/bin must
+    # not make the guard think 'the host has it' and refuse to refresh).
+    local _pbbe_name="$1" _pbbe_hit
+    case " ${ZNH_PM_BRIDGE_BIN_DENYLIST} " in *" ${_pbbe_name} "*) return 1 ;; esac
+    _pbbe_hit="$(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        command -v "${_pbbe_name}" 2>/dev/null || true)"
+    [ -n "${_pbbe_hit}" ] && return 1
+    return 0
+}
+
+znh_pm_bridge_named_pkgs() {
+    # Args: <pm> <args...> — prints the explicitly-NAMED package words of an
+    # install/remove invocation (v125 Phase E2), reusing the catalog's verb
+    # tables (ONE source of truth). Flags are skipped; the verb span starts
+    # at the first install/remove verb (or immediately for bare-command PMs);
+    # version pins 'pkg=1.0' are stripped to 'pkg'; file paths are skipped
+    # (they route through the file-manager-install path, not here).
+    local _pbn_pm="$1"; shift
+    local _pbn_spec _pbn_inst _pbn_rem _pbn_seen=0 _pbn_out="" _pbn_a _pbn_v _pbn_hit
+    _pbn_spec="$(znh_pm_bridge_lookup "${_pbn_pm}")"
+    _pbn_inst="$(printf '%s' "${_pbn_spec}" | cut -d'|' -f4)"
+    _pbn_rem="$(printf '%s' "${_pbn_spec}" | cut -d'|' -f5)"
+    case "${_pbn_pm}" in
+        xbps-install|emerge) _pbn_seen=1 ;;   # the command IS the verb; positionals are packages
+    esac
+    for _pbn_a in "$@"; do
+        case "${_pbn_a}" in -*) continue ;; esac
+        _pbn_hit=0
+        case "${_pbn_pm}" in
+            pacman|paru|yay)
+                case "${_pbn_a}" in -S*|-R*|--sync|--remove) _pbn_seen=1; continue ;; esac
+                ;;
+        esac
+        local IFS=','
+        # shellcheck disable=SC2086
+        for _pbn_v in ${_pbn_inst} ${_pbn_rem}; do
+            if [ "${_pbn_v}" = "${_pbn_a}" ] || [ "${_pbn_v}" = "${_pbn_a%[0-9]*}" ]; then
+                _pbn_hit=1
+                break
+            fi
+        done
+        unset IFS
+        [ "${_pbn_hit}" -eq 1 ] && { _pbn_seen=1; continue; }
+        if [ "${_pbn_seen}" -eq 1 ]; then
+            case "${_pbn_a}" in */*) continue ;; esac
+            _pbn_out="${_pbn_out:+${_pbn_out} }${_pbn_a%%=*}"
+        fi
+    done
+    printf '%s' "${_pbn_out}"
+}
+
 znh_pm_bridge_ensure_box() {
     # Args: <pm> <box> <image> <interactive-yes> — create the pm's box on
     # first use (ONE PMBRIDGE confirm, remembered via the state 'created'
@@ -67557,8 +67653,10 @@ znh_pm_bridge_wire_path() {
     local _pbwp_home="${ZNH_PM_BRIDGE_HOME_DIR:-${SUDO_USER_HOME:-${HOME:-}}}" _pbwp_fish _pbwp_bash _pbwp_zsh
     _pbwp_fish="${_pbwp_home}/.config/fish/conf.d/zzz-uni-auto-pm-bridge.fish"
     mkdir -p "$(dirname "${_pbwp_fish}")" 2>/dev/null || true
-    printf 'fish_add_path -p $HOME/.local/share/zypper-auto/pm-bridge/bin\n' >"${_pbwp_fish}" 2>/dev/null || true
-    local _pbwp_block='export PATH="$HOME/.local/share/zypper-auto/pm-bridge/bin:$PATH"'
+    # v125 Phase E6: ~/.local/bin (the exported-CLI target) is ensured on PATH
+    # too — idempotent fish_add_path + the marked rc block both carry it.
+    printf 'fish_add_path -p $HOME/.local/share/zypper-auto/pm-bridge/bin\nfish_add_path $HOME/.local/bin\n' >"${_pbwp_fish}" 2>/dev/null || true
+    local _pbwp_block='export PATH="$HOME/.local/bin:$HOME/.local/share/zypper-auto/pm-bridge/bin:$PATH"'
     for _pbwp_bash in "${_pbwp_home}/.bashrc" "${_pbwp_home}/.zshrc"; do
         [ -f "${_pbwp_bash}" ] || continue
         sed -i '/# >>> zypper-auto-helper pm-bridge PATH >>>/,/# <<< zypper-auto-helper pm-bridge PATH <<</d' "${_pbwp_bash}" 2>/dev/null || true
@@ -67665,14 +67763,20 @@ znh_pm_bridge_run() {
             xbps-install)     _pbrun_refresh="xbps-install -S" ;;
         esac
     fi
+    # v125 Phase E2: the NAMED packages (host-side parse — pure argv logic)
+    # scope the binary export to exactly what the user asked for, never the
+    # dependency closure (a blind bin-dir diff would flood ~/.local/bin with
+    # every dependency's helper tools).
+    _pbrun_named="$(znh_pm_bridge_named_pkgs "${_pbrun_pm}" "$@")"
     # The in-box script: (optional list refresh) -> snapshot .desktop ids ->
     # run the real pm (sudo, the distrobox passwordless path) -> snapshot
-    # again -> export NEW ids / delete GONE ids -> results to the MARKER FILE
+    # again -> export NEW ids / delete GONE ids -> resolve the NAMED
+    # packages' own executables (Phase E) -> results to the MARKER FILE
     # (v118 review-fix A: out-of-band — see the execution note below).
     cat >"${_pbrun_script}" <<'PBRUN_EOF'
 #!/usr/bin/env bash
 set -uo pipefail
-pm="$1"; marker="$2"; refresh="$3"; shift 3
+pm="$1"; marker="$2"; refresh="$3"; named="$4"; shift 4
 snap() {
     { ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null \
         || true; } | sed 's|.*/||; s|\.desktop$||' | sort
@@ -67726,17 +67830,54 @@ done
     if [ ! -e "$desk" ]; then
         desk="$(ls "$HOME"/.local/share/applications/*-"$id".desktop 2>/dev/null | head -n1)"
     fi
-    if [ -n "${desk:-}" ] && [ -e "$desk" ]; then
+    if [ -n "${desk:-}" ] && [ -e "${desk}" ]; then
         echo ">> removing gone launcher: $id"
         distrobox-export --app "$desk" --delete >/dev/null 2>&1 || echo "!! could not delete the exported launcher for $id"
     else
         echo ">> no exported launcher for $id (nothing to prune)"
     fi
 done
+# v125 Phase E1+E3 (the CLI binary-export plan): resolve the NAMED packages'
+# OWN executables via the PM's file-list query — FILE-LIST SCOPED, never a
+# blind diff (the whole design: 'apt install cowsay' must export cowsay +
+# cowthink, never perl's 40-package helper closure). The bin dirs include
+# /usr/games (cowsay lives there on Debian/Ubuntu — verified) and sbin.
+# apk/xbps/emerge file-list shapes are UNVERIFIED — gated OFF until a live
+# round-trip confirms each output format (the plan's rollout gate).
+binlines=""
+if [ -n "$named" ]; then
+    case "$pm" in
+        apt|apt-get|dpkg|pacman|paru|yay|zypper) ;;
+        *)
+            echo "!! bin export not yet verified for '$pm' — skipping (apk/xbps/emerge need a live round-trip first)"
+            named=""
+            ;;
+    esac
+fi
+[ -z "$named" ] || for _pkg in $named; do
+    _files=""
+    case "$pm" in
+        apt|apt-get|dpkg)  _files="$(dpkg -L "${_pkg%%=*}" 2>/dev/null)" ;;
+        pacman|paru|yay)   _files="$(pacman -Qlq "${_pkg%%=*}" 2>/dev/null)" ;;
+        zypper)            _files="$(rpm -ql "${_pkg%%=*}" 2>/dev/null)" ;;
+    esac
+    [ -n "$_files" ] || continue
+    while IFS= read -r _f; do
+        [ -n "_f" ] || continue
+        printf '%s\n' "$_f" | grep -Eq '^/(usr/)?(local/)?(s?bin|games)/[^/]+$' || continue
+        [ -x "$_f" ] || continue
+        echo ">> bin candidate: $(basename "$_f") ($_f)"
+        # v125 live-caught: the line MUST carry the BRIDGE_NEWBIN: prefix —
+        # the draft emitted bare pkg:name:path and the host-side parse
+        # (sed s/^BRIDGE_NEWBIN://p) found nothing, so no export ran.
+        binlines="${binlines}BRIDGE_NEWBIN:${_pkg}:$(basename "$_f"):$_f\n"
+    done < <(printf '%s\n' "$_files")
+done
 echo "BRIDGE_RC:${rc}"
 echo "BRIDGE_NEW:${new}"
 echo "BRIDGE_GONE:${gone}"
 echo "BRIDGE_EXPORTED:${exported}"
+[ -z "$binlines" ] || printf '%b' "$binlines"
 # v118 review-fix A: the results ALSO go to the marker file (out-of-band) so
 # the host never has to capture stdout — the in-box command's output stays
 # LIVE on the caller's terminal.
@@ -67745,6 +67886,7 @@ echo "BRIDGE_EXPORTED:${exported}"
     echo "BRIDGE_NEW:${new}"
     echo "BRIDGE_GONE:${gone}"
     echo "BRIDGE_EXPORTED:${exported}"
+    [ -z "$binlines" ] || printf '%b' "$binlines"
 } >"$marker" 2>/dev/null || true
 PBRUN_EOF
     znh_app_worlds_user_cmd
@@ -67756,7 +67898,7 @@ PBRUN_EOF
     # as a hang and forced blind Y/n typing). The BRIDGE_* results come from
     # the marker file, never from parsed stdout.
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbrun_box}" -- \
-        bash "${_pbrun_script}" "${_pbrun_pm}" "${_pbrun_marker}" "${_pbrun_refresh}" "$@" 2>&1 \
+        bash "${_pbrun_script}" "${_pbrun_pm}" "${_pbrun_marker}" "${_pbrun_refresh}" "${_pbrun_named}" "$@" 2>&1 \
         | tee -a "${LOG_FILE}" 2>/dev/null || true
     _pbrun_rc="$(sed -n 's/^BRIDGE_RC://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
     _pbrun_new="$(sed -n 's/^BRIDGE_NEW://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
@@ -67765,6 +67907,9 @@ PBRUN_EOF
     # (BRIDGE_EXPORTED), never the raw desktop diff — the state must never
     # claim launchers that distrobox-export failed to create.
     _pbrun_exported="$(sed -n 's/^BRIDGE_EXPORTED://p' "${_pbrun_marker}" 2>/dev/null | tail -n1)"
+    # v125 Phase E3: the NEWBIN lines (pkg:name:path) — read before the
+    # marker is swept; the GUARD + export run host-side below.
+    _pbrun_newbins="$(sed -n 's/^BRIDGE_NEWBIN://p' "${_pbrun_marker}" 2>/dev/null || true)"
     rm -f -- "${_pbrun_marker}" 2>/dev/null || true
     [ -n "${_pbrun_rc}" ] || _pbrun_rc=1
     # Host-side bookkeeping: track the exported ids in the bridge state (for
@@ -67787,6 +67932,76 @@ PBRUN_EOF
         done
         unset IFS
         znh_pm_bridge_state_desktops_set "${_pbrun_pm}" "${_pbrun_keep}"
+    fi
+    # v125 Phase E3 (host side): GUARD each candidate (only the host knows
+    # the host PATH) -> export the approved ones to ~/.local/bin via
+    # distrobox-export --bin (verified flag syntax) -> record in the state
+    # (bin_<pkg> = comma-joined wrapper paths) for E5 pruning + the registry.
+    # The wrappers are per-user and run the box as YOUR user — ~/.local/bin
+    # is deliberately NOT on sudo's secure_path (you run cowsay, never sudo it).
+    _pbrun_binexp=""
+    if [ -n "${_pbrun_newbins}" ] && [ "${ZNH_PM_BRIDGE_EXPORT_BIN:-true}" = "true" ]; then
+        _pbrun_home="${ZNH_PM_BRIDGE_HOME_DIR:-${SUDO_USER_HOME:-${HOME:-}}}"
+        znh_app_worlds_user_cmd
+        while IFS= read -r _pbrun_nb; do
+            [ -n "${_pbrun_nb}" ] || continue
+            _pbrun_nbpkg="${_pbrun_nb%%:*}"
+            _pbrun_nbrest="${_pbrun_nb#*:}"
+            _pbrun_bare="${_pbrun_nbrest%%:*}"
+            _pbrun_nbpath="${_pbrun_nbrest#*:}"
+            if [ -z "${_pbrun_nbpkg}" ] || [ -z "${_pbrun_bare}" ] || [ -z "${_pbrun_nbpath}" ]; then
+                continue
+            fi
+            _pbrun_forced=0
+            if ! znh_pm_bridge_bin_exportable "${_pbrun_bare}"; then
+                if [ "${ZNH_PM_BRIDGE_FORCE_EXPORT:-}" != "${_pbrun_bare}" ]; then
+                    log_info "[pm-bridge] not exporting '${_pbrun_bare}' — the host already provides it (or it is protected); run it inside the box: distrobox enter ${_pbrun_box} -- ${_pbrun_bare}"
+                    continue
+                fi
+                # the explicit opt-in: exported PREFIXED (<box>-<name>), never bare
+                _pbrun_forced=1
+            fi
+            log_info "[pm-bridge] exporting the CLI command '${_pbrun_bare}' to ${_pbrun_home}/.local/bin (from ${_pbrun_nbpkg} in ${_pbrun_box})..."
+            # v125 live-caught: the enter child MUST NOT inherit the loop's
+            # stdin — it ate the remaining NEWBIN lines, so only the FIRST
+            # export ever ran (cowsay exported, cowthink silently skipped;
+            # the same bug dropped xterm's 2nd launcher in the v124.6 loop).
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_pbrun_box}" -- \
+                distrobox-export --bin "${_pbrun_nbpath}" --export-path "${_pbrun_home}/.local/bin" >/dev/null 2>&1 </dev/null; then
+                _pbrun_nbname="${_pbrun_bare}"
+                if [ "${_pbrun_forced}" -eq 1 ]; then
+                    mv -f -- "${_pbrun_home}/.local/bin/${_pbrun_bare}" "${_pbrun_home}/.local/bin/${_pbrun_box}-${_pbrun_bare}" 2>/dev/null || true
+                    _pbrun_nbname="${_pbrun_box}-${_pbrun_bare}"
+                fi
+                _pbrun_bold="$(znh_pm_bridge_state_read "${_pbrun_pm}" "bin_${_pbrun_nbpkg}")"
+                znh_pm_bridge_state_set "${_pbrun_pm}" "bin_${_pbrun_nbpkg}" \
+                    "$(printf '%s,%s' "${_pbrun_bold%,}" "${_pbrun_home}/.local/bin/${_pbrun_nbname}" | sed 's/^,//')"
+                _pbrun_binexp="${_pbrun_binexp:+${_pbrun_binexp},}${_pbrun_nbname}"
+            else
+                log_warn "[pm-bridge] could not export '${_pbrun_bare}' — run it yourself inside the box: distrobox-export --bin ${_pbrun_nbpath} --export-path ~/.local/bin"
+            fi
+        done < <(printf '%s\n' "${_pbrun_newbins}")
+        [ -z "${_pbrun_binexp}" ] || echo "[pm-bridge] CLI command(s) now on your host PATH: ${_pbrun_binexp} (open a NEW terminal if this one predates the export)."
+    fi
+    # v125 Phase E5: a remove/purge of a NAMED package removes its exported
+    # host wrappers too — no dangling command that enters a box for a binary
+    # that is gone. The state's RECORDED path is the handle (after a purge the
+    # in-box binary no longer exists, so a live lookup would miss).
+    if znh_pm_bridge_is_remove_verb "${_pbrun_pm}" "$@"; then
+        # shellcheck disable=SC2086  # the named-pkg list is a word list by design
+        for _pbrun_nbp in $(znh_pm_bridge_named_pkgs "${_pbrun_pm}" "$@"); do
+            _pbrun_bw="$(znh_pm_bridge_state_read "${_pbrun_pm}" "bin_${_pbrun_nbp}")"
+            [ -n "${_pbrun_bw}" ] || continue
+            local IFS=','
+            # shellcheck disable=SC2086
+            for _pbrun_w in ${_pbrun_bw}; do
+                [ -n "${_pbrun_w}" ] || continue
+                rm -f -- "${_pbrun_w}" 2>/dev/null || true
+            done
+            unset IFS
+            znh_pm_bridge_state_set "${_pbrun_pm}" "bin_${_pbrun_nbp}" ""
+            log_info "[pm-bridge] removed the exported host command(s) of '${_pbrun_nbp}': ${_pbrun_bw}"
+        done
     fi
     znh_pm_bridge_state_set "${_pbrun_pm}" last_rc "${_pbrun_rc}"
     return "${_pbrun_rc}"
@@ -69291,7 +69506,9 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          + wire PATH (managed fish/bash/zsh snippets, reversible); boxes"
     echo "                          are created on FIRST USE (one PMBRIDGE confirm each, remembered)."
     echo "                          'disable [pm|all]' removes the shims (boxes + apps KEPT). Every NEW box the"
-    echo "                          helper creates gets systemd init (--init) as the default."
+    echo "                          helper creates gets systemd init (--init) as the default. Installs also"
+    echo "                          export the NAMED packages' CLI commands to ~/.local/bin (guarded — never"
+    echo "                          shadows a host command; remove prunes them; ZNH_PM_BRIDGE_EXPORT_BIN=off)."
     echo "  --pm-bridge run <pm> -- <args>  The dispatcher the shims exec (in-box sudo <pm>, tty"
     echo "                          passthrough, post-install export + hygiene)."
     echo "  --pm-bridge pkg install <x>    THE UNIFIED FRONT DOOR (v118 Phase E): 'pkg install x'"
