@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.4"
+ZNH_VERSION="122.5"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30497,6 +30497,23 @@ generate_dashboard() {
                 + '</div>';
         }
 
+        // v122.5: actions with a server-validated free-text parameter (the
+        // linux-new 'Box name') render ONE optional input above the phrase
+        // field — the spec (label/placeholder/pattern/hint) comes from the
+        // SERVER's /api/quick/confirm response so the client mirrors the
+        // server exactly; the server re-validates on start regardless.
+        var paramSpec = null;
+        try { paramSpec = (_qa.confirm && _qa.confirm.param && _qa.confirm.param.key) ? _qa.confirm.param : null; } catch (ePS) { paramSpec = null; }
+        var paramBlock = '';
+        if (needsConfirm && paramSpec) {
+            paramBlock = [
+                '<div style="margin-top:12px;">',
+                '  <div style="font-weight:950;">' + safe(paramSpec.label || paramSpec.key) + '</div>',
+                '  <input id="qa-param-input" type="text" placeholder="' + safe(paramSpec.placeholder || '') + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);" />',
+                '  <div style="margin-top:4px; color: var(--muted); font-size:0.82rem; font-weight:800;">' + safe(paramSpec.error_hint || '') + ' — blank keeps the default.</div>',
+                '</div>'
+            ].join('\n');
+        }
         var confirmBlock = '';
         if (needsConfirm) {
             confirmBlock = [
@@ -30520,7 +30537,7 @@ generate_dashboard() {
             (_qa.copy_cmd ? '<div style="margin-top:10px;"><button class="pill" type="button" id="qa-copy-btn">Copy command</button></div>' : ''),
             (needsConfirm ? warnHtml : ''),
             (needsConfirm ? explainHtml : ''),
-            (needsConfirm ? '<div style="margin-top:12px;">' + confirmBlock + '</div>' : ''),
+            (needsConfirm ? paramBlock + '<div style="margin-top:12px;">' + confirmBlock + '</div>' : ''),
             '<div class="overlay-progress" style="margin-top: 12px;">',
             '  <div class="overlay-progress-row"><span id="su-stage">Waiting</span><span id="su-percent">0%</span></div>',
             '  <div class="progress-track"><div class="progress-fill" id="su-progress-bar" style="width:0%;"></div></div>',
@@ -30590,6 +30607,22 @@ generate_dashboard() {
                 try { tok = String((_qa.confirm && _qa.confirm.confirm_token) ? _qa.confirm.confirm_token : '').trim(); } catch (e2) { tok = ''; }
                 body.confirm_token = tok;
                 body.confirm_phrase = got2;
+            }
+            // v122.5: include the validated free-text parameter (linux-new
+            // box name) in the start body. Client-side pre-check mirrors the
+            // server pattern for fast feedback; the server re-validates.
+            if (paramSpec) {
+                var pVal = '';
+                try { pVal = String((document.getElementById('qa-param-input') || {}).value || '').trim(); } catch (ePV) { pVal = ''; }
+                if (pVal) {
+                    var pRe = null;
+                    try { pRe = new RegExp(String(paramSpec.pattern || '')); } catch (eRX) { pRe = null; }
+                    if (pRe && !pRe.test(pVal)) {
+                        toast('Invalid ' + String(paramSpec.label || paramSpec.key), String(paramSpec.error_hint || 'invalid value'), 'err');
+                        return;
+                    }
+                    body[String(paramSpec.key)] = pVal;
+                }
             }
 
             _qa.starting = true;
@@ -36671,7 +36704,7 @@ generate_dashboard() {
         awBind('[data-qa="app-worlds-linux-new"]', {
             action: 'app-worlds-linux-new',
             title: 'App Worlds: New standard linux box',
-            desc: 'Create a NEW distrobox to this helper\'s standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world\'s box (new .deb installs land in it). The first run downloads the image (slow). LINUXUSE confirmation.',
+            desc: 'Create a NEW distrobox to this helper\'s standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world\'s box (new .deb installs land in it). Type a box name in the form if you want one; blank = the default name (auto-suffixed -2, -3, ... when taken — a typed name must be FREE, a taken one is a clear error). The first run downloads the image (slow). LINUXUSE confirmation.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds linux new --yes',
             danger: false,
             interactive: false
@@ -62651,7 +62684,11 @@ znh_app_worlds_linux_new() {
     # SUGGESTS the first free '<name>-2, -3, ...' name and a bare Enter
     # accepts it.
     local _awln_name="${1:-${ZNH_APP_WORLDS_LINUX_BOX}}" _awln_image="${2:-}" _awln_dry="$3" _awln_yes="$4"
-    local _awln_final="" _awln_kind="" _awln_inter=0 _awln_try _awln_tries _awln_n _awln_suggest=""
+    local _awln_final="" _awln_kind="" _awln_inter=0 _awln_try _awln_tries _awln_n _awln_suggest="" _awln_explicit=0
+    # v122.5: an EXPLICIT name (CLI arg / the GUI 'Box name' field) is the
+    # user's exact choice — a collision must be a clear error, never a silent
+    # '-2' suffix (that stays reserved for the DEFAULT name path).
+    if [ -n "${1:-}" ]; then _awln_explicit=1; fi
     [ -n "${_awln_image}" ] || _awln_image="${ZNH_APP_WORLDS_LINUX_IMAGE}"
     if [ "${_awln_dry}" -eq 1 ]; then
         echo "[dry-run] Would: create the '${_awln_name}' distrobox from ${_awln_image} (systemd init) and make it the"
@@ -62659,6 +62696,8 @@ znh_app_worlds_linux_new() {
         echo "           fresh one — interactively the prompt SUGGESTS the first free '<name>-2, -3, ...' name (a bare"
         echo "           Enter accepts it); non-interactively (--yes) the first free variant is created and reported."
         echo "           To point the world at an EXISTING box use the box buttons / 'linux use <box>'."
+        echo "           A NAME you pass explicitly must be FREE — a taken name is a clear error (the auto-suffix is"
+        echo "           reserved for the default name)."
         return 0
     fi
     # v124 Phase 0: creating a box is a SANDBOX-PROVISION (the engine class).
@@ -62725,6 +62764,13 @@ znh_app_worlds_linux_new() {
                 return 1
             fi
         else
+            # v122.5: an EXPLICIT name (GUI 'Box name' field / CLI arg) is a
+            # hard error on collision — the user asked for that exact name.
+            if [ "${_awln_explicit}" -eq 1 ]; then
+                log_error "[app-worlds] the box name '${_awln_name}' is already taken (${_awln_kind}) — pick a different name. Nothing was changed. (The automatic -2, -3, ... suffix applies only when the DEFAULT name collides.)"
+                update_status "FAILED: App Worlds linux new (the name '${_awln_name}' is taken)"
+                return 1
+            fi
             _awln_n=1
             while [ "${_awln_n}" -lt 99 ]; do
                 _awln_n=$((_awln_n + 1))
@@ -85275,7 +85321,23 @@ def _quick_action_table() -> dict:
             "timeout_s": 15 * 60,
             "needs_confirm": True,
             "phrase": "LINUXUSE",
-            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world's box (new .deb installs land in it). The first run downloads the image (slow). LINUXUSE confirmation.",
+            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world's box (new .deb installs land in it). Optionally type a box name in the form; blank = the default name (auto-suffixed -2, -3, ... when taken). A name you TYPE must be free — a taken name is a clear error, never a silent rename. The first run downloads the image (slow). LINUXUSE confirmation.",
+            # v122.5 (the user's ask): the ONLY browser-supplied parameter in
+            # the quick-action system — an optional box NAME for 'linux new'.
+            # Deliberately narrow + server-validated: the regex must start
+            # alphanumeric (can never parse as a flag), is charset- and
+            # length-bounded, and the value is inserted as ONE argv element
+            # into a COPY of this cmd (the launcher shlex.quotes every
+            # element; there is no shell string-splice anywhere). Blank or
+            # absent keeps the exact cmd above (the default-name path).
+            "param": {
+                "key": "box_name",
+                "label": "Box name (optional)",
+                "placeholder": "appworlds-linux (leave blank for the default)",
+                "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
+                "insert_before": "--yes",
+                "error_hint": "letters, digits, dots, underscores, dashes — must START with a letter or digit, max 63 chars",
+            },
         },
         "app-worlds-flatpak-update-all": {
             "title": "App Worlds: Update every Flatpak app",
@@ -85345,14 +85407,48 @@ def _quick_action_table() -> dict:
             "explain": "Same unattended Podman flow, edition = Tiny 10: ~3.6 GB community Win10 build for older apps. Host-aware sizing; live progress to ready. WINSETUP confirmation.",
             "warning": "Community image (Archive.org), not from Microsoft.",
         },
-        "windows-reprovision": {
-            "title": "Windows world: change edition (DESTROYS the VM)",
-            "cmd": [HELPER_BIN, "--app-worlds", "windows", "reprovision", "%EDITION%", "--yes"],
+        # v122.5 (the live-caught latent gap): the old single
+        # "windows-reprovision" entry carried a literal "%EDITION%" argv
+        # element that was NEVER substituted anywhere, and the drawer's
+        # per-edition buttons post keys like "windows-reprovision-tiny11"
+        # which had NO table entries at all (every button 400'd with
+        # 'unsupported action' — the v125.10 bug class). Four concrete
+        # per-edition entries now match the buttons exactly.
+        "windows-reprovision-tiny11": {
+            "title": "Windows world: reprovision to Tiny 11 (DESTROYS the VM)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "reprovision", "tiny11", "--yes"],
             "timeout_s": 90 * 60,
             "needs_confirm": True,
             "phrase": "WINREPROVISION",
-            "explain": "Switch the installed Windows edition. A config change alone is IGNORED until the Windows disk is wiped — this runs the documented 'pod recreate --wipe-storage' path: the current Windows VM and EVERYTHING installed in it is destroyed, the new edition's ISO is downloaded, and the unattended install + app discovery re-run. WINREPROVISION confirmation.",
+            "explain": "Wipe the Windows disk + rebuild as Tiny 11 (~3.8 GB community Archive.org ISO, NOT from Microsoft): the current Windows VM and EVERYTHING installed in it is destroyed, the new edition's ISO is downloaded, the unattended install + app discovery re-run. WINREPROVISION confirmation.",
+            "warning": "DESTRUCTIVE: everything installed inside Windows is lost. Community image (Archive.org), not from Microsoft.",
+        },
+        "windows-reprovision-11": {
+            "title": "Windows world: reprovision to Windows 11 Pro (DESTROYS the VM)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "reprovision", "11", "--yes"],
+            "timeout_s": 90 * 60,
+            "needs_confirm": True,
+            "phrase": "WINREPROVISION",
+            "explain": "Wipe the Windows disk + rebuild as official Windows 11 Pro (~6.4 GB Microsoft ISO): everything installed inside Windows is lost; the unattended install + app discovery re-run. WINREPROVISION confirmation.",
             "warning": "DESTRUCTIVE: everything installed inside Windows is lost.",
+        },
+        "windows-reprovision-ltsc11": {
+            "title": "Windows world: reprovision to Windows 11 LTSC (DESTROYS the VM)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "reprovision", "ltsc11", "--yes"],
+            "timeout_s": 90 * 60,
+            "needs_confirm": True,
+            "phrase": "WINREPROVISION",
+            "explain": "Wipe the Windows disk + rebuild as official Windows 11 LTSC (~4.7 GB, lean + long-term servicing): everything installed inside Windows is lost; the unattended install + app discovery re-run. WINREPROVISION confirmation.",
+            "warning": "DESTRUCTIVE: everything installed inside Windows is lost.",
+        },
+        "windows-reprovision-tiny10": {
+            "title": "Windows world: reprovision to Tiny 10 (DESTROYS the VM)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "reprovision", "tiny10", "--yes"],
+            "timeout_s": 90 * 60,
+            "needs_confirm": True,
+            "phrase": "WINREPROVISION",
+            "explain": "Wipe the Windows disk + rebuild as Tiny 10 (~3.6 GB community Win10 build for older apps, NOT from Microsoft): everything installed inside Windows is lost; the unattended install + app discovery re-run. WINREPROVISION confirmation.",
+            "warning": "DESTRUCTIVE: everything installed inside Windows is lost. Community image (Archive.org), not from Microsoft.",
         },
         "pm-bridge-discover": {
             "title": "PM bridge: container discovery (read-only)",
@@ -90727,6 +90823,10 @@ class Handler(BaseHTTPRequestHandler):
                 "warning": warn,
                 "timeout_s": timeout_s,
                 "cmd_preview": cmd_preview,
+                # v122.5: actions with a server-validated free-text parameter
+                # (the linux-new box name) expose their spec here so the modal
+                # renders + pre-checks the field exactly like the server.
+                "param": (meta.get("param") if isinstance(meta.get("param"), dict) else None),
             }, origin)
 
         if path == "/api/quick/start":
@@ -90797,6 +90897,44 @@ class Handler(BaseHTTPRequestHandler):
                         items.pop(confirm_token, None)
                     except Exception:
                         pass
+            # v122.5: validated free-text parameter support (the linux-new
+            # box name). SECURITY: this is the ONLY place the browser may
+            # supply a value that reaches the command — the allowlist entry's
+            # 'param' spec defines the key + a fullmatch regex (must start
+            # alphanumeric so it can never read as a flag; bounded charset +
+            # length). The value is inserted as ONE argv ELEMENT into a COPY
+            # of the table cmd (the launcher shlex.quotes every element —
+            # there is no shell string-splice anywhere). Blank/absent leaves
+            # the table cmd untouched (the default-name path).
+            param_spec = meta.get("param") if isinstance(meta.get("param"), dict) else None
+            if param_spec:
+                pkey = str(param_spec.get("key", "") or "").strip()
+                raw_param = ""
+                if pkey:
+                    try:
+                        raw_param = str(body.get(pkey, "") or "").strip()
+                    except Exception:
+                        raw_param = ""
+                if raw_param:
+                    ppat = str(param_spec.get("pattern", "") or "").strip()
+                    if not ppat or not re.fullmatch(ppat, raw_param):
+                        hint = str(param_spec.get("error_hint", "invalid value") or "invalid value")
+                        return _json_response(self, 400, {
+                            "error": f"invalid {pkey}: {hint} (rejected: {raw_param[:40]})",
+                        }, origin)
+                    base_cmd = meta.get("cmd")
+                    if not isinstance(base_cmd, list) or not base_cmd:
+                        return _json_response(self, 500, {"error": "invalid action command"}, origin)
+                    marker = str(param_spec.get("insert_before", "") or "").strip()
+                    try:
+                        ins_at = [str(x) for x in base_cmd].index(marker)
+                    except ValueError:
+                        ins_at = -1
+                    if ins_at < 0:
+                        return _json_response(self, 500, {"error": "misconfigured param action (insert_before marker not in cmd)"}, origin)
+                    meta = dict(meta)
+                    meta["cmd"] = list(base_cmd)[:ins_at] + [raw_param] + list(base_cmd)[ins_at:]
+
             started = _launch_quick_action(
                 action,
                 meta,
