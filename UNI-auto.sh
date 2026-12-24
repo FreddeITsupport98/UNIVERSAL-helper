@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.1"
+ZNH_VERSION="122.2"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -1680,7 +1680,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         --version|-v|app|install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--enter|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--enter|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -16031,10 +16031,10 @@ generate_dashboard() {
           used). Honest limits: software GPU (no passthrough here — your VFIO VM stays the GPU-heavy
           route, and both use KVM, so not both at once); ~30 GB disk; the Windows license is yours;
           anti-VM apps belong in the VFIO VM. CLI: zypper-auto-helper --app-worlds windows
-          [status|setup|list|run <app>|desktop|pod …|doctor].
-        </div>
-        <div id="windows-world-status" style="margin-top: 10px; display:grid; gap: 8px;">(loading the Windows world state…)</div>
-        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the read-only /api/app-worlds/windows endpoint; Set-up/doctor run via allowlisted quick actions (WINSETUP phrase; ~7.5 GB first download). Launch apps from your KDE menu (the X-AppWorlds-Windows category) or: --app-worlds windows run &lt;app&gt;.</div>
+          [status|setup|list|run &lt;app&gt;|desktop|pod …|doctor].
+        </app></div>
+        <div id="windows-world-status" style="margin-top: 10px; display:grid; gap: 8px;">(loading the Windows world state — the live probe can take up to a minute on a configured host…)</div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the read-only /api/app-worlds/windows endpoint (served from a short-lived server-side cache — at most one probe every ~45s, so the winpodx checks are not re-run on every data cycle); Set-up/doctor run via allowlisted quick actions (WINSETUP phrase; ~7.5 GB first download). Launch apps from your KDE menu (the X-AppWorlds-Windows category) or: --app-worlds windows run &lt;app&gt;.</div>
       </details>
 
       <!-- PM Bridge v2 (v119): detected containers — discovery + adoption. -->
@@ -36891,16 +36891,52 @@ generate_dashboard() {
         html.push('<div style="margin-top:6px;"><button class="cmd-btn" type="button" data-qa="windows-doctor" data-qa-copy="sudo zypper-auto-helper --app-worlds windows doctor" title="Read-only winpodx health diagnostic"><span class="cmd-label">Windows doctor</span><span class="cmd-desc">read-only health checks</span><div class="cmd-copy-feedback">Running…</div></button></div>');
         el.innerHTML = html.join('');
     }
-    function _znhWinWorldFetch() {
+    var _znhWinWorldInFlight = false;
+    var _znhWinWorldLastFetchAt = 0;
+    var _znhWinWorldMinIntervalMs = 45000;
+    function _znhWinWorldFetch(force) {
         var el = document.getElementById('windows-world-status');
         if (!el) return;
         if (typeof _api !== 'function') return;
-        _api('/api/app-worlds/windows').then(function(r) {
+        // v122.2 (the flight-recorder fix): the Windows probe is SLOW (the
+        // helper run takes 30s+ on a configured host; the API now serves it
+        // from a TTL cache). Guard the client the same way: ONE probe in
+        // flight at a time, at most one attempt per 45s window, a 70s abort
+        // backstop for a stuck connection, and a failed refresh KEEPS the
+        // last-good render instead of wiping the drawer back to loading.
+        var nowMs = 0;
+        try { nowMs = Date.now(); } catch (eT0) { nowMs = 0; }
+        if (_znhWinWorldInFlight) return;
+        if (!force && _znhWinWorldLastFetchAt && nowMs && (nowMs - _znhWinWorldLastFetchAt) < _znhWinWorldMinIntervalMs) return;
+        _znhWinWorldInFlight = true;
+        _znhWinWorldLastFetchAt = nowMs;
+        var ac = null;
+        try { ac = new AbortController(); } catch (eAC) { ac = null; }
+        var opts = {};
+        if (ac) {
+            try { opts.signal = ac.signal; } catch (eS0) {}
+        }
+        var killTimer = null;
+        if (ac) {
+            try { killTimer = setTimeout(function() { try { ac.abort(); } catch (eAB) {} }, 70000); } catch (eST) {}
+        }
+        function _znhWinWorldDone() {
+            _znhWinWorldInFlight = false;
+            if (killTimer) { try { clearTimeout(killTimer); } catch (eCT) {} }
+        }
+        _api('/api/app-worlds/windows', opts).then(function(r) {
+            _znhWinWorldDone();
             _znhWinWorldData = r || {};
             _znhWinWorldRender();
         }).catch(function(err) {
+            _znhWinWorldDone();
             var msg = (err && err.message) ? err.message : 'API not reachable';
-            el.textContent = '(failed to load the Windows world state: ' + msg + ')';
+            if (_znhWinWorldData) {
+                try { _znhWinWorldRender(); } catch (eR0) {}
+                try { el.insertAdjacentHTML('beforeend', '<div style="margin-top:6px; font-size:0.78rem; color: rgba(250,204,21,0.9); font-weight:800;">(refresh failed: ' + String(_znhAppWorldsEscape(msg)) + ' — showing the last-known state; retries automatically)</div>'); } catch (eINS) {}
+            } else {
+                el.textContent = '(failed to load the Windows world state: ' + msg + ')';
+            }
         });
     }
     try { _znhWinWorldFetch(); } catch (eWW0) {}
@@ -64779,12 +64815,17 @@ znh_app_worlds_windows_status() {
     _ews_apps=""
     if [ -n "${_ews_cmd}" ]; then
         znh_app_worlds_user_cmd
-        _ews_pod="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status </dev/null 2>/dev/null | head -n 2 | tr '\n' ' ' || true)"
+        _ews_pod="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status </dev/null 2>/dev/null | head -n 2 | tr '\n\t' ' ' || true)"
         _ews_apps="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" app list </dev/null 2>/dev/null || true)"
     fi
     _ews_n="$(printf '%s\n' "${_ews_apps}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
     [ -n "${_ews_apps}" ] || _ews_n=0
     if [ "${_ews_json}" -eq 1 ]; then
+        # v122.2: escape BACKSLASHES before quotes — winpodx/podman output
+        # carries Windows-style paths, and a raw backslash made the
+        # hand-built JSON unparseable (json.loads fails -> the endpoint
+        # 502s with 'windows status failed'). Tabs/newlines are flattened
+        # to spaces above (raw control chars are invalid in JSON strings).
         printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
@@ -64792,7 +64833,7 @@ znh_app_worlds_windows_status() {
             "$([ "${ZNH_AW_WIN_COMPOSE}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_FREERDP}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf true || printf false)" \
-            "$(printf '%s' "${_ews_pod}" | sed 's/"/\\\"/g')" "${_ews_n}"
+            "$(printf '%s' "${_ews_pod}" | sed 's/\\/\\\\/g; s/"/\\"/g')" "${_ews_n}"
         return 0
     fi
     echo ""
@@ -81195,6 +81236,78 @@ SUPPORTED_PACKAGE_MANAGERS = {"zypper", "apt", "dnf", "pacman"}
 # - user notifier (reads the same file)
 DRYRUN_OUTPUT_FILE = "/var/log/zypper-auto/dry-run-last.txt"
 
+# --- Windows world status (v121) hot-path guard (v122.2) ---
+# /api/app-worlds/windows shells out to HELPER_BIN and the probe takes 30s+
+# on a host with a configured Windows pod (two timeout-15 winpodx calls that
+# both run to their timeout). The WebUI refetches the endpoint on EVERY data
+# cycle from EVERY open tab, which piled up concurrent 33s helper runs under
+# this service until a restart or hiccup killed the in-flight browser
+# fetches (the live-caught WebUI overlay: "Failed to fetch
+# http://127.0.0.1:8766/api/app-worlds/windows" plus a drawer stuck at
+# "(loading the Windows world state...)"). The probe is now served through
+# a TTL cache with SINGLE-FLIGHT semantics: one helper run at a time;
+# concurrent requests wait for the in-flight probe (bounded) and then read
+# the fresh entry; a failed probe is retried on the next request.
+_WIN_WORLD_CACHE = {"ts": 0.0, "data": None}
+_WIN_WORLD_LOCK = threading.Lock()
+_WIN_WORLD_TTL = 45.0
+
+
+def _windows_world_status_cached(log=None) -> tuple[dict | None, int | None]:
+    """Windows-world status via a single-flight TTL cache (v122.2)."""
+    now = time.time()
+    try:
+        if _WIN_WORLD_CACHE["data"] is not None and (now - _WIN_WORLD_CACHE["ts"]) < _WIN_WORLD_TTL:
+            return _WIN_WORLD_CACHE["data"], None
+    except Exception:
+        pass
+    got_lock = False
+    try:
+        got_lock = _WIN_WORLD_LOCK.acquire(timeout=70)
+    except Exception:
+        got_lock = False
+    if not got_lock:
+        # Another probe is in flight and outlasted the bounded wait: serve
+        # the last-known entry when we have one (the client keeps its
+        # last-good render too); the next request retries after the TTL.
+        return _WIN_WORLD_CACHE.get("data"), None
+    try:
+        now = time.time()
+        try:
+            if _WIN_WORLD_CACHE["data"] is not None and (now - _WIN_WORLD_CACHE["ts"]) < _WIN_WORLD_TTL:
+                return _WIN_WORLD_CACHE["data"], None
+        except Exception:
+            pass
+        rc, out = _run_cmd(
+            [HELPER_BIN, "--app-worlds", "windows", "status", "--json"],
+            timeout_s=60,
+            log=log,
+        )
+        data = None
+        if rc == 0 and out:
+            for ln in (out or "").splitlines():
+                s = ln.strip()
+                if s.startswith("{"):
+                    try:
+                        cand = json.loads(s)
+                        if isinstance(cand, dict) and cand.get("world") == "windows":
+                            data = cand
+                            break
+                    except Exception:
+                        continue
+        if data is not None:
+            try:
+                _WIN_WORLD_CACHE["data"] = data
+                _WIN_WORLD_CACHE["ts"] = time.time()
+            except Exception:
+                pass
+        return data, rc
+    finally:
+        try:
+            _WIN_WORLD_LOCK.release()
+        except Exception:
+            pass
+
 
 def _write_atomic_text(path: str, text: str, *, mode: int = 0o644) -> None:
     tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
@@ -89117,29 +89230,14 @@ class Handler(BaseHTTPRequestHandler):
                 return _json_response(self, 502, {"error": "app-worlds status failed", "rc": rc}, origin)
             return _json_response(self, 200, data, origin)
 
-        # --- All Apps (v113): the unified registry view. Runs the helper's
-        # --- read-only 'app list --json' (rebuilds the registry from every
-        # --- live source: flatpak list, the Android .desktop launchers, the
-        # --- linux/mac state) and returns it as JSON for the WebUI drawer.
+        # --- Windows world (v121): read-only status for the WebUI drawer. ---
+        # --- v122.2: served through the single-flight TTL cache — the raw  ---
+        # --- probe shells out to the helper and takes 30s+ on a configured ---
+        # --- host, and the every-cycle refetch (x multiple open tabs) used  ---
+        # --- to pile up concurrent runs (the live-caught overlay: "Failed   ---
+        # --- to fetch .../api/app-worlds/windows" + the stuck drawer).      ---
         if path == "/api/app-worlds/windows":
-            # v121: read-only Windows-world status for the WebUI drawer.
-            rc, out = _run_cmd(
-                [HELPER_BIN, "--app-worlds", "windows", "status", "--json"],
-                timeout_s=60,
-                log=getattr(self.server, "_znh_log", None),
-            )
-            data = None
-            if rc == 0 and out:
-                for ln in (out or "").splitlines():
-                    s = ln.strip()
-                    if s.startswith("{"):
-                        try:
-                            cand = json.loads(s)
-                            if isinstance(cand, dict) and cand.get("world") == "windows":
-                                data = cand
-                                break
-                        except Exception:
-                            continue
+            data, rc = _windows_world_status_cached(getattr(self.server, "_znh_log", None))
             if data is None:
                 return _json_response(self, 502, {"error": "windows status failed", "rc": rc}, origin)
             return _json_response(self, 200, data, origin)
@@ -89190,6 +89288,10 @@ class Handler(BaseHTTPRequestHandler):
                 return _json_response(self, 502, {"error": "pm-bridge status failed", "rc": rc}, origin)
             return _json_response(self, 200, data, origin)
 
+        # --- All Apps (v113): the unified registry view. Runs the helper's
+        # --- read-only 'app list --json' (rebuilds the registry from every
+        # --- live source: flatpak list, the Android .desktop launchers, the
+        # --- linux/mac state) and returns it as JSON for the WebUI drawer.
         if path == "/api/apps":
             rc, out = _run_cmd(
                 [HELPER_BIN, "app", "list", "--json"],
