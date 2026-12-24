@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.5"
+ZNH_VERSION="122.7"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -62560,6 +62560,71 @@ znh_app_worlds_box_is_distrobox() {
     case "${_awbid_labels}" in *distrobox*) return 0 ;; *) return 1 ;; esac
 }
 
+znh_app_worlds_box_autorepair() {
+    # Args: <box> — v122.6 (the user's ask): DETECT + REPAIR the
+    # 'starts-then-dies' distrobox, for ANY container and ANY distro —
+    # nothing hardcoded. A box whose entrypoint init fails (it never
+    # completed its first enter) is diagnosed from the container's OWN
+    # logs: every package it was created with via --additional-packages is
+    # checked against the log's package-install FAILURE lines (the error
+    # shapes of apk/apt/dnf/pacman/zypper all match — the failing package
+    # name must appear in an error context; e.g. 'systemd' requested on an
+    # Alpine image). When at least one requested package provably failed to
+    # install, the box could never have initialized: it is RECREATED with
+    # the same name + image but WITHOUT the impossible package (nothing is
+    # lost — no installed apps, no exports, no user data can exist in a box
+    # that never finished its init).
+    # SAFETY (never touched): a RUNNING box, a cleanly-exited box
+    # (ExitCode 0 — it initialized and may hold apps), a plain
+    # (non-distrobox) container, a box whose logs show no failed REQUESTED
+    # package (unknown cause — reported, not blindly recreated), and a
+    # deliberately destroyed box (absent). Returns: 0 = repaired
+    # (recreated); 1 = broken but not provably init-broken (or the recreate
+    # failed); 2 = nothing to do (absent/running/clean).
+    local _ar_box="$1" _ar_img _ar_cmd _ar_pkgs="" _ar_p _ar_logs _ar_ec _ar_bad=""
+    command -v podman >/dev/null 2>&1 || return 2
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_ar_box}" 2>/dev/null || return 2
+    znh_app_worlds_box_is_distrobox "${_ar_box}" || return 2
+    # Running = healthy: never touched.
+    if env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ar_box}" 2>/dev/null | grep -q true; then
+        return 2
+    fi
+    # A CLEAN exit (ExitCode 0) means the box initialized fine and was just
+    # stopped — never recreated (it may hold installed apps + exports).
+    _ar_ec="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.ExitCode}}' "${_ar_box}" 2>/dev/null || true)"
+    case "${_ar_ec}" in 0|"") return 2 ;; esac
+    _ar_img="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.Config.Image}}' "${_ar_box}" 2>/dev/null || true)"
+    _ar_cmd="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.Config.Cmd}}' "${_ar_box}" 2>/dev/null || true)"
+    # The requested --additional-packages list (the tokens between the flag
+    # and the '--' terminator in the container's own Cmd).
+    _ar_pkgs="$(printf '%s\n' "${_ar_cmd}" | tr -d '[]' | tr ' ' '\n' | awk '/^--additional-packages$/{f=1;next} /^--$/{f=0} f&&NF{print}' || true)"
+    [ -n "${_ar_pkgs}" ] || return 1
+    _ar_logs="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman logs "${_ar_box}" 2>&1 | tail -n 200 || true)"
+    # Each requested package must appear in an ERROR-context log line —
+    # generic across every PM's failure phrasing, never a hardcoded list.
+    while IFS= read -r _ar_p; do
+        [ -n "${_ar_p}" ] || continue
+        if printf '%s\n' "${_ar_logs}" | grep -iE "(ERROR|error:|^E:|unable|not found|no such|cannot find|failed|unmet)" | grep -qw "${_ar_p}" 2>/dev/null; then
+            _ar_bad="${_ar_bad:+${_ar_bad},}${_ar_p}"
+        fi
+    done < <(printf '%s\n' "${_ar_pkgs}")
+    [ -n "${_ar_bad}" ] || { log_info "[app-worlds] '${_ar_box}' exited (rc=${_ar_ec}) but no REQUESTED package failed in its logs — NOT auto-recreating (unknown cause; inspect: podman logs ${_ar_box})."; return 1; }
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would recreate '${_ar_box}' (same image ${_ar_img}) without the impossible package(s): ${_ar_bad}."
+        return 0
+    fi
+    log_warn "[app-worlds] '${_ar_box}' starts then dies: its requested package(s) '${_ar_bad}' cannot be installed in ${_ar_img} (the entrypoint init fails, ExitCode ${_ar_ec}). The box never initialized, so nothing is lost — recreating it WITHOUT that package (same name + image)..."
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman rm -f "${_ar_box}" >/dev/null 2>&1 || true
+    if znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes --init --name "${_ar_box}" --image "${_ar_img}"; then
+        log_success "[app-worlds] '${_ar_box}' was recreated from ${_ar_img} without '${_ar_bad}' — its first 'enter' completes the setup."
+        update_status "SUCCESS: App Worlds box auto-repaired (${_ar_box}; dropped ${_ar_bad})"
+        return 0
+    fi
+    log_error "[app-worlds] the recreate of '${_ar_box}' failed — create it by hand: distrobox create --init --name ${_ar_box} --image ${_ar_img}"
+    return 1
+}
+
 znh_app_worlds_linux_ensure_box() {
     # Args: <box> [image] — create the distrobox when missing (in the DESKTOP
     # USER's rootless podman via znh_app_worlds_user_cmd). Idempotent.
@@ -65537,7 +65602,7 @@ znh_enter_container() {
     # command installs when run as root (a foreign file is never touched).
     local _ent_name="${1:-}"; shift || true
     local _ent_list _ent_name2 _ent_img _ent_state _ent_labels _ent_box _ent_n=0 _ent_pick _ent_choice _ent_tries=0 _ent_inter _ent_ours _ent_p
-    local _ent_presnap _ent_postsnap _ent_new _ent_dsk _ent_id _ent_exp _ent_rc
+    local _ent_presnap _ent_postsnap _ent_new _ent_dsk _ent_id _ent_exp _ent_rc _ent_state2 _ent_ar_rc _ent_alive _ent_ar2
     local _ent_grn='' _ent_red='' _ent_rst='' _ent_color=0 _ent_all=0
     # v123 (the user's ask): GREEN = ON/running, RED = OFF. v124.1 (the
     # suggestion round): still tty-gated by default, but CLICOLOR_FORCE
@@ -65688,6 +65753,33 @@ znh_enter_container() {
                 log_error "Could not start '${_ent_box}' — see why with: podman start ${_ent_box}"
                 return 1
             fi
+            # v122.6 (the user's ask): STARTS-THEN-DIES detection — a box can
+            # come up and immediately exit again (an entrypoint init failure,
+            # e.g. an uninstallable --additional-packages entry: 'systemd' on
+            # Alpine). Detect it generically (the box's OWN logs name the
+            # failing package — nothing hardcoded) and auto-repair: recreate
+            # the same name+image WITHOUT the impossible package (a box that
+            # never finished its init has no installed apps to lose), then
+            # start it again and enter.
+            sleep 2
+            _ent_state2="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.State.Status}}' "${_ent_box}" 2>/dev/null || true)"
+            case "${_ent_state2}" in
+                running|up)
+                    ;;
+                *)
+                    _ent_ar_rc=0
+                    znh_app_worlds_box_autorepair "${_ent_box}" || _ent_ar_rc=$?
+                    if [ "${_ent_ar_rc}" -eq 0 ]; then
+                        if ! znh_enter_spin_start "${_ent_box}"; then
+                            log_error "Could not start the repaired '${_ent_box}' — see why with: podman start ${_ent_box}"
+                            return 1
+                        fi
+                    else
+                        log_error "'${_ent_box}' starts but dies again — run 'podman logs ${_ent_box}' for the reason (the auto-repair only fixes provably init-broken boxes: a requested package that cannot install in the image)."
+                        return 1
+                    fi
+                    ;;
+            esac
             ;;
     esac
     # v124.5 (the user's ask): an explicit, documented BOX MARKER. distrobox
@@ -65719,6 +65811,39 @@ znh_enter_container() {
         sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
     else
         distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
+    fi
+    # v122.7 (the live-caught sequence, from the user's report): a box can
+    # die DURING the enter — the init the enter triggers cannot install a
+    # requested --additional-packages entry (e.g. 'systemd' on Alpine), the
+    # entrypoint exits, and the exec dies with a confusing OCI/crun error
+    # (the live 'ptsname: Inappropriate ioctl' was exactly this). When the
+    # enter FAILED and the box is now DEAD, run the generic autorepair (the
+    # box's OWN logs name the failed package — nothing hardcoded) and, when
+    # it provably repaired a never-initialized box, start it and enter ONCE
+    # more; otherwise explain honestly.
+    if [ "${_ent_rc}" -ne 0 ]; then
+        _ent_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ent_box}" 2>/dev/null || true)"
+        case "${_ent_alive}" in
+            *true*)
+                ;;
+            *)
+                _ent_ar2=0
+                znh_app_worlds_box_autorepair "${_ent_box}" || _ent_ar2=$?
+                if [ "${_ent_ar2}" -eq 0 ]; then
+                    if znh_enter_spin_start "${_ent_box}"; then
+                        log_info "The repaired '${_ent_box}' is up — entering it again (the first enter completes its setup)…"
+                        _ent_rc=0
+                        if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
+                            sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
+                        else
+                            distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
+                        fi
+                    fi
+                else
+                    log_error "The enter into '${_ent_box}' failed and the box died — run 'podman logs ${_ent_box}' for the reason (the auto-repair covers only provably init-broken boxes: a requested package that cannot install in the image)."
+                fi
+                ;;
+        esac
     fi
     # EXPORT-ON-EXIT: diff the .desktop lists; export the NEW ones.
     _ent_postsnap="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ent_box}" sh -c 'ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null | sort' 2>/dev/null || true)"
@@ -67926,6 +68051,27 @@ znh_app_worlds_heal() {
                 fi
             fi
         done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+    fi
+    # v122.6 (the user's ask): the STARTS-THEN-DIES sweep — every distrobox
+    # is checked for the provably-init-broken shape (a requested
+    # --additional-packages entry that cannot install in the image — e.g.
+    # 'systemd' on Alpine; GENERIC: the container's own logs name the failed
+    # package, any PM's error phrasing). Only never-initialized boxes are
+    # recreated (same name + image, without the impossible package);
+    # running/clean/unknown-cause boxes are never touched. See
+    # znh_app_worlds_box_autorepair.
+    if command -v podman >/dev/null 2>&1; then
+        local _hl_ar_box _hl_ar_one _hl_ar_n=0
+        znh_app_worlds_user_cmd
+        while IFS= read -r _hl_ar_box; do
+            [ -n "${_hl_ar_box}" ] || continue
+            _hl_ar_one=2
+            znh_app_worlds_box_autorepair "${_hl_ar_box}" || _hl_ar_one=$?
+            if [ "${_hl_ar_one}" -eq 0 ]; then _hl_ar_n=$((_hl_ar_n + 1)); fi
+        done < <(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Labels}}' 2>/dev/null | awk -F'\t' '$2 ~ /distrobox/ {print $1}')
+        if [ "${_hl_ar_n}" -gt 0 ]; then
+            _hl_fixed="${_hl_fixed:+${_hl_fixed}; }auto-repaired ${_hl_ar_n} init-broken box(es)"
+        fi
     fi
     # v124.8 (the user's question) — the ORPHAN SWEEP: a box deleted by ANY
     # path (plain 'podman rm', 'distrobox rm', the destroy flows) leaves its
