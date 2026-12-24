@@ -10784,12 +10784,17 @@ ZNH_SCRUB_GHOST_EOF
 
 # Load external configuration if present, otherwise create a default template.
 load_config() {
+    # v125.8: 1 only when the config file was actually SOURCED — gates the
+    # missing-keys wall (an unreadable config scans every key as 'missing'
+    # and would print the whole per-key wall as noise on user runs).
+    ZNH_CONFIG_WAS_READ=0
     if [ -f "${CONFIG_FILE}" ]; then
         if [ -r "${CONFIG_FILE}" ]; then
             log_info "Loading configuration from ${CONFIG_FILE}"
             # shellcheck source=/etc/zypper-auto.conf
             # shellcheck disable=SC1091
             . "${CONFIG_FILE}"
+            ZNH_CONFIG_WAS_READ=1
         else
             # v112: a non-root READ-ONLY run (the help/my-tools/app-worlds
             # surfaces) on a host where the config is root-only (this script's
@@ -12057,9 +12062,19 @@ EOF
     validate_int() {
         local name="$1" default="$2" value
         # Use indirect expansion to read the current value (may be empty).
+        # v125.8 (live-caught: the sudo bridge shim drops back to the user,
+        # where the config is unreadable — a MISSING key logged 'Invalid or
+        # missing' on every single 'sudo apt/pacman ...' run): a missing key
+        # now defaults QUIETLY, exactly like validate_bool_flag (the
+        # missing-keys summary already reports gaps comprehensively); only
+        # a PRESENT-but-invalid value stays loud.
         value="${!name-}"
+        if [ -z "$value" ]; then
+            printf -v "$name" '%s' "$default"
+            return
+        fi
         if ! [[ "$value" =~ ^[0-9]+$ ]] || [ "$value" -le 0 ]; then
-            local msg="Invalid or missing $name='$value' in ${CONFIG_FILE}, using default $default"
+            local msg="Invalid $name='$value' in ${CONFIG_FILE}, using default $default"
             log_info "$msg"
             CONFIG_WARNINGS+=("$msg")
             printf -v "$name" '%s' "$default"
@@ -12324,11 +12339,11 @@ EOF
         # Normalise by stripping CR, surrounding whitespace, and simple outer quotes
         value="$(printf '%s' "$value" | tr -d '\r' | sed -e 's/^\s*//' -e 's/\s*$//' -e 's/^"//' -e 's/"$//')"
 
-        # If empty after normalisation -> use default
+        # If empty after normalisation -> use default. v125.8 (live-caught):
+        # quiet-on-missing — same rationale as validate_bool_flag (an
+        # unreadable config made every key 'missing' and each line was noise
+        # on user bridge runs); present-but-invalid stays loud below.
         if [ -z "$value" ]; then
-            local msg="Missing $name in ${CONFIG_FILE}, using default '$default'"
-            log_info "$msg"
-            CONFIG_WARNINGS+=("$msg")
             printf -v "$name" '%s' "$default"
             return
         fi
@@ -12775,7 +12790,12 @@ EOF
     _mark_missing_key "KERNEL_FAMILY_PURGE_DRY_RUN"
     _mark_missing_key "KERNEL_FAMILY_PURGE_TIMEOUT_SECONDS"
 
-    if [ "${#missing_keys[@]}" -gt 0 ]; then
+    # v125.8 (live-caught: the sudo bridge shim drops back to the user, where
+    # the config is unreadable — every key then scanned as 'missing' and this
+    # wall was pure noise on every 'sudo apt/pacman ...' run, with a
+    # misleading 'older version' claim about a config that may be perfectly
+    # current). The wall now only fires when the config was actually READ.
+    if [ "${#missing_keys[@]}" -gt 0 ] && [ "${ZNH_CONFIG_WAS_READ:-0}" -eq 1 ]; then
         local keys_joined
         keys_joined="${missing_keys[*]}"
         local msg
@@ -68483,6 +68503,25 @@ znh_pm_bridge_run() {
             apk)              _pbrun_refresh="apk update" ;;
             zypper)           _pbrun_refresh="zypper --non-interactive refresh" ;;
             xbps-install)     _pbrun_refresh="xbps-install -S" ;;
+        esac
+    fi
+    # v125.8 (live-caught: 'sudo pacman -Sy' synced the databases TWICE): the
+    # pre-refresh exists so INSTALL commands can resolve package names on a
+    # fresh box — but pacman's catalog install-verbs INCLUDE the self-syncing
+    # forms (-Sy/-Syu), so a pure 'pacman -Sy' ran once as the pre-refresh and
+    # once as the command (a pure double download, live transcript). A
+    # pacman-family command that carries the sync flag (y) refreshes itself,
+    # and a lone verb token (-Sy / -Su) resolves nothing — neither needs (or
+    # should silently absorb) a pre-refresh: -Su alone must NOT become -Syu
+    # behind the user's back. Real installs ('pacman -S <pkg>') keep it.
+    if [ -n "${_pbrun_refresh}" ]; then
+        case "${_pbrun_pm}" in
+            pacman|paru|yay)
+                case " $* " in
+                    *" -Sy"*|*" -Syy"*|*" -S -y"*|*" -S --refresh"*) _pbrun_refresh="" ;;
+                esac
+                [ "${#}" -eq 1 ] && _pbrun_refresh=""
+                ;;
         esac
     fi
     # v125 Phase E2: the NAMED packages (host-side parse — pure argv logic)
