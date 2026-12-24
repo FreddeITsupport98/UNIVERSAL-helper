@@ -4743,6 +4743,7 @@ __znh_write_dashboard_schema_json() {
     "ZNH_APP_WORLDS_PREWARM": {"type": "enum", "allowed": ["off","common","all"], "default": "off"},
     "ZNH_APP_WORLDS_AMBIGUITY": {"type": "enum", "allowed": ["ask","auto"], "default": "ask"},
     "ZNH_PM_BRIDGE_EXPORT_BIN": {"type": "bool", "default": "true"},
+    "ZNH_APP_WORLDS_WINDOWS_EDITION": {"type": "enum", "allowed": ["tiny11","11","ltsc11","tiny10"], "default": "tiny11"},
     "ZNH_MY_TOOLS_VFIO_EDITION": {"type": "enum", "allowed": ["rolling","stable"], "default": "stable"},
     "VERIFY_MY_TOOLS_NOTIFY_ENABLED": {"type": "bool", "default": "true"},
     "VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
@@ -11253,6 +11254,15 @@ ZNH_APP_WORLDS_AMBIGUITY=ask
 # inside the box (GUI export is unaffected).
 ZNH_PM_BRIDGE_EXPORT_BIN=true
 
+# ZNH_APP_WORLDS_WINDOWS_EDITION (the Windows edition plan, v125.4 W1)
+# The edition a fresh 'windows setup' installs (validated against WinPodX's
+# own --win-version set): tiny11 (default — ~half the download, light
+# RAM/disk, fastest; community Archive.org build, the caveat is shown at
+# choice time) | 11 (official Windows 11 Pro, heaviest) | ltsc11 (official
+# AND lean) | tiny10 (community Win10). Switching AFTER the first setup is
+# a reprovision that destroys the VM: --app-worlds windows reprovision <ed>.
+ZNH_APP_WORLDS_WINDOWS_EDITION=tiny11
+
 # ZNH_MY_TOOLS_VFIO_EDITION (v107)
 # Which vfio edition the My Tools module tracks + installs. The tool script is
 # NEVER baked into this helper — it is always fetched fresh from
@@ -12231,6 +12241,8 @@ EOF
     validate_allowed_set ZNH_APP_WORLDS_AMBIGUITY ask "ask,auto"
     # v125 Phase E: the CLI binary-export toggle
     validate_bool_flag ZNH_PM_BRIDGE_EXPORT_BIN true
+    # v125.4 W1: the Windows edition (validated against WinPodX's own set)
+    validate_allowed_set ZNH_APP_WORLDS_WINDOWS_EDITION tiny11 "tiny11,11,ltsc11,tiny10"
 
     # v107 My Tools (vfio edition + update notifications)
     validate_allowed_set ZNH_MY_TOOLS_VFIO_EDITION stable "rolling,stable"
@@ -12645,6 +12657,7 @@ EOF
     _mark_missing_key "ZNH_APP_WORLDS_PREWARM"
     _mark_missing_key "ZNH_APP_WORLDS_AMBIGUITY"
     _mark_missing_key "ZNH_PM_BRIDGE_EXPORT_BIN"
+    _mark_missing_key "ZNH_APP_WORLDS_WINDOWS_EDITION"
     _mark_missing_key "AUTO_REPAIR_TRY_REMOUNT_RW"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_ENABLED"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS"
@@ -12890,6 +12903,9 @@ EOF
                     ;;
                 ZNH_PM_BRIDGE_EXPORT_BIN)
                     log_info "  - ZNH_PM_BRIDGE_EXPORT_BIN: when true (default), bridge installs export the NAMED packages' own CLI commands to ~/.local/bin (guarded — never shadows a host command; removed again on remove)."
+                    ;;
+                ZNH_APP_WORLDS_WINDOWS_EDITION)
+                    log_info "  - ZNH_APP_WORLDS_WINDOWS_EDITION: the Windows edition a fresh 'windows setup' installs (tiny11 default — community, light; 11 official; ltsc11 official+lean; tiny10). Changing after setup = reprovision (destroys the VM)."
                     ;;
                 ZNH_SUDO_EDITOR)
                     log_info "  - ZNH_SUDO_EDITOR: optional editor for sudoedit (SUDO_EDITOR + the 'sk' alias), applied by --set-sudo-editor / the install flow / the WebUI; empty default, 'auto' = smart pick."
@@ -22474,6 +22490,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
         { key: 'ZNH_APP_WORLDS_AMBIGUITY', type: 'enum', label: 'Zero-input: ambiguity mode (ask / auto)', advanced: true, help: 'What a genuine CHOICE does when several containers provide a package manager or a bare-name search returns multiple hits. ask (default) stops and asks. auto picks the sane default (our bridge box first; Flathub-verified > exact name > first hit), RECORDS it, and sends a notification — always reversible with one command. Implied by unattended; an explicit ask always wins. Destructive picks stay ask forever.' },
         { key: 'ZNH_PM_BRIDGE_EXPORT_BIN', type: 'bool', label: 'PM bridge: export CLI commands to ~/.local/bin', advanced: true, help: 'When ON (default), sudo apt install cowsay (any bridge PM) exports the NAMED packages\' own executables to ~/.local/bin — cowsay moo then works in your host shell, transparently inside the box. GUARDED: never shadows a host command (denylist + collision check); apt remove prunes the wrappers. OFF = CLI tools stay inside the box (GUI export unaffected).' },
+        { key: 'ZNH_APP_WORLDS_WINDOWS_EDITION', type: 'enum', label: 'Windows world: default edition for setup (tiny11 / 11 / ltsc11 / tiny10)', advanced: true, help: 'The edition a fresh Windows-world setup installs. tiny11 (default): ~3.8 GB community Archive.org build — light RAM/disk, fastest install (NOT from Microsoft; the caveat is shown at choice time). 11: official Windows 11 Pro (~6.4 GB). ltsc11: official AND lean. tiny10: community Win10. Switching edition after setup is a reprovision that DESTROYS the VM (--app-worlds windows reprovision <ed>).' },
         { key: 'VERIFY_LOW_IMPACT_ENABLED', type: 'bool', label: 'Verify: smart low-impact mode (background failures)' },
         { key: 'VERIFY_LOW_IMPACT_FAIL_STREAK', type: 'int', label: 'Verify: low-impact activation after consecutive failures' },
         { key: 'VERIFY_LOW_IMPACT_HEAVY_CHECK_COOLDOWN_MINUTES', type: 'int', label: 'Verify: heavy-check cooldown in low-impact mode (minutes)' },
@@ -36754,8 +36771,27 @@ generate_dashboard() {
         html.push(row('winpodx', d.winpodx ? 'installed' : 'not installed (auto-installed by Set up Windows)'));
         html.push(row('pod', d.pod || 'unknown'));
         html.push(row('apps registered', d.apps || 0));
-        if (!d.winpodx) {
-            html.push('<div style="margin-top:8px;"><button class="cmd-btn" type="button" data-qa="windows-setup" data-qa-copy="sudo zypper-auto-helper --app-worlds windows setup 11 --yes" data-qa-danger="1" title="Auto-install every dependency + the UNATTENDED Windows install (Podman backend; WINSETUP confirmation; ~7.5 GB)"><span class="cmd-label">Set up Windows (unattended, Podman)</span><span class="cmd-desc">auto-deps + answer-file ISO • 5-10 min</span><div class="cmd-copy-feedback">Running…</div></button></div>');
+        // v125.4 (W1, the edition plan): the EDITION picker — one button per
+        // catalog row (label + source + size + the honest note in the title).
+        // Tiny 11 first (the recommended default). Delegation (v125.2) wires
+        // these dynamically-rendered [data-qa] buttons automatically. Once a
+        // pod exists the picker is replaced by reprovision buttons (the
+        // documented --wipe-storage path — DESTRUCTIVE, said out loud).
+        var eds = d.editions || [
+            ['tiny11', 'Tiny 11 (recommended)', '~3.8 GB • community Archive.org — NOT from Microsoft'],
+            ['11', 'Windows 11 Pro (normal)', '~6.4 GB • Microsoft official'],
+            ['ltsc11', 'Windows 11 LTSC', '~4.7 GB • official AND lean'],
+            ['tiny10', 'Tiny 10', '~3.6 GB • community Win10']
+        ];
+        html.push('<div style="margin-top:8px; font-weight:900; color:var(--text);">Pick an edition (setup installs it unattended):</div>');
+        for (var ei = 0; ei < eds.length; ei++) {
+            html.push('<div style="margin-top:4px;"><button class="cmd-btn" type="button" data-qa="windows-setup-' + String(eds[ei][0]) + '" data-qa-copy="sudo zypper-auto-helper --app-worlds windows setup --edition ' + String(eds[ei][0]) + ' --yes" data-qa-danger="1" title="Auto-install every dependency (Podman forced) + the UNATTENDED ' + String(eds[ei][2]) + ' install (WINSETUP confirmation)"><span class="cmd-label">' + String(eds[ei][1]) + '</span><span class="cmd-desc">' + String(eds[ei][2]) + '</span><div class="cmd-copy-feedback">Running…</div></button></div>');
+        }
+        if (d.winpodx) {
+            html.push('<div style="margin-top:8px; font-weight:900; color:var(--text);">Change edition (DESTROYS the current Windows VM and its apps):</div>');
+            for (var ri = 0; ri < eds.length; ri++) {
+                html.push('<button class="pill" type="button" data-qa="windows-reprovision-' + String(eds[ri][0]) + '" data-qa-copy="sudo zypper-auto-helper --app-worlds windows reprovision ' + String(eds[ri][0]) + ' --yes" style="border-color: rgba(239,68,68,0.45); margin:2px 4px 2px 0;" title="Wipe the Windows disk + rebuild as this edition (WINREPROVISION; everything installed inside Windows is lost)">→ ' + String(eds[ri][0]) + '</button>');
+            }
         }
         html.push('<div style="margin-top:6px;"><button class="cmd-btn" type="button" data-qa="windows-doctor" data-qa-copy="sudo zypper-auto-helper --app-worlds windows doctor" title="Read-only winpodx health diagnostic"><span class="cmd-label">Windows doctor</span><span class="cmd-desc">read-only health checks</span><div class="cmd-copy-feedback">Running…</div></button></div>');
         el.innerHTML = html.join('');
@@ -45680,7 +45716,7 @@ run_diag_logs_runner_only() {
         fi
         echo "Config snapshot (${CONFIG_FILE}):"
         if [ -f "${CONFIG_FILE}" ]; then
-grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_AMBIGUITY|ZNH_PM_BRIDGE_EXPORT_BIN|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOOZE_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
+grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_AMBIGUITY|ZNH_PM_BRIDGE_EXPORT_BIN|ZNH_APP_WORLDS_WINDOWS_EDITION|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOoze_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
 
             # Webhook URL is treated as a secret; only log a redacted host.
             wh="$(__znh_conf_peek_value WEBHOOK_URL)"
@@ -63075,7 +63111,7 @@ run_app_worlds_only() {
     # v112/v113: CLI runner for --app-worlds (App Worlds: Android via
     # Waydroid, macOS via Darling, Linux via distrobox, Flatpak). Read-only
     # subcommands need no root; install/remove are confirm-gated.
-    local _aw_cmd="status" _aw_world="" _aw_json=0 _aw_dry=0 _aw_yes=0 _aw_image="vanilla" _aw_purge=0 _aw_box="" _aw_all=0 _aw_target="" _aw_apply_wd=0
+    local _aw_cmd="status" _aw_world="" _aw_json=0 _aw_dry=0 _aw_yes=0 _aw_image="vanilla" _aw_purge=0 _aw_box="" _aw_all=0 _aw_target="" _aw_apply_wd=0 _aw_edition=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             status)
@@ -63095,7 +63131,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal|setup|run|desktop|pod|doctor|prewarm|elevation)
+            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -63130,6 +63166,8 @@ run_app_worlds_only() {
                 ;;
             --box) shift || true; _aw_box="${1:-}" ;;
             --box=*) _aw_box="${1#--box=}" ;;
+            --edition) shift || true; _aw_edition="${1:-}" ;;
+            --edition=*) _aw_edition="${1#--edition=}" ;;
             --purge-data) _aw_purge=1 ;;
             --dry-run) _aw_dry=1 ;;
             --yes|-y|--assume-yes|--non-interactive) _aw_yes=1; ZNH_NON_INTERACTIVE=1 ;;
@@ -63335,7 +63373,12 @@ run_app_worlds_only() {
             return $?
             ;;
         windows:setup)
-            znh_app_worlds_windows_setup "${_aw_target:-11}" "${_aw_dry}" "${_aw_yes}"
+            znh_app_worlds_windows_setup "${_aw_target:-11}" "${_aw_edition:-}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        windows:reprovision)
+            [ -n "${_aw_target}" ] || { log_error "reprovision needs an edition: --app-worlds windows reprovision <tiny11|11|ltsc11|tiny10>"; return 1; }
+            znh_app_worlds_windows_reprovision "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         windows:list)
@@ -64030,17 +64073,68 @@ ZNH_APP_WORLDS_WINPODX_REPO="${ZNH_APP_WORLDS_WINPODX_REPO:-https://download.ope
 ZNH_APP_WORLDS_WINPODX_INSTALLER="${ZNH_APP_WORLDS_WINPODX_INSTALLER:-https://raw.githubusercontent.com/kernalix7/winpodx/main/install.sh}"
 ZNH_AW_WIN_KVM=0; ZNH_AW_WIN_VIRT=0; ZNH_AW_WIN_PODMAN=0; ZNH_AW_WIN_COMPOSE=0; ZNH_AW_WIN_FREERDP=0; ZNH_AW_WIN_WINPODX=0
 
+# v125.4 (W1, the edition plan): the Windows EDITION catalog — value |
+# label | source | approx size | honest note. The values are WinPodX's own
+# --win-version set (LIVE-VERIFIED via winpodx setup --help: tiny11, 11,
+# ltsc11, tiny10 all accepted). DEFAULT = tiny11: ~half the download,
+# lower RAM/disk, fastest install — the best out-of-the-box choice; flip
+# via the config key. core11 is deliberately NOT offered (a dockur value
+# outside WinPodX's documented set). The community-source caveat is shown
+# at CHOICE time, never hidden.
+ZNH_APP_WORLDS_WINDOWS_EDITION="${ZNH_APP_WORLDS_WINDOWS_EDITION:-tiny11}"
+
+znh_windows_edition_catalog() {
+    cat <<'EOF'
+tiny11|Tiny 11 (recommended)|community - Archive.org|~3.8 GB|debloated Win11 - small, fast, light RAM/disk; NOT from Microsoft
+11|Windows 11 Pro (normal)|Microsoft (official)|~6.4 GB|the standard ISO - official, best compatibility, heaviest
+ltsc11|Windows 11 LTSC|Microsoft (official)|~4.7 GB|lean AND official - long-term servicing
+tiny10|Tiny 10|community - Archive.org|~3.6 GB|debloated Win10 - for older apps, light footprint
+EOF
+    return 0
+}
+
+znh_windows_edition_valid() {
+    # Args: <edition> — TRUE when it is a catalog value (WinPodX's own set).
+    znh_windows_edition_catalog | cut -d'|' -f1 | grep -qx "$1" 2>/dev/null
+}
+
+znh_windows_autosize() {
+    # v125.4 (W2): host-aware sizing — RAM = half the host (floored 4G,
+    # capped 8G), CPU = half the cores (floored 2). Prints '<ram_gb> <cpus>'
+    # for 'winpodx config set' — the keys are WinPodX's REAL names
+    # (LIVE-VERIFIED via 'winpodx config show': pod.ram_gb, pod.cpu_cores —
+    # NOT the ram_size/disk_size the plan sketch guessed; disk is NOT a
+    # config key — dockur's default + 'pod grow-disk' cover it).
+    local _wsa_memk _wsa_memg _wsa_cores _wsa_ram _wsa_cpu
+    _wsa_memk="$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || printf '%s' 0)"
+    _wsa_memg=$(( _wsa_memk / 1024 / 1024 ))
+    _wsa_cores="$(nproc 2>/dev/null || printf '%s' 2)"
+    _wsa_ram=$(( _wsa_memg / 2 )); [ "${_wsa_ram}" -gt 8 ] && _wsa_ram=8; [ "${_wsa_ram}" -lt 4 ] && _wsa_ram=4
+    _wsa_cpu=$(( _wsa_cores / 2 )); [ "${_wsa_cpu}" -lt 2 ] && _wsa_cpu=2
+    printf '%s %s' "${_wsa_ram}" "${_wsa_cpu}"
+    return 0
+}
+
 znh_app_worlds_winpodx_cmd() {
     # Prints the winpodx command (fixture hook first, then PATH); empty when
-    # not installed.
+    # not installed. v125.4 (live-caught on THIS host): a command that
+    # EXISTS but is BROKEN does not count — the OBS RPM landed its python
+    # module under python3.14 while the system interpreter moved to 3.15,
+    # so /usr/bin/winpodx died with ModuleNotFoundError while every
+    # 'command -v' check passed and the world silently degraded. The path
+    # must now pass a --version smoke test to count as present.
     if [ -n "${ZNH_APP_WORLDS_WINPODX_BIN}" ] && [ -x "${ZNH_APP_WORLDS_WINPODX_BIN}" ]; then
         printf '%s' "${ZNH_APP_WORLDS_WINPODX_BIN}"
         return 0
     fi
-    if command -v winpodx >/dev/null 2>&1; then
-        command -v winpodx
+    local _wpc_bin=""
+    _wpc_bin="$(command -v winpodx 2>/dev/null || true)"
+    [ -n "${_wpc_bin}" ] || { printf '%s' ''; return 0; }
+    if "${_wpc_bin}" --version >/dev/null 2>&1; then
+        printf '%s' "${_wpc_bin}"
         return 0
     fi
+    log_warn "[windows] winpodx is present (${_wpc_bin}) but BROKEN — it fails to start (e.g. its python module was orphaned by an interpreter upgrade); treating it as missing so the engine flow repairs it."
     printf '%s' ''
     return 0
 }
@@ -64067,7 +64161,7 @@ znh_app_worlds_ensure_engine_windows() {
     # blind), the kvm group for the desktop user (relogin warned). Podman
     # is FORCED (backend=podman written before setup); Docker is never
     # selected even when present.
-    local _ew_yes="$1" _ew_inter _ew_c _ew_need="" _ew_user _ew_bin _ew_tmp
+    local _ew_yes="$1" _ew_inter _ew_c _ew_need="" _ew_user _ew_bin _ew_tmp _ew_fv
     znh_app_worlds_windows_caps
     [ "${ZNH_AW_WIN_KVM}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }KVM (/dev/kvm — enable VT-x/SVM in the BIOS)"
     [ "${ZNH_AW_WIN_VIRT}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }CPU virtualization extensions"
@@ -64134,8 +64228,34 @@ znh_app_worlds_ensure_engine_windows() {
                 ;;
         esac
     fi
+    # v125.4 (live-caught on this host): the native package can install yet
+    # still be BROKEN — the OBS RPM hardcodes python3.14 site-packages; one
+    # interpreter upgrade later the binary dies with ModuleNotFoundError
+    # while 'command -v' passes (exactly what happened here). The
+    # winpodx_cmd smoke detects it; the repair is to remove the broken
+    # package and use the upstream installer, whose PRIVATE VENV carries
+    # its own interpreter (immune to system-python upgrades).
+    znh_app_worlds_windows_caps
+    if [ "${ZNH_AW_WIN_WINPODX}" -ne 1 ] && rpm -q winpodx >/dev/null 2>&1; then
+        log_warn "[windows] the native winpodx package is installed but BROKEN (interpreter mismatch) — removing it and switching to the self-contained upstream install (private venv under ~/.local/bin/winpods-app)."
+        execute_guarded "Remove the broken native winpodx package" dnf remove -y winpodx || true
+        znh_app_worlds_winpodx_install_script || true
+    fi
     znh_app_worlds_windows_caps
     [ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] || { log_error "[windows] winpodx is still not available — see the messages above."; return 1; }
+    # v125.4 (W0): the two SILENT KILLERS verified explicitly, never
+    # assumed — podman-compose (the #1 'setup ran but Windows never booted'
+    # cause; the local installer hard-fails without it) and FreeRDP >= 3
+    # (RemoteApp needs 3.x; a 2.x binary connects but breaks app windows).
+    if ! command -v podman-compose >/dev/null 2>&1 && ! podman compose version >/dev/null 2>&1; then
+        log_warn "[windows] podman-compose is STILL missing — winpodx setup will FAIL until it is installed (dnf install podman-compose)."
+    fi
+    _ew_fv="$(env LC_ALL=C xfreerdp3 --version 2>/dev/null || env LC_ALL=C xfreerdp --version 2>/dev/null | head -n1 || true)"
+    case "${_ew_fv}" in
+        *version\ 3*|*version\ 4*) log_info "[windows] FreeRDP 3 verified (${_ew_fv})." ;;
+        "") : ;;
+        *) log_warn "[windows] FreeRDP < 3 or unknown (${_ew_fv}) — RemoteApp windows need FreeRDP 3.x." ;;
+    esac
     # FORCE the Podman backend (config exists or not — set after setup too).
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_winpodx_cmd)" config set pod.backend podman >/dev/null 2>&1 || true
@@ -64210,44 +64330,154 @@ znh_app_worlds_windows_status() {
 }
 
 znh_app_worlds_windows_setup() {
-    # Args: <version> <dry> <yes> — the unattended provision: engine deps
-    # auto-installed (§ensure), Podman forced, then 'winpodx setup' (the
-    # verified NON-INTERACTIVE auto setup: config + container + wait-ready
-    # + discovery + desktop entries; dockur downloads the ISO and installs
-    # Windows with answer files — NO human at Windows setup).
-    local _ewsu_ver="${1:-11}" _ewsu_dry="$2" _ewsu_yes="$3" _ewsu_cmd _ewsu_inter _ewsu_c
+    # Args: <legacy-version> <edition> <dry> <yes> — the unattended
+    # provision: engine deps auto-installed (§ensure; W0 hardened), Podman
+    # forced, host-aware sizing (W2), the EDITION resolved + validated (W1),
+    # then 'winpodx setup' (the verified NON-INTERACTIVE auto setup; dockur
+    # downloads the edition's ISO and installs Windows with answer files —
+    # NO human at Windows setup) driven to completion with live progress
+    # (W3). <legacy-version> is the old positional (11); --edition wins.
+    local _ewsu_ver="${1:-11}" _ewsu_ed="${2:-}" _ewsu_dry="$3" _ewsu_yes="$4" _ewsu_cmd _ewsu_inter _ewsu_c _ewsu_ram _ewsu_cpu _ewsu_free _ewsu_row
+    # W1: resolve the edition — --edition flag > legacy positional (when it
+    # is a real edition value) > the config default. Unknown -> the catalog
+    # + abort; NEVER a silent fall-through to 11.
+    if [ -z "${_ewsu_ed}" ] && znh_windows_edition_valid "${_ewsu_ver}"; then
+        _ewsu_ed="${_ewsu_ver}"
+    fi
+    [ -n "${_ewsu_ed}" ] || _ewsu_ed="${ZNH_APP_WORLDS_WINDOWS_EDITION:-tiny11}"
+    if ! znh_windows_edition_valid "${_ewsu_ed}"; then
+        log_error "unknown Windows edition '${_ewsu_ed}' — pick one of:"
+        znh_windows_edition_catalog | sed 's/^/  /'
+        log_error "usage: --app-worlds windows setup --edition <tiny11|11|ltsc11|tiny10>"
+        return 1
+    fi
+    _ewsu_row="$(znh_windows_edition_catalog | grep -m1 "^${_ewsu_ed}|")"
     if [ "${_ewsu_dry}" -eq 1 ]; then
-        echo "[dry-run] Would: install every dependency (podman-compose, freerdp, winpodx via the native package), force backend=podman,"
-        echo "           then run 'winpodx setup' — the UNATTENDED Windows ${_ewsu_ver} install (dockur answer-file + auto ISO download,"
-        echo "           ~7.5 GB, 5-10 min, no GUI interaction) + app discovery + .desktop registration."
+        _ewsu_free="$(df -Pm "${HOME:-/}" 2>/dev/null | awk 'NR==2 {print $4}')"
+        read -r _ewsu_ram _ewsu_cpu <<WSZ
+$(znh_windows_autosize)
+WSZ
+        echo "[dry-run] Edition: ${_ewsu_row}"
+        echo "  Would: install every dependency (podman-compose + FreeRDP 3 + winpodx — broken-native auto-repair), force backend=podman,"
+        echo "         size from the host (RAM=${_ewsu_ram}G, CPU=${_ewsu_cpu} cores), then run 'winpodx setup' — the UNATTENDED"
+        echo "         ${_ewsu_ed} install (dockur answer-file + the edition's ISO + auto download + live progress), then app"
+        echo "         discovery + .desktop registration. Licensing is yours."
+        if [ -n "${_ewsu_free}" ] && [ "${_ewsu_free}" -lt 30720 ] 2>/dev/null; then
+            echo "  WARNING: only $(( _ewsu_free / 1024 )) GB free — the Windows pod needs ~30+ GB."
+        fi
         return 0
     fi
     znh_app_worlds_ensure_engine_windows "${_ewsu_yes}" || return 1
     _ewsu_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewsu_cmd}" ] || { log_error "[windows] winpodx is not available."; return 1; }
     echo ""
-    echo "Windows world — unattended provision (WinPodX + dockur, Podman backend, Windows ${_ewsu_ver})"
-    echo "  The ISO is downloaded and Windows installs itself (answer file) — no GUI interaction needed."
-    echo "  Watch progress in another terminal with: $(basename "${_ewsu_cmd}") pod wait-ready --logs"
+    echo "Windows world — unattended provision (WinPodX + dockur, Podman backend)"
+    echo "  Edition: ${_ewsu_row}"
+    echo "  The edition's ISO is downloaded and Windows installs itself (answer file) — no GUI interaction needed."
+    # v125.4 (W5): the honest physical ceiling, printed BEFORE the confirm.
+    _ewsu_free="$(df -Pm "${HOME:-/}" 2>/dev/null | awk 'NR==2 {print $4}')"
+    if [ -n "${_ewsu_free}" ]; then
+        if [ "${_ewsu_free}" -lt 30720 ] 2>/dev/null; then
+            log_warn "[windows] LOW DISK: $(( _ewsu_free / 1024 )) GB free — the Windows pod needs ~30+ GB (free some space first)."
+        else
+            log_info "[windows] disk OK: $(( _ewsu_free / 1024 )) GB free (needs ~30+ GB)."
+        fi
+    fi
+    case "${_ewsu_ed}" in tiny11|tiny10) log_info "[windows] community image: '${_ewsu_ed}' is Archive.org-built, NOT from Microsoft — you asked for it." ;; esac
+    log_info "[windows] licensing/activation is yours; a GPU-passthrough VFIO VM and the Windows pod are mutually exclusive (both use KVM)."
     # v124 Phase 0: the Windows provision is a PHYSICAL class action (a
-    # ~7.5 GB ISO + a long unattended install + licensing) — NEVER silent at
-    # any automation level (--yes still works non-interactively as today).
+    # multi-GB edition ISO + a long unattended install + licensing) — NEVER
+    # silent at any automation level (--yes still works non-interactively).
     znh_consent physical WINSETUP "${_ewsu_yes}" \
-        "to start the unattended Windows provision now" \
+        "to start the unattended Windows '${_ewsu_ed}' provision now" \
         "Not confirmed (expected WINSETUP); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive windows setup requires --yes." || return 1
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ver}" >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ed}" >/dev/null 2>&1 || true
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.backend podman >/dev/null 2>&1 || true
+    # W2: host-aware sizing on a FRESH setup only (an existing toml + volume
+    # keep their config — changing it is the explicit reprovision path).
+    if [ ! -f "${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml" ]; then
+        read -r _ewsu_ram _ewsu_cpu <<WSZ2
+$(znh_windows_autosize)
+WSZ2
+        log_info "[windows] host-aware sizing: RAM=${_ewsu_ram}G, CPU=${_ewsu_cpu} cores (half the host; override via winpodx config set pod.ram_gb / pod.cpu_cores)."
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.ram_gb "${_ewsu_ram}" >/dev/null 2>&1 || true
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.cpu_cores "${_ewsu_cpu}" >/dev/null 2>&1 || true
+    fi
+    znh_app_worlds_state_set windows edition "${_ewsu_ed}"
+    znh_app_worlds_state_set windows progress "provisioning ${_ewsu_ed}"
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" setup; then
         znh_app_worlds_windows_menu_hygiene
         znh_app_registry_build
+        # W3: drive to completion with LIVE progress — wait-ready --logs
+        # streams dockur's install (verified flag) and re-attaches safely;
+        # a closed terminal never aborts the pod. Best-effort: a timeout is
+        # a warn, never a failed provision (the pod keeps installing).
+        log_info "[windows] driving to completion — live install progress (re-attaches if setup already waited)..."
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" pod wait-ready --logs --timeout 600; then
+            log_warn "[windows] wait-ready did not confirm within 600s — the pod keeps installing; re-attach with: $(basename "${_ewsu_cmd}") pod wait-ready --logs"
+        fi
+        znh_app_worlds_state_set windows progress "ready"
+        znh_notify_desktop "Windows ready" "Your Windows apps are in the menu (the X-AppWorlds-Windows category)." normal
         log_success "[windows] provisioned — Windows apps are in your menu (the X-AppWorlds-Windows category)."
         update_status "SUCCESS: windows world provisioned"
         return 0
     fi
-    log_error "[windows] the winpodx setup failed — run '$(basename "${_ewsu_cmd}") doctor' for the exact cause."
+    znh_app_worlds_state_set windows progress "setup failed"
+    log_error "[windows] the winpodx setup failed — running the doctor for the exact cause..."
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" doctor || true
     update_status "FAILED: windows world setup"
+    return 1
+}
+
+znh_app_worlds_windows_reprovision() {
+    # Args: <edition> <dry> <yes> — v125.4 (W4): switch edition AFTER the
+    # first setup. LIVE-VERIFIED (winpodx pod recreate --help): a config
+    # win_version change is IGNORED until the Windows storage volume is
+    # wiped — 'pod recreate --wipe-storage' is the documented edition-change
+    # verb ("Required for language / edition changes to actually reach the
+    # guest"). DESTRUCTIVE (never silent, no auto): the current Windows VM
+    # and EVERYTHING installed in it is destroyed; the new edition's ISO is
+    # downloaded (the old edition's cached ISO is not reused).
+    local _ewrp_ed="${1:-}" _ewrp_dry="$2" _ewrp_yes="$3" _ewrp_cmd _ewrp_row
+    znh_windows_edition_valid "${_ewrp_ed}" || { log_error "reprovision needs a known edition (tiny11|11|ltsc11|tiny10) — got '${_ewrp_ed}'."; return 1; }
+    _ewrp_row="$(znh_windows_edition_catalog | grep -m1 "^${_ewrp_ed}|")"
+    echo ""
+    echo "Windows world — reprovision to: ${_ewrp_row}"
+    echo "  DESTROYS the current Windows VM and every app installed in it; the new edition is then installed"
+    echo "  unattended (its ISO is downloaded; the old disk is wiped — the documented edition-change path)."
+    if [ "${_ewrp_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: stop the pod, set win_version=${_ewrp_ed}, run 'winpodx pod recreate --wipe-storage', then drive to ready + re-register apps."
+        return 0
+    fi
+    znh_app_worlds_ensure_engine_windows "${_ewrp_yes}" || return 1
+    _ewrp_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewrp_cmd}" ] || { log_error "[windows] winpodx is not available."; return 1; }
+    znh_consent destructive WINREPROVISION "${_ewrp_yes}" \
+        "to DESTROY the current Windows VM and rebuild it as '${_ewrp_ed}' (everything installed inside Windows is lost)" \
+        "Not confirmed (expected WINREPROVISION); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive reprovision requires --yes." || return 1
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod stop >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.win_version "${_ewrp_ed}" >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.backend podman >/dev/null 2>&1 || true
+    znh_app_worlds_state_set windows edition "${_ewrp_ed}"
+    znh_app_worlds_state_set windows progress "reprovisioning ${_ewrp_ed}"
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage; then
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 || true
+        znh_app_worlds_windows_menu_hygiene
+        znh_app_registry_build
+        znh_app_worlds_state_set windows progress "ready"
+        znh_notify_desktop "Windows reprovisioned" "Rebuilt as ${_ewrp_ed}; apps are re-discovered — refresh from Windows to add yours." normal
+        log_success "[windows] reprovisioned as '${_ewrp_ed}'."
+        update_status "SUCCESS: windows reprovisioned (${_ewrp_ed})"
+        return 0
+    fi
+    znh_app_worlds_state_set windows progress "reprovision failed"
+    log_error "[windows] the reprovision failed — running the doctor for the exact cause..."
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" doctor || true
+    update_status "FAILED: windows reprovision"
     return 1
 }
 
@@ -69518,7 +69748,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          loginctl session and delivers to each session bus; engine"
     echo "                          installs also tag exported launchers with the X-AppWorlds"
     echo "                          menu category + Electron StartupWMClass (P10)."
-    echo "  --app-worlds windows [status|setup|list|run|desktop|remove|pod|doctor]"
+    echo "  --app-worlds windows [status|setup --edition <ed>|reprovision <ed>|list|run|desktop|remove|pod|doctor]"
     echo "                          v121 THE WINDOWS WORLD: REAL Windows in a Podman/KVM container (WinPodX +"
     echo "                          dockur; Podman is FORCED — Docker never used), unattended ISO install (answer"
     echo "                          files — no Windows-setup clicking), every Windows app as a NATIVE Linux window"
@@ -75012,7 +75242,9 @@ ${MT_FISH_EDITIONS_BLOCK}
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from elevation' -f -a "status enable disable"
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup list run desktop remove pod doctor --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup reprovision list run desktop remove pod doctor --edition --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows; and __fish_seen_subcommand_from --edition' -f -a "tiny11 11 ltsc11 tiny10"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows; and __fish_seen_subcommand_from reprovision' -f -a "tiny11 11 ltsc11 tiny10"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from pod' -f -a "start stop status wait-ready autostart refresh"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android' -f -a "status install remove apk --image --purge-data --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from macos' -f -a "status check install update remove --dry-run --yes --json"
@@ -83916,12 +84148,56 @@ def _quick_action_table() -> dict:
         },
         "windows-setup": {
             "title": "Windows world: set up Windows (unattended, Podman)",
-            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "11", "--yes"],
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "--yes"],
             "timeout_s": 60 * 60,
             "needs_confirm": True,
             "phrase": "WINSETUP",
-            "explain": "Install EVERY dependency automatically (podman-compose, FreeRDP, WinPodX from its native package), force the Podman backend (never Docker), then run the UNATTENDED Windows 11 install — dockur downloads the ISO and applies its answer file, no human at Windows setup — plus app discovery and .desktop registration into the X-AppWorlds-Windows menu category. First provision downloads ~7.5 GB and takes 5-10 minutes; the Windows license is yours. WINSETUP confirmation.",
-            "warning": "Real Windows is heavy: ~30 GB disk, 4-8 GB RAM for the VM, and KVM. Do not run the GPU-passthrough VM heavily at the same time (both use KVM).",
+            "explain": "Install EVERY dependency automatically (podman-compose, FreeRDP 3 verified, WinPodX — with broken-native auto-repair), force the Podman backend (never Docker), size from the host (RAM=half capped 4-8G, CPU=half), then run the UNATTENDED Windows install of the CONFIGURED edition (ZNH_APP_WORLDS_WINDOWS_EDITION, default tiny11) — dockur downloads that edition's ISO and applies its answer file, no human at Windows setup — then drive to ready with live progress + app discovery + .desktop registration. First provision downloads ~3.8-7.5 GB and takes 5-10 min; the Windows license is yours. WINSETUP confirmation.",
+            "warning": "Real Windows is heavy: ~30 GB disk, RAM for the VM, and KVM. Do not run the GPU-passthrough VM heavily at the same time (both use KVM). tiny11/tiny10 are community Archive.org builds, NOT from Microsoft.",
+        },
+        "windows-setup-tiny11": {
+            "title": "Windows world: set up Tiny 11 (recommended — light)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "--edition", "tiny11", "--yes"],
+            "timeout_s": 60 * 60,
+            "needs_confirm": True,
+            "phrase": "WINSETUP",
+            "explain": "Same unattended Podman flow, edition = Tiny 11: ~3.8 GB ISO (community Archive.org build, NOT from Microsoft), light RAM/disk, fastest install. Host-aware sizing; drive to ready with live progress; apps registered in the X-AppWorlds-Windows menu category. WINSETUP confirmation.",
+            "warning": "Community image (Archive.org), not from Microsoft. Official alternatives: '11' or 'ltsc11'.",
+        },
+        "windows-setup-11": {
+            "title": "Windows world: set up Windows 11 Pro (official)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "--edition", "11", "--yes"],
+            "timeout_s": 60 * 60,
+            "needs_confirm": True,
+            "phrase": "WINSETUP",
+            "explain": "Same unattended Podman flow, edition = official Windows 11 Pro: ~6.4 GB ISO (Microsoft), best compatibility, heaviest. Host-aware sizing; live progress to ready; apps registered in the menu. WINSETUP confirmation.",
+            "warning": "~30 GB disk + RAM for the VM + KVM; the biggest download of the editions.",
+        },
+        "windows-setup-ltsc11": {
+            "title": "Windows world: set up Windows 11 LTSC (official + lean)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "--edition", "ltsc11", "--yes"],
+            "timeout_s": 60 * 60,
+            "needs_confirm": True,
+            "phrase": "WINSETUP",
+            "explain": "Same unattended Podman flow, edition = official Windows 11 LTSC: ~4.7 GB ISO, lean AND official, long-term servicing. Host-aware sizing; live progress to ready. WINSETUP confirmation.",
+        },
+        "windows-setup-tiny10": {
+            "title": "Windows world: set up Tiny 10 (community Win10)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "--edition", "tiny10", "--yes"],
+            "timeout_s": 60 * 60,
+            "needs_confirm": True,
+            "phrase": "WINSETUP",
+            "explain": "Same unattended Podman flow, edition = Tiny 10: ~3.6 GB community Win10 build for older apps. Host-aware sizing; live progress to ready. WINSETUP confirmation.",
+            "warning": "Community image (Archive.org), not from Microsoft.",
+        },
+        "windows-reprovision": {
+            "title": "Windows world: change edition (DESTROYS the VM)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "reprovision", "%EDITION%", "--yes"],
+            "timeout_s": 90 * 60,
+            "needs_confirm": True,
+            "phrase": "WINREPROVISION",
+            "explain": "Switch the installed Windows edition. A config change alone is IGNORED until the Windows disk is wiped — this runs the documented 'pod recreate --wipe-storage' path: the current Windows VM and EVERYTHING installed in it is destroyed, the new edition's ISO is downloaded, and the unattended install + app discovery re-run. WINREPROVISION confirmation.",
+            "warning": "DESTRUCTIVE: everything installed inside Windows is lost.",
         },
         "pm-bridge-discover": {
             "title": "PM bridge: container discovery (read-only)",
