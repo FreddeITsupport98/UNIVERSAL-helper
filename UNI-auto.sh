@@ -4752,6 +4752,7 @@ __znh_write_dashboard_schema_json() {
     "ZNH_APP_WORLDS_AMBIGUITY": {"type": "enum", "allowed": ["ask","auto"], "default": "ask"},
     "ZNH_PM_BRIDGE_EXPORT_BIN": {"type": "bool", "default": "true"},
     "ZNH_APP_WORLDS_WINDOWS_EDITION": {"type": "enum", "allowed": ["tiny11","11","ltsc11","tiny10"], "default": "tiny11"},
+    "ZNH_APP_WORLDS_WINEXE_SILENT": {"type": "bool", "default": "false"},
     "ZNH_MY_TOOLS_VFIO_EDITION": {"type": "enum", "allowed": ["rolling","stable"], "default": "stable"},
     "VERIFY_MY_TOOLS_NOTIFY_ENABLED": {"type": "bool", "default": "true"},
     "VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
@@ -11271,6 +11272,16 @@ ZNH_PM_BRIDGE_EXPORT_BIN=true
 # a reprovision that destroys the VM: --app-worlds windows reprovision <ed>.
 ZNH_APP_WORLDS_WINDOWS_EDITION=tiny11
 
+# ZNH_APP_WORLDS_WINEXE_SILENT (the .exe/.msi plan, v125.7)
+# When true, installing a Windows installer file ALSO prints the exact
+# per-kind silent command to run inside the guest (msiexec /i ... /qn for
+# .msi; /S (NSIS) / /VERYSILENT (Inno) for .exe). OFF by default because
+# Windows installers have NO universal silent contract and winpodx exposes
+# no guest-exec verb for installer switches — the honest default is the
+# interactive click-through in the guest (a missing Windows world is a
+# prompt-to-install, never silent).
+ZNH_APP_WORLDS_WINEXE_SILENT=false
+
 # ZNH_MY_TOOLS_VFIO_EDITION (v107)
 # Which vfio edition the My Tools module tracks + installs. The tool script is
 # NEVER baked into this helper — it is always fetched fresh from
@@ -12251,6 +12262,8 @@ EOF
     validate_bool_flag ZNH_PM_BRIDGE_EXPORT_BIN true
     # v125.4 W1: the Windows edition (validated against WinPodX's own set)
     validate_allowed_set ZNH_APP_WORLDS_WINDOWS_EDITION tiny11 "tiny11,11,ltsc11,tiny10"
+    # v125.7: the opt-in silent-hint toggle for Windows installer files
+    validate_bool_flag ZNH_APP_WORLDS_WINEXE_SILENT false
 
     # v107 My Tools (vfio edition + update notifications)
     validate_allowed_set ZNH_MY_TOOLS_VFIO_EDITION stable "rolling,stable"
@@ -12666,6 +12679,7 @@ EOF
     _mark_missing_key "ZNH_APP_WORLDS_AMBIGUITY"
     _mark_missing_key "ZNH_PM_BRIDGE_EXPORT_BIN"
     _mark_missing_key "ZNH_APP_WORLDS_WINDOWS_EDITION"
+    _mark_missing_key "ZNH_APP_WORLDS_WINEXE_SILENT"
     _mark_missing_key "AUTO_REPAIR_TRY_REMOUNT_RW"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_ENABLED"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS"
@@ -12914,6 +12928,9 @@ EOF
                     ;;
                 ZNH_APP_WORLDS_WINDOWS_EDITION)
                     log_info "  - ZNH_APP_WORLDS_WINDOWS_EDITION: the Windows edition a fresh 'windows setup' installs (tiny11 default — community, light; 11 official; ltsc11 official+lean; tiny10). Changing after setup = reprovision (destroys the VM)."
+                    ;;
+                ZNH_APP_WORLDS_WINEXE_SILENT)
+                    log_info "  - ZNH_APP_WORLDS_WINEXE_SILENT: when true, .exe/.msi installs also print the exact per-kind silent command for the guest (msiexec /qn; /S; /VERYSILENT) — best-effort knowledge only; the honest default is the interactive click-through."
                     ;;
                 ZNH_SUDO_EDITOR)
                     log_info "  - ZNH_SUDO_EDITOR: optional editor for sudoedit (SUDO_EDITOR + the 'sk' alias), applied by --set-sudo-editor / the install flow / the WebUI; empty default, 'auto' = smart pick."
@@ -22499,6 +22516,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_AMBIGUITY', type: 'enum', label: 'Zero-input: ambiguity mode (ask / auto)', advanced: true, help: 'What a genuine CHOICE does when several containers provide a package manager or a bare-name search returns multiple hits. ask (default) stops and asks. auto picks the sane default (our bridge box first; Flathub-verified > exact name > first hit), RECORDS it, and sends a notification — always reversible with one command. Implied by unattended; an explicit ask always wins. Destructive picks stay ask forever.' },
         { key: 'ZNH_PM_BRIDGE_EXPORT_BIN', type: 'bool', label: 'PM bridge: export CLI commands to ~/.local/bin', advanced: true, help: 'When ON (default), sudo apt install cowsay (any bridge PM) exports the NAMED packages\' own executables to ~/.local/bin — cowsay moo then works in your host shell, transparently inside the box. GUARDED: never shadows a host command (denylist + collision check); apt remove prunes the wrappers. OFF = CLI tools stay inside the box (GUI export unaffected).' },
         { key: 'ZNH_APP_WORLDS_WINDOWS_EDITION', type: 'enum', label: 'Windows world: default edition for setup (tiny11 / 11 / ltsc11 / tiny10)', advanced: true, help: 'The edition a fresh Windows-world setup installs. tiny11 (default): ~3.8 GB community Archive.org build — light RAM/disk, fastest install (NOT from Microsoft; the caveat is shown at choice time). 11: official Windows 11 Pro (~6.4 GB). ltsc11: official AND lean. tiny10: community Win10. Switching edition after setup is a reprovision that DESTROYS the VM (--app-worlds windows reprovision <ed>).' },
+        { key: 'ZNH_APP_WORLDS_WINEXE_SILENT', type: 'bool', label: 'Windows world: print silent-install hints for .exe/.msi', advanced: true, help: 'When ON, installing a Windows installer file also prints the exact per-kind silent command to run inside the guest (msiexec /i … /qn /norestart for .msi; /S for NSIS; /VERYSILENT for Inno). OFF by default: Windows installers have NO universal silent contract and the honest default is the interactive click-through in the guest.' },
         { key: 'VERIFY_LOW_IMPACT_ENABLED', type: 'bool', label: 'Verify: smart low-impact mode (background failures)' },
         { key: 'VERIFY_LOW_IMPACT_FAIL_STREAK', type: 'int', label: 'Verify: low-impact activation after consecutive failures' },
         { key: 'VERIFY_LOW_IMPACT_HEAVY_CHECK_COOLDOWN_MINUTES', type: 'int', label: 'Verify: heavy-check cooldown in low-impact mode (minutes)' },
@@ -63572,6 +63590,14 @@ znh_pkg_fmt_from() {
         application/zip|application/x-zip-compressed)
             case "${_pf_base}" in *.apk) printf '%s' android-apk; return 0 ;; esac
             ;;
+        # v125.7 (X0): the Windows installer MIMEs — Wine usually owns the
+        # .exe default; these route through OUR action only when the file
+        # manager invokes us. The magic re-verify happens in the handler
+        # (E_NOT_PE) — a renamed non-PE file never reaches the guest.
+        application/x-ms-dos-executable|application/x-msdownload|application/vnd.microsoft.portable-executable|application/x-msi|application/x-ms-installer)
+            printf '%s' "$(znh_pkg_fmt_from_pe "$1")"
+            return 0
+            ;;
     esac
     case "${_pf_base}" in
         *.deb)                printf '%s' deb ;;
@@ -63582,7 +63608,24 @@ znh_pkg_fmt_from() {
         *.flatpakref)          printf '%s' flatpakref ;;
         *.dmg)                printf '%s' dmg ;;
         *.apk)                printf '%s' "$(znh_apk_disambiguate "${_pf_f}")" ;;
+        # v125.7 (X0): extension-form PE/MSI (FMs that key actions off the
+        # extension, not the MIME); the handler magic-verifies (E_NOT_PE).
+        *.exe|*.EXE|*.msi|*.MSI) printf '%s' "$(znh_pkg_fmt_from_pe "${_pf_f}")" ;;
         *)                    printf '%s' '' ;;
+    esac
+    return 0
+}
+
+znh_pkg_fmt_from_pe() {
+    # Args: <file> — v125.7: prints win-exe | win-msi | '' by CONTENT magic
+    # (PE "MZ" / MSI OLE compound), the same sniff-first rule as the .apk
+    # disambiguation. The extension NEVER decides alone.
+    local _pfp_magic
+    _pfp_magic="$(head -c 8 "$1" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+    case "${_pfp_magic}" in
+        4d5a*)              printf '%s' win-exe ;;
+        d0cf11e0a1b11ae1)   printf '%s' win-msi ;;
+        *)                  printf '%s' '' ;;
     esac
     return 0
 }
@@ -63637,7 +63680,7 @@ znh_app_install_file() {
     [ -f "${_iff_f}" ] || { log_error "no such file: ${_iff_f}"; return 1; }
     _iff_fmt="$(znh_pkg_fmt_from "${_iff_f}")"
     [ -n "${_iff_fmt}" ] \
-        || { log_error "'$(basename "${_iff_f}")' is not a supported package file (deb, rpm, arch pkg.tar.*, xbps, apk, AppImage, flatpakref, dmg)."; return 1; }
+        || { log_error "'$(basename "${_iff_f}")' is not a supported package file (deb, rpm, arch pkg.tar.*, xbps, apk, AppImage, flatpakref, dmg, exe/msi — content-verified)."; return 1; }
     _iff_gui=""
     [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null && [ ! -t 0 ] && [ -n "$(znh_gui_tool)" ] && _iff_gui="yes"
     # v121 live-caught (2 fixes): (a) a --dry-run NEVER asks for consent — the
@@ -63678,6 +63721,7 @@ znh_app_install_file() {
             ;;
         android-apk) _iff_msg="${_iff_msg}\n\nTarget: Android (Waydroid — a running session is needed)." ;;
         flatpakref)  _iff_msg="${_iff_msg}\n\nTarget: Flatpak (the remote named inside the .flatpakref)." ;;
+        win-exe|win-msi) _iff_msg="${_iff_msg}\n\nTarget: the WINDOWS guest (WinPodX — assisted: the installer opens in the guest for you; a missing Windows world is offered as a prompt-to-install)." ;;
     esac
     if [ "${_iff_yes}" -ne 1 ] && [ "${_iff_dry}" -ne 1 ]; then
         znh_gui_confirm "${_iff_msg}" || { log_info "Not confirmed — nothing was changed."; return 0; }
@@ -63714,6 +63758,13 @@ znh_app_install_file() {
             else
                 _iff_rc=1
             fi
+            ;;
+        win-exe|win-msi)
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would run $(basename "${_iff_f}") in the WINDOWS guest (WinPodX) — see the windows dry-run for the full phase list."; return 0; }
+            # v125.7: the full magic-detect + prompt-to-install + phases live
+            # in the windows handler (one implementation, both fronts).
+            znh_app_worlds_windows_install_app "${_iff_f}" "${_iff_dry}" "${_iff_yes}"
+            _iff_rc=$?
             ;;
         android-apk)
             [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would sideload $(basename "${_iff_f}") into Android via 'waydroid app install' (needs a running Waydroid session; the engine is provisioned on the real run)."; return 0; }
@@ -63861,6 +63912,17 @@ znh_fm_register() {
     <comment>Void Linux package</comment>
     <glob pattern="*.xbps"/>
   </mime-type>
+  <!-- v125.7 (X0): ONLY the .msi type is DEFINED here. The .exe types
+       (application/x-ms-dos-executable, x-msdownload, and Wine's own) are
+       deliberately NOT redefined — a user-level override with .exe globs
+       would SPLIT the .exe association and hijack Wine's default. Our FM
+       actions reference the EXISTING exe types by name; a host without
+       them simply does not show the action for .exe (msi still works). -->
+  <mime-type type="application/x-msi">
+    <comment>Windows Installer package</comment>
+    <glob pattern="*.msi"/>
+    <glob pattern="*.MSI"/>
+  </mime-type>
 </mime-info>
 FMMIME
     chmod 644 "${_fmr_mime_dir}/uni-auto-packages.xml" 2>/dev/null || true
@@ -63875,7 +63937,7 @@ Comment=Install a package file into the right container (detected + confirmed)
 Exec=${_fmr_hook} %F
 Icon=system-software-install
 Terminal=false
-MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;application/x-archlinux-package;application/x-voidlinux-package;
+MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;application/x-archlinux-package;application/x-voidlinux-package;application/x-ms-dos-executable;application/x-msdownload;application/x-msi;
 EOF
     chmod 644 "${_fmr_apps}/uni-auto-pkg-install.desktop" 2>/dev/null || true
     # 2) the 'Install a package…' file-picker launcher (the app menu).
@@ -63900,7 +63962,7 @@ EOF
                 cat >"${_fmr_home}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" <<EOF
 [Desktop Entry]
 Type=Service
-MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;application/x-archlinux-package;application/x-voidlinux-package;
+MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;application/x-archlinux-package;application/x-voidlinux-package;application/x-ms-dos-executable;application/x-msdownload;application/x-msi;
 Exec=${_fmr_hook} %F
 Terminal=false
 [Desktop Action install]
@@ -63928,7 +63990,7 @@ Name=Install with UNI-auto
 Comment=Install the package into the right container
 Exec=${_fmr_hook} %F
 Selection=s
-Extensions=deb;rpm;AppImage;appimage;flatpakref;apk;xbps;
+Extensions=deb;rpm;AppImage;appimage;flatpakref;apk;xbps;exe;EXE;msi;MSI;
 Icon-Name=system-software-install
 EOF
                 chmod 644 "${_fmr_home}/.local/share/nemo/actions/uni-auto.nemo_action" 2>/dev/null || true
@@ -63949,7 +64011,7 @@ try:
     src = open(path, encoding="utf-8").read()
     action = ("<action>\n<icon>system-software-install</icon><name>Install with UNI-auto</name>"
               "<command>%s %%f</command><description>Install the package into the right container</description>"
-              "<patterns>*.deb;*.rpm;*.AppImage;*.appimage;*.flatpakref;*.apk;*.pkg.tar.*;*.xbps;*.dmg</patterns>"
+              "<patterns>*.deb;*.rpm;*.AppImage;*.appimage;*.flatpakref;*.apk;*.pkg.tar.*;*.xbps;*.dmg;*.exe;*.EXE;*.msi;*.MSI</patterns>"
               "<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/>\n</action>\n" % hook)
     if "</actions>" in src:
         src = src.replace("</actions>", action + "</actions>", 1)
@@ -63974,7 +64036,10 @@ Exec=${_fmr_hook} %f
 [X-Action-Profile]
 # v122 (bug-report L5): the .dmg + iso-AppImage MIMEs were omitted (and the
 # v122 M8 arch/void MIMEs are added so PCManFM offers those too).
-MimeTypes=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;application/x-archlinux-package;application/x-voidlinux-package;
+# v125.7 (X0): + the Windows installer MIMEs (an ALTERNATIVE action — Wine's
+# .exe default is untouched; --set-default is the only opt-in that changes
+# a default association).
+MimeTypes=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak.ref;application/x-apple-diskimage;application/vnd.android.package-archive;application/x-archlinux-package;application/x-voidlinux-package;application/x-ms-dos-executable;application/x-msdownload;application/x-msi;
 EOF
                 chmod 644 "${_fmr_home}/.local/share/file-manager/actions/uni-auto-pkg-install.desktop" 2>/dev/null || true
                 ;;
@@ -63984,7 +64049,7 @@ EOF
     # 4) opt-in: become the DEFAULT opener for the package MIME types.
     if [ "${_fmr_setdef}" -eq 1 ]; then
         local _fmr_mime
-        for _fmr_mime in application/vnd.debian.binary-package application/x-rpm application/vnd.appimage application/x-iso9660-appimage application/vnd.flatpak.ref application/x-apple-diskimage application/vnd.android.package-archive application/x-archlinux-package application/x-voidlinux-package; do
+        for _fmr_mime in application/vnd.debian.binary-package application/x-rpm application/vnd.appimage application/x-iso9660-appimage application/vnd.flatpak.ref application/x-apple-diskimage application/vnd.android.package-archive application/x-archlinux-package application/x-voidlinux-package application/x-ms-dos-executable application/x-msdownload application/x-msi; do
             env LC_ALL=C xdg-mime default uni-auto-pkg-install.desktop "${_fmr_mime}" 2>/dev/null || true
         done
         log_info "[fm] set as the DEFAULT opener for the package MIME types (revert: --unregister-file-handlers)."
@@ -64027,7 +64092,7 @@ except Exception:
 PYUCA2
     fi
     local _fmu_mime
-    for _fmu_mime in application/vnd.debian.binary-package application/x-rpm application/vnd.appimage application/x-iso9660-appimage application/vnd.flatpak.ref application/x-apple-diskimage application/vnd.android.package-archive application/x-archlinux-package application/x-voidlinux-package; do
+    for _fmu_mime in application/vnd.debian.binary-package application/x-rpm application/vnd.appimage application/x-iso9660-appimage application/vnd.flatpak.ref application/x-apple-diskimage application/vnd.android.package-archive application/x-archlinux-package application/x-voidlinux-package application/x-ms-dos-executable application/x-msdownload application/x-msi; do
         env LC_ALL=C xdg-mime default "" "${_fmu_mime}" 2>/dev/null || true
     done
     command -v update-desktop-database >/dev/null 2>&1 && env LC_ALL=C update-desktop-database "${_fmu_home}/.local/share/applications" >/dev/null 2>&1 || true
@@ -64090,6 +64155,14 @@ ZNH_AW_WIN_KVM=0; ZNH_AW_WIN_VIRT=0; ZNH_AW_WIN_PODMAN=0; ZNH_AW_WIN_COMPOSE=0; 
 # outside WinPodX's documented set). The community-source caveat is shown
 # at CHOICE time, never hidden.
 ZNH_APP_WORLDS_WINDOWS_EDITION="${ZNH_APP_WORLDS_WINDOWS_EDITION:-tiny11}"
+# v125.7 (X3, the .exe/.msi plan): opt-in BEST-EFFORT silent hints for
+# Windows installer files. Windows installers have NO universal silent
+# contract (NSIS /S, Inno /VERYSILENT, MSI /qn, many nothing) and winpodx
+# exposes no guest-exec verb for installer switches, so the DEFAULT (false)
+# is the honest interactive click-through; when true the helper prints the
+# exact per-kind silent command for the guest (the knowledge, never a false
+# promise of a silent run).
+ZNH_APP_WORLDS_WINEXE_SILENT="${ZNH_APP_WORLDS_WINEXE_SILENT:-false}"
 
 znh_windows_edition_catalog() {
     cat <<'EOF'
@@ -64652,36 +64725,200 @@ znh_app_worlds_windows_apps_feed() {
     return 0
 }
 
+znh_app_worlds_windows_is_setup() {
+    # v125.7 (X1): TRUE when the Windows world answers for its pod — the
+    # .exe/.msi preflight so a file-manager double-click NEVER silently
+    # provisions Windows (the prompt-to-install below is the only way in).
+    local _wisc_cmd
+    _wisc_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_wisc_cmd}" ] || return 1
+    znh_app_worlds_user_cmd
+    env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_wisc_cmd}" pod status </dev/null >/dev/null 2>&1
+}
+
+znh_win_install_phase() {
+    # Args: <phase> — v125.7 (X7): the install PHASE TRACKER (a strip, not a
+    # percentage — the one phase the helper cannot measure is YOU clicking
+    # through an interactive installer in the guest, which is the expected
+    # .exe path). Emits into the same windows progress state the setup flow
+    # uses, so the WebUI drawer + the CLI both show it live. ECHOED to
+    # stdout too — log_info is log-file-only and invisible on user runs
+    # (the v124.9 'Outcome:' lesson).
+    znh_app_worlds_state_set windows progress "install: $1"
+    echo "[windows] install phase: $1"
+}
+
+znh_win_install_fail() {
+    # Args: <code> <why> <fix> — v125.7 (X7): the CLASSIFIED failure
+    # taxonomy. Every failure stops with a SPECIFIC reason derived from an
+    # actual check (never a canned string) + the concrete fix; the code/why/
+    # fix land in the windows state so the GUI can render them.
+    znh_app_worlds_state_set windows progress "install failed: $1"
+    znh_app_worlds_state_set windows install_error "$1"
+    znh_app_worlds_state_set windows install_why   "$2"
+    znh_app_worlds_state_set windows install_fix   "$3"
+    log_error "[windows] install failed: $1 — $2"
+    echo "[windows] fix: $3"
+    znh_notify_desktop "Windows install failed" "$1: $2" critical >/dev/null 2>&1 || true
+    return 1
+}
+
 znh_app_worlds_windows_install_app() {
-    # Args: <file.exe|file.msi> <dry> <yes> — install a Windows package into
-    # the pod. HONEST model (verified CLI has no guest-exec verb): the file
-    # is staged into the SHARED home (\\tsclient\home — mounted in Windows),
-    # the user runs it in the full desktop (silent switches are
-    # vendor-specific), then 'app refresh' re-discovers + registers the app.
-    # GUI-consented via the v120 front when invoked from a file manager.
-    local _ewia_f="$1" _ewia_dry="$2" _ewia_yes="$3" _ewia_inter _ewia_c
+    # Args: <file.exe|file.msi> <dry> <yes> — v125.7 (the .exe/.msi plan):
+    # ASSISTED install into the WinPodX guest — the Windows-world mirror of
+    # the .deb -> distrobox flow, honestly NOT the fully-silent .deb
+    # experience: Windows installers have no universal silent contract
+    # (NSIS /S, Inno /VERYSILENT, MSI /qn, many nothing) and winpodx exposes
+    # no guest-exec verb for installer switches, so the EXPECTED path for an
+    # arbitrary .exe is an installer window you click through in the guest.
+    # Flow: magic-detect (MZ / OLE — never the extension) -> preflight (a
+    # MISSING world is PROMPTED to install now with full disclosure — never
+    # silent, per the user's ask) -> pod start+wait (with the KVM/VFIO
+    # mutual exclusion DETECTED) -> stage into the SHARED home
+    # (\\\\tsclient\\home — LIVE-VERIFIED) -> open the installer IN the guest
+    # via 'app run desktop <file>' (the verified verb shape) -> refresh
+    # discovery -> the app lands in the X-AppWorlds-Windows menu category.
+    local _ewia_f="$1" _ewia_dry="$2" _ewia_yes="$3"
+    local _ewia_cmd _ewia_magic _ewia_kind _ewia_pstate _ewia_rel _ewia_staged _ewia_gpath _ewia_before _ewia_after
     [ -f "${_ewia_f}" ] || { log_error "no such file: ${_ewia_f}"; return 1; }
+    # X1: magic-detect — the FILE decides (PE "MZ" / MSI OLE compound).
+    _ewia_magic="$(head -c 8 "${_ewia_f}" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+    case "${_ewia_magic}" in
+        4d5a*)              _ewia_kind=exe ;;
+        d0cf11e0a1b11ae1)   _ewia_kind=msi ;;
+        *)  znh_win_install_fail E_NOT_PE "'$(basename "${_ewia_f}")' has no MZ/MSI magic — it is not a Windows installer" "pick a real .exe/.msi file"
+            return 1 ;;
+    esac
     if [ "${_ewia_dry}" -eq 1 ]; then
-        echo "[dry-run] Would: stage $(basename "${_ewia_f}") into your SHARED home (visible in Windows as \\\\tsclient\\home),"
-        echo "           open the full Windows desktop to run it (silent switches are vendor-specific), then refresh the app list."
+        echo "[dry-run] ${_ewia_kind} detected (magic). Would: preflight the Windows world (a missing world is offered as a"
+        echo "           prompt-to-install with full disclosure — never silent), start+wait the pod (~30-60 s cold), stage the file"
+        echo "           into the SHARED home (visible in Windows as \\\\\\tsclient\\home\\...), open the installer in the guest"
+        echo "           (click-through is the EXPECTED path for .exe; opt-in silent hints exist), then refresh the app list."
         return 0
     fi
-    znh_app_worlds_ensure_engine_windows "${_ewia_yes}" || return 1
-    # v124 Phase 0: staging an .exe into the Windows world's SHARED home is a
-    # SANDBOX-INSTALL — silent at assisted.
+    znh_win_install_phase preflight
+    # X1 + the user's ask: a MISSING world is not a dead end — the user is
+    # PROMPTED to set it up NOW (full disclosure: ISO, disk, time, license),
+    # and the install continues on acceptance. PHYSICAL class: never silent
+    # at any automation level.
+    if ! znh_app_worlds_windows_is_setup; then
+        echo ""
+        echo "  The Windows world isn't set up yet — there is nothing to install into."
+        echo "  Set it up now? (editions: tiny11 (default) | 11 | ltsc11 | tiny10)"
+        echo "    download: the edition's ISO (~3.8-7.5 GB)  •  disk: ~30+ GB  •  time: 5-10 min unattended  •  licensing is yours"
+        if znh_consent physical WINSETUP "${_ewia_yes}" \
+            "to set up the Windows world NOW and then install '$(basename "${_ewia_f}")' into it" \
+            "Not confirmed (expected WINSETUP); aborting — nothing was changed." \
+            "FAILCHECK (no silent defaults): a .exe/.msi install can never silently provision Windows; run --app-worlds windows setup first, or re-run with --yes after reading the costs above."; then
+            znh_win_install_phase "setup (prompted)"
+            if ! znh_app_worlds_windows_setup "" "" 0 1; then
+                znh_win_install_fail E_POD_TIMEOUT "the prompted Windows setup did not complete — the world is not ready" "check the setup output above, then retry the install"
+                return 1
+            fi
+        else
+            znh_win_install_fail E_NO_WORLD "the Windows world isn't set up — there is nothing to install into" "run: zypper-auto-helper --app-worlds windows setup (then retry), or accept the prompt next time"
+            return 1
+        fi
+    fi
+    _ewia_cmd="$(znh_app_worlds_winpodx_cmd)"
+    # X1: consent — the guest is a sandbox isolated from the host, but this
+    # runs UNVERIFIED third-party code: sandbox-install class, and the
+    # phrase ALWAYS names the file.
     znh_consent sandbox-install WININSTALL "${_ewia_yes}" \
-        "to stage $(basename "${_ewia_f}") for the Windows world" \
+        "to run the Windows installer '$(basename "${_ewia_f}")' inside the Windows guest (arbitrary third-party code, isolated from your Fedora host)" \
         "Not confirmed (expected WININSTALL); aborting." \
-        "FAILCHECK (no silent defaults): non-interactive windows install requires --yes." || return 1
-    # The home is shared both ways (verified: \\tsclient\\home) — stage beside
-    # the original so Windows sees it without any copy the user must find.
-    local _ewia_base
-    _ewia_base="$(basename "${_ewia_f}")"
-    cp -- "${_ewia_f}" "${HOME:-/tmp}/" 2>/dev/null || true
-    log_success "[windows] '${_ewia_base}' staged in your home — in Windows it is at \\\\tsclient\\home\\${_ewia_base}."
-    znh_app_worlds_windows_run desktop
-    log_info "[windows] run the installer in the Windows desktop (many support silent switches, e.g. /S /verysilent /qn), then: zypper-auto-helper --app-worlds windows pod refresh"
-    znh_notify_desktop "Windows world" "$(basename "${_ewia_f}") staged — run it in the Windows desktop, then refresh the app list." normal
+        "FAILCHECK (no silent defaults): non-interactive .exe/.msi install requires --yes." || return 1
+    # X1: the pod lazy-starts (~30-60 s cold). Start + wait-ready, with the
+    # KVM/VFIO mutual exclusion DETECTED, not guessed.
+    znh_win_install_phase pod-start
+    _ewia_pstate="$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" pod status </dev/null 2>/dev/null | head -n 2 | tr '\n' ' ' || true)"
+    case "${_ewia_pstate}" in
+        *running*|*Running*)
+            ;;
+        *)
+            echo "[windows] the pod is not up — starting it (a cold start takes ~30-60 s)…"
+            if ! env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" pod start </dev/null >/dev/null 2>&1 \
+               || ! env LC_ALL=C timeout 300 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" pod wait-ready --timeout 280 </dev/null >/dev/null 2>&1; then
+                if pgrep -af 'qemu.*vfio|looking-glass' >/dev/null 2>&1; then
+                    znh_win_install_fail E_KVM_BUSY "the Windows pod can't start — your VFIO GPU VM is using KVM (both can't run at once)" "stop the VFIO VM first, or install this app inside that VM instead"
+                else
+                    znh_win_install_fail E_POD_TIMEOUT "the pod didn't become ready in time (cold start, or dockur is still installing Windows)" "retry, or watch: winpodx pod wait-ready --logs"
+                fi
+                return 1
+            fi
+            ;;
+    esac
+    # X2: resolve the GUEST path. The host home is shared into Windows as
+    # \\\\tsclient\\home (LIVE-VERIFIED), so a file under $HOME is ALREADY
+    # reachable; anything else is staged into the cache dir first.
+    znh_win_install_phase staging
+    _ewia_staged=""
+    case "$(readlink -f "${_ewia_f}")" in
+        "${HOME}"/*)
+            _ewia_rel="$(readlink -f "${_ewia_f}")"
+            _ewia_rel="${_ewia_rel#"${HOME}"/}"
+            ;;
+        *)
+            # Sandbox hook: ZNH_APP_WORLDS_WINSTAGE_DIR (never set in
+            # production) keeps the harness copy out of the real home.
+            local _ewia_stage="${ZNH_APP_WORLDS_WINSTAGE_DIR:-${HOME:-/tmp}/.cache/zypper-auto/winstage}"
+            mkdir -p "${_ewia_stage}" 2>/dev/null \
+                || { znh_win_install_fail E_STAGE "cannot create the staging dir (${_ewia_stage})" "check your home permissions, or move the file under your home"; return 1; }
+            if ! cp -- "${_ewia_f}" "${_ewia_stage}/"; then
+                znh_win_install_fail E_STAGE "the file is outside the shared home and the staging copy failed" "move it under your home (Windows sees all of it), then retry"
+                return 1
+            fi
+            _ewia_staged="1"
+            _ewia_rel="${_ewia_stage#"${HOME}"/}/$(basename "${_ewia_f}")"
+            ;;
+    esac
+    # Linux -> Windows path translation (/ -> \; the share prefix is the
+    # LIVE-VERIFIED \\\\tsclient\\home mapping).
+    _ewia_gpath="\\\\tsclient\\home\\$(printf '%s' "${_ewia_rel}" | sed 's|/|\\\\\\\\|g')"
+    echo "[windows] the guest sees the file at: ${_ewia_gpath}"
+    # X3 (the honest ceiling): winpodx exposes NO guest-exec verb for
+    # installer switches (verified: 'app run [name|desktop] [file]' takes a
+    # FILE, never args), so a truly silent /qn //S run is unreachable on the
+    # supported surface. The opt-in prints the exact per-kind silent command
+    # for the guest instead — the knowledge, never a false promise.
+    znh_win_install_phase "installing (${_ewia_kind})"
+    if [ "${ZNH_APP_WORLDS_WINEXE_SILENT:-false}" = "true" ]; then
+        case "${_ewia_kind}" in
+            msi) echo "[windows] silent hint (run inside Windows, elevated): msiexec /i \"${_ewia_gpath}\" /qn /norestart" ;;
+            exe) echo "[windows] silent hints (inside Windows, elevated): ${_ewia_gpath} /S   (NSIS)  |  ${_ewia_gpath} /VERYSILENT /SUPPRESSMSGBOXES /NORESTART   (Inno)" ;;
+        esac
+    fi
+    _ewia_before="$(znh_app_worlds_windows_apps_feed | cut -f1 | sort | tr '\n' ' ' | sed 's/ *$//')"
+    # THE launch: open the installer IN the guest (a RemoteApp window you
+    # click through). 'app run desktop <file>' is the verified verb shape;
+    # if a winpodx build refuses the tsclient path, fall back to the PROVEN
+    # v121 form — open the desktop + tell the user exactly where the file is.
+    if ! env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" app run desktop "${_ewia_gpath}" </dev/null >/dev/null 2>&1; then
+        echo "[windows] could not auto-open the installer in the guest — opening the Windows desktop instead (the file is at ${_ewia_gpath})."
+        if ! env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" app run desktop </dev/null >/dev/null 2>&1; then
+            znh_win_install_fail E_RUN "winpodx could open neither the installer nor the desktop (RemoteApp launch failed)" "run: zypper-auto-helper --app-worlds windows doctor — then verify with: winpodx app run desktop"
+            return 1
+        fi
+        echo "[windows] the installer is waiting for you in the Windows desktop at ${_ewia_gpath} — run it, then: zypper-auto-helper --app-worlds windows pod refresh"
+        znh_notify_desktop "Windows installer ready" "Run it in the Windows desktop, then: --app-worlds windows pod refresh" normal >/dev/null 2>&1 || true
+        return 0
+    fi
+    # X4: discovery — refresh + the honest follow-up (the installer window
+    # just opened; apps appear as you finish clicking through).
+    znh_win_install_phase discovery
+    env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" app refresh </dev/null >/dev/null 2>&1 || true
+    _ewia_after="$(znh_app_worlds_windows_apps_feed | cut -f1 | sort | tr '\n' ' ' | sed 's/ *$//')"
+    znh_app_worlds_windows_menu_hygiene
+    znh_app_registry_build
+    znh_win_install_phase done
+    if [ "${_ewia_after}" != "${_ewia_before}" ] && [ -n "${_ewia_after}" ]; then
+        echo "[windows] app list refreshed: ${_ewia_after}"
+    else
+        echo "[windows] no NEW app discovered yet — they appear after you finish the installer in the guest; refresh with: zypper-auto-helper --app-worlds windows pod refresh"
+    fi
+    znh_app_worlds_state_set windows install_error ""
+    znh_notify_desktop "Windows installer opened" "Click through it in the guest; the app lands in your menu after a refresh." normal >/dev/null 2>&1 || true
+    update_status "SUCCESS: windows .${_ewia_kind} install opened ($(basename "${_ewia_f}"))"
     return 0
 }
 
@@ -69851,8 +70088,9 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          dedup'd desktop notification when the update set changes."
     echo "  app install <thing>    THE UNIFIED VERB (Phase 5): detection + routing — *.deb ->"
     echo "                          linux distrobox; *.apk -> android; *.rpm -> native host"
-    echo "                          (APPINSTALL confirm); *.exe/*.msi -> honest Bottles/VFIO-VM"
-    echo "                          guidance; *.dmg -> Darling manual steps; *.AppImage -> Gear"
+    echo "                          (APPINSTALL confirm); *.exe/*.msi -> the WINDOWS guest (magic-"
+    echo "                          detected, assisted: the installer opens in the guest; a missing"
+    echo "                          world is a prompt-to-install); *.dmg -> Darling manual steps; *.AppImage -> Gear"
     echo "                          Lever guidance; a Flathub app id (org.example.App) ->"
     echo "                          flatpak; a bare name -> live search (Flathub API + flatpak"
     echo "                          search + dnf) with install hints."
