@@ -64537,11 +64537,21 @@ znh_enter_container() {
             fi
             ;;
     esac
+    # v124.5 (the user's ask): an explicit, documented BOX MARKER. distrobox
+    # shares the host env + home into the box, so host-only tools referenced
+    # by shell configs (linuxbrew, host bin dirs) can error inside it — the
+    # live 'Unknown command: /home/linuxbrew/.../brew' case (fixed by a
+    # test -x guard in the user's config.fish). This marker lets ANY host
+    # config guard itself the same way:
+    #     if test "$ZNH_IN_DISTROBOX" = 1; ...skip host-only setup...; end
+    # (sudo's env_reset strips exports, so the drop-back path injects it via
+    # env(1) — always present, both enter paths.)
+    export ZNH_IN_DISTROBOX=1
     log_info "Entering '${_ent_box}' (interactive; 'exit' inside leaves the box)..."
     # THE DROP-BACK: a sudo/root invocation enters AS THE INVOKING USER
     # ('sudo -H -u' forces their HOME — the nested-sudo-safe pattern).
     if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
-        exec sudo -H -u "${SUDO_USER}" -- distrobox enter "${_ent_box}" "$@"
+        exec sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@"
     fi
     exec distrobox enter "${_ent_box}" "$@"
 }
@@ -69177,6 +69187,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          (plain 'enter' and 'sudo enter' both work; sudo drops back to you)."
     echo "                          'enter --all' also shows the plain podman containers (marked not enterable);"
     echo "                          CLICOLOR_FORCE=1 keeps the green/red colors through pipes (enter | tee)."
+    echo "                          Inside a box ZNH_IN_DISTROBOX=1 is set — host-only config lines (e.g."
+    echo "                          linuxbrew) can guard on it: test \"\$ZNH_IN_DISTROBOX\" != 1."
     echo "  --app-worlds prewarm    v124 (zero-input): pull the PREWARM-configured images in the background (niced;"
     echo "                          the Windows image is never pre-pulled). Runs automatically after app setup."
     echo "  --app-worlds elevation [status|enable|disable]"
