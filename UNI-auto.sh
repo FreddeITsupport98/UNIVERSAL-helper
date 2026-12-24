@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.8"
+ZNH_VERSION="122.9"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30550,22 +30550,47 @@ generate_dashboard() {
                 + '</div>';
         }
 
-        // v122.5: actions with a server-validated free-text parameter (the
-        // linux-new 'Box name') render ONE optional input above the phrase
-        // field — the spec (label/placeholder/pattern/hint) comes from the
-        // SERVER's /api/quick/confirm response so the client mirrors the
-        // server exactly; the server re-validates on start regardless.
-        var paramSpec = null;
-        try { paramSpec = (_qa.confirm && _qa.confirm.param && _qa.confirm.param.key) ? _qa.confirm.param : null; } catch (ePS) { paramSpec = null; }
+        // v122.5/v122.9: actions with server-validated parameters (the
+        // linux-new 'Box name' + 'Image') render ONE field per spec above the
+        // phrase field — the specs (label/placeholder/pattern/hint/options)
+        // come from the SERVER's /api/quick/confirm response so the client
+        // mirrors the server exactly; the server re-validates on start
+        // regardless. A spec with 'options' renders a curated <select>
+        // (blank option = the default); otherwise a text input.
+        var paramSpecs = [];
+        try {
+            var _prList = (_qa.confirm && _qa.confirm.params);
+            if (_prList && _prList.length) {
+                for (var _pri = 0; _pri < _prList.length; _pri++) {
+                    if (_prList[_pri] && _prList[_pri].key) paramSpecs.push(_prList[_pri]);
+                }
+            } else if (_qa.confirm && _qa.confirm.param && _qa.confirm.param.key) {
+                paramSpecs.push(_qa.confirm.param);
+            }
+        } catch (ePS) { paramSpecs = []; }
         var paramBlock = '';
-        if (needsConfirm && paramSpec) {
-            paramBlock = [
-                '<div style="margin-top:12px;">',
-                '  <div style="font-weight:950;">' + safe(paramSpec.label || paramSpec.key) + '</div>',
-                '  <input id="qa-param-input" type="text" placeholder="' + safe(paramSpec.placeholder || '') + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);" />',
-                '  <div style="margin-top:4px; color: var(--muted); font-size:0.82rem; font-weight:800;">' + safe(paramSpec.error_hint || '') + ' — blank keeps the default.</div>',
-                '</div>'
-            ].join('\n');
+        if (needsConfirm && paramSpecs.length) {
+            var _pRows = [];
+            for (var _psi = 0; _psi < paramSpecs.length; _psi++) {
+                var _ps = paramSpecs[_psi];
+                var _field = '';
+                var _isSel = !!(_ps.options && _ps.options.length);
+                if (_isSel) {
+                    var _opts = ['<select id="qa-param-' + safe(_ps.key) + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);">'];
+                    for (var _oi = 0; _oi < _ps.options.length; _oi++) {
+                        var _ov = String(_ps.options[_oi] || '');
+                        var _ol = _ov ? _ov : (String(_ps.placeholder || '(default)'));
+                        _opts.push('<option value="' + safe(_ov) + '">' + safe(_ol) + '</option>');
+                    }
+                    _opts.push('</select>');
+                    _field = _opts.join('\n');
+                } else {
+                    _field = '<input id="qa-param-' + safe(_ps.key) + '" type="text" placeholder="' + safe(_ps.placeholder || '') + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);" />';
+                }
+                var _hint = String(_ps.error_hint || '') + (_isSel ? '' : ' — blank keeps the default.');
+                _pRows.push('<div style="margin-top:12px;"><div style="font-weight:950;">' + safe(_ps.label || _ps.key) + '</div>' + _field + '<div style="margin-top:4px; color: var(--muted); font-size:0.82rem; font-weight:800;">' + safe(_hint) + '</div></div>');
+            }
+            paramBlock = _pRows.join('\n');
         }
         var confirmBlock = '';
         if (needsConfirm) {
@@ -30661,20 +30686,25 @@ generate_dashboard() {
                 body.confirm_token = tok;
                 body.confirm_phrase = got2;
             }
-            // v122.5: include the validated free-text parameter (linux-new
-            // box name) in the start body. Client-side pre-check mirrors the
-            // server pattern for fast feedback; the server re-validates.
-            if (paramSpec) {
-                var pVal = '';
-                try { pVal = String((document.getElementById('qa-param-input') || {}).value || '').trim(); } catch (ePV) { pVal = ''; }
-                if (pVal) {
-                    var pRe = null;
-                    try { pRe = new RegExp(String(paramSpec.pattern || '')); } catch (eRX) { pRe = null; }
-                    if (pRe && !pRe.test(pVal)) {
-                        toast('Invalid ' + String(paramSpec.label || paramSpec.key), String(paramSpec.error_hint || 'invalid value'), 'err');
+            // v122.5/v122.9: include every provided parameter (linux-new box
+            // name + image) in the start body. Client-side pre-check mirrors
+            // each server pattern for fast feedback; the server re-validates.
+            if (paramSpecs.length) {
+                for (var _psj = 0; _psj < paramSpecs.length; _psj++) {
+                    var _ps2 = paramSpecs[_psj];
+                    var _pEl = null;
+                    try { _pEl = document.getElementById('qa-param-' + String(_ps2.key)); } catch (ePE) { _pEl = null; }
+                    if (!_pEl) continue;
+                    var _pVal = '';
+                    try { _pVal = String(_pEl.value || '').trim(); } catch (ePV) { _pVal = ''; }
+                    if (!_pVal) continue;
+                    var _pRe = null;
+                    try { _pRe = new RegExp(String(_ps2.pattern || '')); } catch (eRX) { _pRe = null; }
+                    if (_pRe && !_pRe.test(_pVal)) {
+                        toast('Invalid ' + String(_ps2.label || _ps2.key), String(_ps2.error_hint || 'invalid value'), 'err');
                         return;
                     }
-                    body[String(paramSpec.key)] = pVal;
+                    body[String(_ps2.key)] = _pVal;
                 }
             }
 
@@ -36757,7 +36787,7 @@ generate_dashboard() {
         awBind('[data-qa="app-worlds-linux-new"]', {
             action: 'app-worlds-linux-new',
             title: 'App Worlds: New standard linux box',
-            desc: 'Create a NEW distrobox to this helper\'s standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world\'s box (new .deb installs land in it). Type a box name in the form if you want one; blank = the default name (auto-suffixed -2, -3, ... when taken — a typed name must be FREE, a taken one is a clear error). The first run downloads the image (slow). LINUXUSE confirmation.',
+            desc: 'Create a NEW distrobox and make it the linux world\'s box. The form takes an optional NAME (blank = the default, auto-suffixed -2, -3, ... when taken; a typed name must be FREE — a taken one is a clear error) and an optional IMAGE picked from the helper\'s catalog (ubuntu default; alpine/arch/debian/fedora/tumbleweed — picking an image requires a name). systemd as PID 1 (--init, services work inside), the retried create. The first run downloads the image (slow). LINUXUSE confirmation.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds linux new --yes',
             danger: false,
             interactive: false
@@ -85013,6 +85043,35 @@ def _linux_world_quick_actions() -> dict:
     return out
 
 
+def _quick_param_specs(meta: dict) -> list:
+    # v122.9: normalized quick-action parameter specs. An entry may declare
+    # EITHER a single 'param' dict (v122.5, the linux-new box name) or a
+    # 'params' LIST (v122.9, name + image). Each spec: key/label/placeholder/
+    # pattern (fullmatch, server-side)/insert_before (argv marker)/optional
+    # 'options' (render a curated <select> instead of a text input)/optional
+    # 'requires' (another param key that must also be provided — the image
+    # needs a name: 'linux new' takes the image as the SECOND positional, so
+    # an image without a name would land in the name slot).
+    try:
+        raw = meta.get("params")
+        if isinstance(raw, list):
+            out = []
+            for it in raw:
+                if isinstance(it, dict) and str(it.get("key", "") or "").strip():
+                    out.append(it)
+            if out:
+                return out
+    except Exception:
+        pass
+    try:
+        single = meta.get("param")
+        if isinstance(single, dict) and str(single.get("key", "") or "").strip():
+            return [single]
+    except Exception:
+        pass
+    return []
+
+
 def _quick_action_table() -> dict:
     """Return allowlisted quick actions.
 
@@ -85520,23 +85579,48 @@ def _quick_action_table() -> dict:
             "timeout_s": 15 * 60,
             "needs_confirm": True,
             "phrase": "LINUXUSE",
-            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world's box (new .deb installs land in it). Optionally type a box name in the form; blank = the default name (auto-suffixed -2, -3, ... when taken). A name you TYPE must be free — a taken name is a clear error, never a silent rename. The first run downloads the image (slow). LINUXUSE confirmation.",
-            # v122.5 (the user's ask): the ONLY browser-supplied parameter in
-            # the quick-action system — an optional box NAME for 'linux new'.
-            # Deliberately narrow + server-validated: the regex must start
-            # alphanumeric (can never parse as a flag), is charset- and
-            # length-bounded, and the value is inserted as ONE argv element
-            # into a COPY of this cmd (the launcher shlex.quotes every
-            # element; there is no shell string-splice anywhere). Blank or
-            # absent keeps the exact cmd above (the default-name path).
-            "param": {
-                "key": "box_name",
-                "label": "Box name (optional)",
-                "placeholder": "appworlds-linux (leave blank for the default)",
-                "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
-                "insert_before": "--yes",
-                "error_hint": "letters, digits, dots, underscores, dashes — must START with a letter or digit, max 63 chars",
-            },
+            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the retried create — and make it the linux world's box (new .deb installs land in it). The form lets you NAME the box and PICK ITS IMAGE from the helper's own catalog (ubuntu default; alpine/arch/debian/fedora/tumbleweed). Blank name = the default name (auto-suffixed -2, -3, ... when taken); a name you TYPE must be free — a taken name is a clear error, never a silent rename. Picking an image requires a name (the image is the second CLI positional). The first run downloads the image (slow). LINUXUSE confirmation.",
+            # v122.5/v122.9 (the user's asks): the ONLY browser-supplied
+            # parameters in the quick-action system — an optional box NAME
+            # (free text) and an optional IMAGE (a curated select of the
+            # helper's own catalog images) for 'linux new'. Deliberately
+            # narrow + server-validated: each regex must start alphanumeric
+            # (can never parse as a flag), is charset- and length-bounded,
+            # and each value is inserted as ONE argv element into a COPY of
+            # this cmd (the launcher shlex.quotes every element; there is no
+            # shell string-splice anywhere). Blank/absent keeps the exact cmd
+            # above (the default path). The image carries 'requires: box_name'
+            # because 'linux new' takes the image as the SECOND positional —
+            # an image without a name would land in the name slot.
+            "params": [
+                {
+                    "key": "box_name",
+                    "label": "Box name (optional)",
+                    "placeholder": "appworlds-linux (leave blank for the default)",
+                    "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
+                    "insert_before": "--yes",
+                    "error_hint": "letters, digits, dots, underscores, dashes — must START with a letter or digit, max 63 chars",
+                },
+                {
+                    "key": "box_image",
+                    "type": "select",
+                    "label": "Image (optional — what the new box is built from)",
+                    "placeholder": "ubuntu:24.04 (the configured default)",
+                    "options": [
+                        "",
+                        "docker.io/library/ubuntu:24.04",
+                        "docker.io/library/debian:latest",
+                        "docker.io/library/fedora:latest",
+                        "docker.io/library/archlinux:latest",
+                        "docker.io/library/alpine:latest",
+                        "registry.opensuse.org/opensuse/tumbleweed:latest",
+                    ],
+                    "pattern": r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,120}$",
+                    "insert_before": "--yes",
+                    "requires": "box_name",
+                    "error_hint": "a container image reference (registry/repo:tag), max 121 chars",
+                },
+            ],
         },
         "app-worlds-flatpak-update-all": {
             "title": "App Worlds: Update every Flatpak app",
@@ -91022,10 +91106,13 @@ class Handler(BaseHTTPRequestHandler):
                 "warning": warn,
                 "timeout_s": timeout_s,
                 "cmd_preview": cmd_preview,
-                # v122.5: actions with a server-validated free-text parameter
-                # (the linux-new box name) expose their spec here so the modal
-                # renders + pre-checks the field exactly like the server.
-                "param": (meta.get("param") if isinstance(meta.get("param"), dict) else None),
+                # v122.5/v122.9: actions with server-validated parameters
+                # (the linux-new box name + image) expose their specs here so
+                # the modal renders + pre-checks each field exactly like the
+                # server ('params' list; 'param' kept = the first spec, for
+                # older cached dashboards).
+                "params": _quick_param_specs(meta),
+                "param": ((_quick_param_specs(meta) or [None])[0]),
             }, origin)
 
         if path == "/api/quick/start":
@@ -91096,43 +91183,59 @@ class Handler(BaseHTTPRequestHandler):
                         items.pop(confirm_token, None)
                     except Exception:
                         pass
-            # v122.5: validated free-text parameter support (the linux-new
-            # box name). SECURITY: this is the ONLY place the browser may
-            # supply a value that reaches the command — the allowlist entry's
-            # 'param' spec defines the key + a fullmatch regex (must start
-            # alphanumeric so it can never read as a flag; bounded charset +
-            # length). The value is inserted as ONE argv ELEMENT into a COPY
-            # of the table cmd (the launcher shlex.quotes every element —
-            # there is no shell string-splice anywhere). Blank/absent leaves
-            # the table cmd untouched (the default-name path).
-            param_spec = meta.get("param") if isinstance(meta.get("param"), dict) else None
-            if param_spec:
+            # v122.5/v122.9: validated parameter support (the linux-new box
+            # name + image). SECURITY: this is the ONLY place the browser may
+            # supply values that reach the command — each spec's fullmatch
+            # regex must start alphanumeric (can never read as a flag) and is
+            # charset/length-bounded; each value is inserted as ONE argv
+            # ELEMENT into a COPY of the table cmd (the launcher shlex.quotes
+            # every element — no shell string-splice anywhere). Blank/absent
+            # leaves the cmd untouched (the default path). A spec with
+            # 'requires' rejects a value whose sibling is blank (the image
+            # needs a name: 'linux new' takes the image as the SECOND
+            # positional — an image without a name would land in the name
+            # slot). Params are processed IN ARRAY ORDER so the name inserts
+            # before the image, both before '--yes'.
+            for param_spec in _quick_param_specs(meta):
                 pkey = str(param_spec.get("key", "") or "").strip()
+                if not pkey:
+                    continue
                 raw_param = ""
-                if pkey:
+                try:
+                    raw_param = str(body.get(pkey, "") or "").strip()
+                except Exception:
+                    raw_param = ""
+                if not raw_param:
+                    continue
+                req_key = str(param_spec.get("requires", "") or "").strip()
+                if req_key:
+                    req_val = ""
                     try:
-                        raw_param = str(body.get(pkey, "") or "").strip()
+                        req_val = str(body.get(req_key, "") or "").strip()
                     except Exception:
-                        raw_param = ""
-                if raw_param:
-                    ppat = str(param_spec.get("pattern", "") or "").strip()
-                    if not ppat or not re.fullmatch(ppat, raw_param):
-                        hint = str(param_spec.get("error_hint", "invalid value") or "invalid value")
+                        req_val = ""
+                    if not req_val:
                         return _json_response(self, 400, {
-                            "error": f"invalid {pkey}: {hint} (rejected: {raw_param[:40]})",
+                            "error": f"{pkey} requires {req_key} too — provide both (or leave both on default)",
                         }, origin)
-                    base_cmd = meta.get("cmd")
-                    if not isinstance(base_cmd, list) or not base_cmd:
-                        return _json_response(self, 500, {"error": "invalid action command"}, origin)
-                    marker = str(param_spec.get("insert_before", "") or "").strip()
-                    try:
-                        ins_at = [str(x) for x in base_cmd].index(marker)
-                    except ValueError:
-                        ins_at = -1
-                    if ins_at < 0:
-                        return _json_response(self, 500, {"error": "misconfigured param action (insert_before marker not in cmd)"}, origin)
-                    meta = dict(meta)
-                    meta["cmd"] = list(base_cmd)[:ins_at] + [raw_param] + list(base_cmd)[ins_at:]
+                ppat = str(param_spec.get("pattern", "") or "").strip()
+                if not ppat or not re.fullmatch(ppat, raw_param):
+                    hint = str(param_spec.get("error_hint", "invalid value") or "invalid value")
+                    return _json_response(self, 400, {
+                        "error": f"invalid {pkey}: {hint} (rejected: {raw_param[:40]})",
+                    }, origin)
+                base_cmd = meta.get("cmd")
+                if not isinstance(base_cmd, list) or not base_cmd:
+                    return _json_response(self, 500, {"error": "invalid action command"}, origin)
+                marker = str(param_spec.get("insert_before", "") or "").strip()
+                try:
+                    ins_at = [str(x) for x in base_cmd].index(marker)
+                except ValueError:
+                    ins_at = -1
+                if ins_at < 0:
+                    return _json_response(self, 500, {"error": "misconfigured param action (insert_before marker not in cmd)"}, origin)
+                meta = dict(meta)
+                meta["cmd"] = list(base_cmd)[:ins_at] + [raw_param] + list(base_cmd)[ins_at:]
 
             started = _launch_quick_action(
                 action,
