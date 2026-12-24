@@ -62457,6 +62457,19 @@ except Exception:
     return 0
 }
 
+znh_app_worlds_box_is_distrobox() {
+    # Args: <box> — TRUE when a container with that name exists AND carries
+    # the distrobox label (the SAME check 'linux use' refuses plain podman
+    # containers with — extracted in v125.12 so 'ensure_box'/'new' share it
+    # instead of duplicating the inspect logic). Runs as the desktop user.
+    local _awbid_labels
+    command -v podman >/dev/null 2>&1 || return 1
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "$1" 2>/dev/null || return 1
+    _awbid_labels="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.Config.Labels}}' "$1" 2>/dev/null || true)"
+    case "${_awbid_labels}" in *distrobox*) return 0 ;; *) return 1 ;; esac
+}
+
 znh_app_worlds_linux_ensure_box() {
     # Args: <box> [image] — create the distrobox when missing (in the DESKTOP
     # USER's rootless podman via znh_app_worlds_user_cmd). Idempotent.
@@ -62465,7 +62478,17 @@ znh_app_worlds_linux_ensure_box() {
     command -v podman >/dev/null 2>&1 || { log_error "[app-worlds] podman is not installed (sudo dnf install podman)."; return 1; }
     znh_app_worlds_user_cmd
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_aweb_box}" 2>/dev/null; then
-        return 0
+        # v125.12 (the user's bug report): 'exists' alone is NOT enough — a
+        # PLAIN podman container with the same name is not enterable, yet the
+        # old unconditional return made every install flow 'succeed' silently
+        # into a box 'distrobox enter' can never open. Only a REAL distrobox
+        # satisfies the ensure; a plain container is a hard, honest error
+        # naming the conflict and the fix (never a silent success).
+        if znh_app_worlds_box_is_distrobox "${_aweb_box}"; then
+            return 0
+        fi
+        log_error "[app-worlds] a PLAIN podman container named '${_aweb_box}' already exists (no distrobox label — not enterable, apps could never launch through 'distrobox enter'). The linux world cannot use it: remove it (podman rm -f ${_aweb_box}) or create the box under a different name: zypper-auto-helper --app-worlds linux new <name>"
+        return 1
     fi
     if znh_app_worlds_fixture_mode; then
         log_info "[app-worlds][fixture] would run: distrobox create --yes --init --name ${_aweb_box} --image ${_aweb_image}"
@@ -62529,14 +62552,12 @@ znh_app_worlds_linux_use() {
         log_error "[app-worlds] no container named '${_awlu_box}' exists (list them: --app-worlds linux boxes)."
         return 1
     fi
-    _awlu_labels="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.Config.Labels}}' "${_awlu_box}" 2>/dev/null || true)"
-    case "${_awlu_labels}" in
-        *distrobox*) ;;
-        *)
-            log_error "[app-worlds] '${_awlu_box}' is a plain podman container (no distrobox label) — the linux world needs a distrobox (apps launch through 'distrobox enter'). Create one with: --app-worlds linux new <name>, or list the distroboxes: --app-worlds linux boxes."
-            return 1
-            ;;
-    esac
+    # v125.12: the label check is the SHARED helper (extracted from here —
+    # the exact same refusal 'ensure_box'/'new' now use; not duplicated).
+    if ! znh_app_worlds_box_is_distrobox "${_awlu_box}"; then
+        log_error "[app-worlds] '${_awlu_box}' is a plain podman container (no distrobox label) — the linux world needs a distrobox (apps launch through 'distrobox enter'). Create one with: --app-worlds linux new <name>, or list the distroboxes: --app-worlds linux boxes."
+        return 1
+    fi
     znh_app_worlds_state_set linux box "${_awlu_box}"
     # v125.9 (live-caught): the app-worlds state lives in the ROOT-OWNED
     # /var/lib/zypper-auto — a plain-user 'use' silently failed to persist
@@ -62558,10 +62579,23 @@ znh_app_worlds_linux_new() {
     # the retried create, the boxes state) and make it the linux world's
     # box. Name defaults to the configured box name; image defaults to the
     # configured linux image.
+    # v125.12 (the user's bug report): the name may COLLIDE — with an
+    # existing distrobox (offer use-or-rename interactively; auto-suffix
+    # non-interactively) or with a PLAIN podman container (NEVER adopted —
+    # not enterable; rename/auto-suffix). Collisions resolve by RENAME,
+    # never by silently pointing the world at a box that was not created
+    # here. The old flow 'succeeded' instantly when the default name
+    # existed, created nothing, and (for a plain container) pointed the
+    # world at a box 'distrobox enter' can never open — from the WebUI it
+    # looked like nothing happened.
     local _awln_name="${1:-${ZNH_APP_WORLDS_LINUX_BOX}}" _awln_image="${2:-}" _awln_dry="$3" _awln_yes="$4"
+    local _awln_final="" _awln_adopt=0 _awln_kind="" _awln_inter=0 _awln_try _awln_tries _awln_n
     [ -n "${_awln_image}" ] || _awln_image="${ZNH_APP_WORLDS_LINUX_IMAGE}"
     if [ "${_awln_dry}" -eq 1 ]; then
-        echo "[dry-run] Would: create the '${_awln_name}' distrobox from ${_awln_image} (systemd init enabled) and make it the linux world's box."
+        echo "[dry-run] Would: create the '${_awln_name}' distrobox from ${_awln_image} (systemd init) and make it the"
+        echo "           linux world's box. A name collision resolves by RENAME: interactively you are offered use-or-"
+        echo "           rename (the prompt loops until the name is free); non-interactively (--yes) the first free"
+        echo "           '<name>-2, -3, ...' variant is created and reported. A PLAIN podman container is never adopted."
         return 0
     fi
     # v124 Phase 0: creating a box is a SANDBOX-PROVISION (the engine class).
@@ -62569,17 +62603,100 @@ znh_app_worlds_linux_new() {
         "to create the '${_awln_name}' distrobox (the standard: systemd init, ${_awln_image}) and make it the linux world's box" \
         "Not confirmed (expected LINUXUSE); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive new requires --yes." || return 1
-    znh_app_worlds_linux_ensure_box "${_awln_name}" "${_awln_image}" || return 1
-    znh_app_worlds_state_set linux box "${_awln_name}"
+    znh_app_worlds_user_cmd
+    # The collision resolution (interactive only with a tty AND no --yes —
+    # the WebUI 'app-worlds-linux-new' action passes --yes with no name).
+    [ -t 0 ] && [ "${_awln_yes}" -ne 1 ] && _awln_inter=1
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_awln_name}" 2>/dev/null; then
+        _awln_final="${_awln_name}"
+    elif znh_app_worlds_box_is_distrobox "${_awln_name}"; then
+        _awln_kind="an existing distrobox"
+        if [ "${_awln_inter}" -eq 1 ]; then
+            echo ""
+            echo "  A distrobox named '${_awln_name}' already exists."
+            read -r -p "  Use the existing '${_awln_name}' as the linux world's box? [Y/n] : " _awln_ans || _awln_ans=""
+            case "${_awln_ans}" in
+                ""|[Yy]*)
+                    _awln_adopt=1
+                    _awln_final="${_awln_name}"
+                    ;;
+                *)
+                    : # fall through to the rename loop below
+                    ;;
+            esac
+        else
+            echo "[app-worlds] a distrobox named '${_awln_name}' already exists — NOT adopting it silently (non-interactive run)."
+        fi
+    else
+        _awln_kind="a PLAIN podman container (no distrobox label — not enterable)"
+        if [ "${_awln_inter}" -eq 1 ]; then
+            echo ""
+            echo "  A PLAIN podman container named '${_awln_name}' already exists — the linux world can never use it (not enterable)."
+        else
+            echo "[app-worlds] a PLAIN podman container named '${_awln_name}' already exists — NEVER adopted (not enterable; non-interactive run)."
+        fi
+    fi
+    # The RENAME resolution: interactive = the prompt loop until free;
+    # non-interactive (--yes / no tty) = the first free '<name>-<n>' suffix,
+    # clearly reported so the WebUI output shows the name chosen.
+    if [ -z "${_awln_final}" ]; then
+        if [ "${_awln_inter}" -eq 1 ]; then
+            _awln_tries=0
+            while [ "${_awln_tries}" -lt 5 ]; do
+                _awln_tries=$((_awln_tries + 1))
+                read -r -p "  A box named '${_awln_name}' already exists — enter a different name for the new box: " _awln_try || _awln_try=""
+                [ -n "${_awln_try}" ] || continue
+                case "${_awln_try}" in *[!A-Za-z0-9_.-]*) echo "  letters, digits, dots, underscores, dashes only."; continue ;; esac
+                if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_awln_try}" 2>/dev/null; then
+                    _awln_final="${_awln_try}"
+                    break
+                fi
+                echo "  '${_awln_try}' is taken too — try another name."
+            done
+            if [ -z "${_awln_final}" ]; then
+                log_error "[app-worlds] no usable name given — aborting (nothing was changed; the existing '${_awln_name}' was left alone)."
+                return 1
+            fi
+        else
+            _awln_n=1
+            while [ "${_awln_n}" -lt 99 ]; do
+                _awln_n=$((_awln_n + 1))
+                if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_awln_name}-${_awln_n}" 2>/dev/null; then
+                    _awln_final="${_awln_name}-${_awln_n}"
+                    break
+                fi
+            done
+            if [ -z "${_awln_final}" ]; then
+                log_error "[app-worlds] the name '${_awln_name}' is taken (${_awln_kind}) and no free '${_awln_name}-<n>' variant was found (up to -99) — remove the conflicting container (podman rm -f ${_awln_name}) or pass an explicit name: --app-worlds linux new <name>"
+                return 1
+            fi
+            echo "[app-worlds] the name '${_awln_name}' was already taken (${_awln_kind}) — creating '${_awln_final}' instead (the linux world's box is '${_awln_final}')."
+        fi
+    fi
+    if [ "${_awln_adopt}" -eq 1 ]; then
+        znh_app_worlds_state_set linux box "${_awln_final}"
+        if [ "$(znh_app_worlds_state_read linux box)" != "${_awln_final}" ]; then
+            log_error "[app-worlds] the box choice did not persist (the app-worlds state dir ${ZNH_APP_WORLDS_STATE_DIR} is root-owned) — re-run with sudo: sudo zypper-auto-helper --app-worlds linux use ${_awln_final}"
+            return 1
+        fi
+        znh_app_worlds_state_boxes_add "${_awln_final}"
+        echo "[app-worlds] the EXISTING distrobox '${_awln_final}' is now the linux world's box — nothing was created."
+        log_success "[app-worlds] the linux world's box is now the existing '${_awln_final}'."
+        update_status "SUCCESS: App Worlds linux box set (${_awln_final}, existing)"
+        return 0
+    fi
+    znh_app_worlds_linux_ensure_box "${_awln_final}" "${_awln_image}" || return 1
+    znh_app_worlds_state_set linux box "${_awln_final}"
     # v125.9 (live-caught): same verify as 'use' — never claim a switch the
     # state did not record (the root-owned state dir needs sudo).
-    if [ "$(znh_app_worlds_state_read linux box)" != "${_awln_name}" ]; then
-        log_error "[app-worlds] the box choice did not persist (the app-worlds state dir ${ZNH_APP_WORLDS_STATE_DIR} is root-owned) — re-run with sudo: sudo zypper-auto-helper --app-worlds linux new ${_awln_name}"
+    if [ "$(znh_app_worlds_state_read linux box)" != "${_awln_final}" ]; then
+        log_error "[app-worlds] the box choice did not persist (the app-worlds state dir ${ZNH_APP_WORLDS_STATE_DIR} is root-owned) — re-run with sudo: sudo zypper-auto-helper --app-worlds linux use ${_awln_final}"
         return 1
     fi
     znh_app_worlds_state_set linux image "${_awln_image}"
-    log_success "[app-worlds] the '${_awln_name}' distrobox is ready (systemd init) and is now the linux world's box."
-    update_status "SUCCESS: App Worlds linux box created (${_awln_name})"
+    echo "[app-worlds] the '${_awln_final}' distrobox is ready (systemd init) and is now the linux world's box."
+    log_success "[app-worlds] the '${_awln_final}' distrobox is ready (systemd init) and is now the linux world's box."
+    update_status "SUCCESS: App Worlds linux box created (${_awln_final})"
     return 0
 }
 
