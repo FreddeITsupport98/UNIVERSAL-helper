@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.16"
+ZNH_VERSION="122.17"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65033,6 +65033,55 @@ znh_app_worlds_winpodx_cmd() {
     return 0
 }
 
+znh_windows_remoteapp_python() {
+    # v122.17: prints the winpodx VENV python (the interpreter that can
+    # import winpodx.core.*) — the CLI exposes no verb for running an
+    # ARBITRARY exe as a RemoteApp window ('app run <name>' needs a
+    # discovered app; 'app run desktop' IGNORES its file argument — verified
+    # in the 0.13 source: the desktop branch never passes the file), but the
+    # core API launch_app(cfg, app_executable, file_path) does exactly that.
+    # Empty when no venv install exists (the caller falls back to desktop).
+    local _wpy_home _wpy_gen
+    for _wpy_home in "${SUDO_USER_HOME:-}" "${HOME:-}"; do
+        [ -n "${_wpy_home}" ] || continue
+        for _wpy_gen in winpodx winpods; do
+            if [ -x "${_wpy_home}/.local/bin/${_wpy_gen}-app/.venv/bin/python" ]; then
+                printf '%s' "${_wpy_home}/.local/bin/${_wpy_gen}-app/.venv/bin/python"
+                return 0
+            fi
+        done
+    done
+    printf '%s' ''
+    return 0
+}
+
+znh_windows_graphical_env() {
+    # v122.17: prints an 'env K=V K=V ...' PREFIX (trailing space) carrying
+    # the DESKTOP user's graphical session variables (DISPLAY /
+    # WAYLAND_DISPLAY / XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS /
+    # XAUTHORITY), read from a live session process's environment — so a
+    # root-dispatched RemoteApp launch (an xfreerdp window) lands on the
+    # REAL desktop instead of dying on a stripped sudo env. Empty output
+    # when nothing can be resolved (in-session runs don't need the prefix).
+    local _wge_user _wge_pid _wge_line _wge_out=""
+    _wge_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    [ -z "${_wge_user}" ] && _wge_user="${SUDO_USER:-}"
+    [ -n "${_wge_user}" ] || return 0
+    _wge_pid="$(pgrep -u "${_wge_user}" -n plasmashell 2>/dev/null || true)"
+    [ -z "${_wge_pid}" ] && _wge_pid="$(pgrep -u "${_wge_user}" -n kwin_wayland 2>/dev/null || true)"
+    [ -z "${_wge_pid}" ] && _wge_pid="$(pgrep -u "${_wge_user}" -n gnome-shell 2>/dev/null || true)"
+    [ -z "${_wge_pid}" ] && return 0
+    while IFS= read -r _wge_line; do
+        case "${_wge_line}" in
+            DISPLAY=*|WAYLAND_DISPLAY=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*|XAUTHORITY=*)
+                _wge_out="${_wge_out:+${_wge_out} }${_wge_line}"
+                ;;
+        esac
+    done < <(tr '\0' '\n' <"/proc/${_wge_pid}/environ" 2>/dev/null || true)
+    [ -n "${_wge_out}" ] && printf 'env %s ' "${_wge_out}"
+    return 0
+}
+
 znh_windows_ensure_rdp_user() {
     # v122.13 (the user's live report: 'Windows credentials are not
     # configured (empty username). Run winpodx setup ... or set one with
@@ -65817,7 +65866,9 @@ znh_app_worlds_windows_install_app() {
     # silent, per the user's ask) -> pod start+wait (with the KVM/VFIO
     # mutual exclusion DETECTED) -> stage into the SHARED home
     # (\\\\tsclient\\home — LIVE-VERIFIED) -> open the installer IN the guest
-    # via 'app run desktop <file>' (the verified verb shape) -> refresh
+    # as a SINGLE RemoteApp window (v122.17: winpodx core launch_app — the
+    # old 'app run desktop <file>' form ignored the file and opened the
+    # whole desktop) -> refresh
     # discovery -> the app lands in the X-AppWorlds-Windows menu category.
     local _ewia_f="$1" _ewia_dry="$2" _ewia_yes="$3"
     local _ewia_cmd _ewia_magic _ewia_kind _ewia_pstate _ewia_rel _ewia_staged _ewia_gpath _ewia_before _ewia_after
@@ -65930,14 +65981,40 @@ znh_app_worlds_windows_install_app() {
         esac
     fi
     _ewia_before="$(znh_app_worlds_windows_apps_feed | cut -f1 | sort | tr '\n' ' ' | sed 's/ *$//')"
-    # THE launch: open the installer IN the guest (a RemoteApp window you
-    # click through). 'app run desktop <file>' is the verified verb shape;
-    # if a winpodx build refuses the tsclient path, fall back to the PROVEN
-    # v121 form — open the desktop + tell the user exactly where the file is.
-    if ! env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" app run desktop "${_ewia_gpath}" </dev/null >/dev/null 2>&1; then
-        echo "[windows] could not auto-open the installer in the guest — opening the Windows desktop instead (the file is at ${_ewia_gpath})."
+    # THE launch (v122.17, the user's live report: 'it opens whole desktop
+    # via rdp'): a TRUE single-window RemoteApp of the INSTALLER ITSELF.
+    # winpodx's CLI has no verb for an arbitrary exe ('app run <name>' needs
+    # a DISCOVERED app; 'app run desktop <file>' IGNORES the file — the
+    # desktop branch never passes it), so the old call opened the whole
+    # desktop and the installer was never auto-opened. The core API
+    # launch_app(cfg, app_executable, file_path) takes the exe path
+    # directly and renders ONE native window (the RemoteApp design). Run
+    # through the winpodx venv python AS THE DESKTOP USER with the
+    # graphical session env; the PROVEN full-desktop form stays as the
+    # fallback chain (a winpodx build without the venv / a failed
+    # RemoteApp launch degrades honestly instead of dying).
+    _ewia_rapy="$(znh_windows_remoteapp_python)"
+    _ewia_ra_ok=0
+    if [ -n "${_ewia_rapy}" ]; then
+        rm -f /tmp/znh-win-ra.err 2>/dev/null || true
+        if env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} $(znh_windows_graphical_env)"${_ewia_rapy}" -c '
+import sys
+from winpodx.core.provisioner import ensure_ready
+from winpodx.core.rdp import launch_app
+cfg = ensure_ready()
+launch_app(cfg, sys.argv[1], None)
+' "${_ewia_gpath}" </dev/null >/dev/null 2>/tmp/znh-win-ra.err; then
+            _ewia_ra_ok=1
+        else
+            [ -s /tmp/znh-win-ra.err ] && log_warn "[windows] RemoteApp launch error: $(head -c 300 /tmp/znh-win-ra.err | tr '\n' ' ')"
+        fi
+    fi
+    if [ "${_ewia_ra_ok}" -eq 1 ]; then
+        echo "[windows] the installer opened as a single RemoteApp window — click through it; the app lands in your menu after the refresh."
+    else
+        echo "[windows] the single-window RemoteApp launch failed — opening the Windows desktop instead (the file is at ${_ewia_gpath})."
         if ! env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewia_cmd}" app run desktop </dev/null >/dev/null 2>&1; then
-            znh_win_install_fail E_RUN "winpodx could open neither the installer nor the desktop (RemoteApp launch failed)" "run: zypper-auto-helper --app-worlds windows doctor — then verify with: winpodx app run desktop"
+            znh_win_install_fail E_RUN "winpodx could open neither the installer (RemoteApp) nor the desktop" "run: zypper-auto-helper --app-worlds windows doctor — then verify with: winpodx app run desktop"
             return 1
         fi
         echo "[windows] the installer is waiting for you in the Windows desktop at ${_ewia_gpath} — run it, then: zypper-auto-helper --app-worlds windows pod refresh"
