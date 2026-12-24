@@ -15846,6 +15846,25 @@ generate_dashboard() {
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">State refreshes from the localhost API (127.0.0.1:8766) on every data cycle; installs/removes run via allowlisted quick actions with confirmation phrases (ANDROIDINSTALL / ANDROIDREMOVE / MACOSINSTALL / MACOSREMOVE).</div>
       </details>
 
+      <!-- Windows world (v121): WinPodX + dockur on Podman — real Windows, -->
+      <!-- RemoteApp native windows. JS-rendered from /api/app-worlds/windows. -->
+      <details id="windows-world-drawer" style="margin-top: 16px;">
+        <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ Windows World (WinPodX — real Windows in a container, Podman/KVM)</summary>
+        <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
+          REAL Windows (not Wine) in a Podman/KVM container via dockur — unattended ISO install (answer
+          files, no Windows-setup clicking) — and every Windows app as a NATIVE Linux window via
+          FreeRDP RemoteApp: real icons, WM_CLASS, pin/alt-tab, file associations, shared home,
+          clipboard, audio, printers. Apps land in your menu under the X-AppWorlds-Windows category.
+          Every dependency is auto-installed on first setup (Podman backend is forced; Docker is never
+          used). Honest limits: software GPU (no passthrough here — your VFIO VM stays the GPU-heavy
+          route, and both use KVM, so not both at once); ~30 GB disk; the Windows license is yours;
+          anti-VM apps belong in the VFIO VM. CLI: zypper-auto-helper --app-worlds windows
+          [status|setup|list|run <app>|desktop|pod …|doctor].
+        </div>
+        <div id="windows-world-status" style="margin-top: 10px; display:grid; gap: 8px;">(loading the Windows world state…)</div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the read-only /api/app-worlds/windows endpoint; Set-up/doctor run via allowlisted quick actions (WINSETUP phrase; ~7.5 GB first download). Launch apps from your KDE menu (the X-AppWorlds-Windows category) or: --app-worlds windows run &lt;app&gt;.</div>
+      </details>
+
       <!-- PM Bridge v2 (v119): detected containers — discovery + adoption. -->
       <!-- JS-rendered from /api/pm-bridge/discover (see _znhPmBridgeRender). -->
       <details id="pm-bridge-drawer" style="margin-top: 16px;">
@@ -36563,6 +36582,44 @@ generate_dashboard() {
             try { _znhPmBridgeFetch(); } catch (ePB1) {}
         });
     } catch (ePB2) {}
+    // ---- /api/app-worlds/windows (v121): the Windows world drawer. ----
+    var _znhWinWorldData = null;
+    function _znhWinWorldRender() {
+        var el = document.getElementById('windows-world-status');
+        if (!el) return;
+        var d = _znhWinWorldData || {};
+        var row = function(k, v) { return '<div style="padding:2px 0;">- <strong>' + k + '</strong>: ' + _znhAppWorldsEscape(String(v)) + '</div>'; };
+        var html = [];
+        html.push(row('engine', d.engine || 'winpodx+dockur (Podman/KVM)'));
+        html.push(row('KVM', d.kvm ? 'yes' : 'NO (enable VT-x/SVM in the BIOS)'));
+        html.push(row('podman / compose / freerdp', (d.podman ? 'yes' : 'no') + ' / ' + (d.compose ? 'yes' : 'no') + ' / ' + (d.freerdp ? 'yes' : 'no')));
+        html.push(row('winpodx', d.winpodx ? 'installed' : 'not installed (auto-installed by Set up Windows)'));
+        html.push(row('pod', d.pod || 'unknown'));
+        html.push(row('apps registered', d.apps || 0));
+        if (!d.winpodx) {
+            html.push('<div style="margin-top:8px;"><button class="cmd-btn" type="button" data-qa="windows-setup" data-qa-copy="sudo zypper-auto-helper --app-worlds windows setup 11 --yes" data-qa-danger="1" title="Auto-install every dependency + the UNATTENDED Windows install (Podman backend; WINSETUP confirmation; ~7.5 GB)"><span class="cmd-label">Set up Windows (unattended, Podman)</span><span class="cmd-desc">auto-deps + answer-file ISO • 5-10 min</span><div class="cmd-copy-feedback">Running…</div></button></div>');
+        }
+        html.push('<div style="margin-top:6px;"><button class="cmd-btn" type="button" data-qa="windows-doctor" data-qa-copy="sudo zypper-auto-helper --app-worlds windows doctor" title="Read-only winpodx health diagnostic"><span class="cmd-label">Windows doctor</span><span class="cmd-desc">read-only health checks</span><div class="cmd-copy-feedback">Running…</div></button></div>');
+        el.innerHTML = html.join('');
+    }
+    function _znhWinWorldFetch() {
+        var el = document.getElementById('windows-world-status');
+        if (!el) return;
+        if (typeof _api !== 'function') return;
+        _api('/api/app-worlds/windows').then(function(r) {
+            _znhWinWorldData = r || {};
+            _znhWinWorldRender();
+        }).catch(function(err) {
+            var msg = (err && err.message) ? err.message : 'API not reachable';
+            el.textContent = '(failed to load the Windows world state: ' + msg + ')';
+        });
+    }
+    try { _znhWinWorldFetch(); } catch (eWW0) {}
+    try {
+        window.addEventListener('znh-data-updated', function() {
+            try { _znhWinWorldFetch(); } catch (eWW1) {}
+        });
+    } catch (eWW2) {}
     function _znhAppWorldsFetch() {
         var el = document.getElementById('app-worlds-status');
         if (!el) return;
@@ -62495,6 +62552,12 @@ znh_app_registry_build() {
     mkdir -p "${_argb_dir}" 2>/dev/null || true
     _argb_tmp_fp="$(mktemp)"
     _argb_tmp_and="$(mktemp)"
+    _argb_tmp_win="$(mktemp)"
+    : >"${_argb_tmp_win}"
+    # v121: the Windows world feed (winpodx-discovered RemoteApp apps).
+    if [ -n "$(znh_app_worlds_winpodx_cmd)" ]; then
+        znh_app_worlds_windows_apps_feed >"${_argb_tmp_win}" 2>/dev/null || true
+    fi
     if command -v flatpak >/dev/null 2>&1; then
         env LC_ALL=C flatpak list --app --json >"${_argb_tmp_fp}" 2>/dev/null || printf '[]' >"${_argb_tmp_fp}"
     else
@@ -62515,6 +62578,7 @@ znh_app_registry_build() {
     ZNH_AW_REG_STATE="${ZNH_APP_WORLDS_STATE_FILE}" \
     ZNH_AW_REG_FLATPAK="${_argb_tmp_fp}" \
     ZNH_AW_REG_ANDROID="${_argb_tmp_and}" \
+    ZNH_AW_REG_WIN="${_argb_tmp_win}" \
     ZNH_AW_REG_OUT="${ZNH_APP_REGISTRY_FILE}" \
     ZNH_AW_REG_UPDATES="${ZNH_APP_WORLDS_FLATPAK_UPDATES}" \
     ZNH_AW_REG_PB_CANDS="$(znh_pm_bridge_registry_state_candidates | paste -sd: -)" \
@@ -62616,6 +62680,20 @@ for pm, rec in pb_pms.items():
             "origin": "pm-bridge " + str(pm), "box": str(rec.get("box", "")),
             "update_available": False, "isolation": "rootless podman (strong)",
         })
+# v121: the Windows world (winpodx RemoteApp apps, one per line "id\tname").
+try:
+    with open(os.environ.get("ZNH_AW_REG_WIN", ""), "r", encoding="utf-8") as fh:
+        for ln in fh:
+            parts = ln.rstrip("\n").split("\t", 1)
+            if parts and parts[0]:
+                apps.append({
+                    "world": "windows", "id": parts[0],
+                    "name": (parts[1] if len(parts) > 1 and parts[1] else parts[0]),
+                    "version": "", "origin": "winpodx (real Windows, Podman/KVM)",
+                    "update_available": False, "isolation": "real Windows VM (Podman/KVM) — heavy",
+                })
+except Exception:
+    pass
 out = {
     "module": "app-registry",
     "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -62815,12 +62893,12 @@ run_app_worlds_only() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             status) _aw_cmd="status" ;;
-            android|macos|linux|flatpak)
+            android|macos|linux|flatpak|windows)
                 [ -z "${_aw_world}" ] || { log_error "Only one world per invocation (got '$1' after '${_aw_world}')."; return 1; }
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal)
+            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal|setup|run|desktop|pod|doctor)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -62856,6 +62934,17 @@ run_app_worlds_only() {
                 # package) are collected here in order after the repo name.
                 if [ -z "${_aw_target}" ]; then
                     _aw_target="$1"
+                elif [ "${_aw_cmd}" = "run" ] || [ "${_aw_cmd}" = "pod" ]; then
+                    # v121: windows run <app> [file] / pod autostart on — the
+                    # extra positionals are collected like addrepo's (in order).
+                    if [ -z "${_aw_extra_key:-}" ]; then
+                        _aw_extra_key="$1"
+                    elif [ -z "${_aw_extra_line:-}" ]; then
+                        _aw_extra_line="$1"
+                    else
+                        log_error "Unknown option or extra target for --app-worlds: $1"
+                        return 1
+                    fi
                 elif [ "${_aw_cmd}" = "addrepo" ]; then
                     if [ -z "${_aw_extra_key:-}" ]; then
                         _aw_extra_key="$1"
@@ -63012,6 +63101,40 @@ run_app_worlds_only() {
         flatpak:list)
             env LC_ALL=C flatpak list --app 2>/dev/null || echo "(flatpak not available)"
             return 0
+            ;;
+        windows:status)
+            znh_app_worlds_windows_status "${_aw_json}"
+            return $?
+            ;;
+        windows:setup)
+            znh_app_worlds_windows_setup "${_aw_target:-11}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        windows:list)
+            znh_app_worlds_windows_list
+            return $?
+            ;;
+        windows:run)
+            [ -n "${_aw_target}" ] || { log_error "run needs an app name (or 'desktop'): --app-worlds windows run <app|desktop> [file]"; return 1; }
+            znh_app_worlds_windows_run "${_aw_target}" ${_aw_extra_key:+"${_aw_extra_key}"}
+            return $?
+            ;;
+        windows:desktop)
+            znh_app_worlds_windows_run desktop
+            return $?
+            ;;
+        windows:remove)
+            [ -n "${_aw_target}" ] || { log_error "remove needs an app name: --app-worlds windows remove <app>"; return 1; }
+            znh_app_worlds_windows_remove "${_aw_target}"
+            return $?
+            ;;
+        windows:pod)
+            znh_app_worlds_windows_pod ${_aw_target:+"${_aw_target}"} ${_aw_extra_key:+"${_aw_extra_key}"}
+            return $?
+            ;;
+        windows:doctor)
+            znh_app_worlds_windows_doctor
+            return $?
             ;;
         *)
             log_error "Unknown --app-worlds subcommand combination: ${_aw_world} ${_aw_cmd}"
@@ -63238,9 +63361,15 @@ znh_app_install_file() {
         || { log_error "'$(basename "${_iff_f}")' is not a supported package file (deb, rpm, arch pkg.tar.*, xbps, apk, AppImage, flatpakref, dmg)."; return 1; }
     _iff_gui=""
     [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null && [ ! -t 0 ] && [ -n "$(znh_gui_tool)" ] && _iff_gui="yes"
+    # v121 live-caught (2 fixes): (a) a --dry-run NEVER asks for consent — the
+    # v120 order ran the GUI dialog BEFORE the per-format dry-run guards, so
+    # with a real display every dry-run popped an actual kdialog and hung
+    # waiting for a click; (b) a dry-run also never FAILCHECKs for --yes (it
+    # changes nothing — the consent gate is for real installs only).
+    if [ "${_iff_dry}" -eq 1 ]; then _iff_gui=""; fi
     # consent: --yes everywhere; GUI dialog when from a file manager; the
     # normal phrase-gated CLI path when a tty is attached (delegate).
-    if [ "${_iff_yes}" -ne 1 ] && [ -z "${_iff_gui}" ]; then
+    if [ "${_iff_yes}" -ne 1 ] && [ "${_iff_dry}" -ne 1 ] && [ -z "${_iff_gui}" ]; then
         if [ -t 0 ]; then
             # tty + no --yes: the existing phrase-gated flow owns consent.
             run_app_command install "${_iff_f}"
@@ -63271,7 +63400,7 @@ znh_app_install_file() {
         android-apk) _iff_msg="${_iff_msg}\n\nTarget: Android (Waydroid — a running session is needed)." ;;
         flatpakref)  _iff_msg="${_iff_msg}\n\nTarget: Flatpak (the remote named inside the .flatpakref)." ;;
     esac
-    if [ "${_iff_yes}" -ne 1 ]; then
+    if [ "${_iff_yes}" -ne 1 ] && [ "${_iff_dry}" -ne 1 ]; then
         znh_gui_confirm "${_iff_msg}" || { log_info "Not confirmed — nothing was changed."; return 0; }
     fi
     case "${_iff_fmt}" in
@@ -63610,6 +63739,407 @@ run_fm_register_only() {
     return $?
 }
 
+# --- v121: the WINDOWS WORLD — WinPodX + dockur/windows on Podman. ---
+# --- Real Windows in a container (KVM), apps as native Linux windows via ---
+# --- FreeRDP RemoteApp, unattended ISO install (dockur answer files), ---
+# --- auto-.desktop registration (WinPodX) + the X-AppWorlds-Windows menu ---
+# --- category. FACTS VERIFIED ONLINE BEFORE CODING (2026-12-23): ---
+# ---   kernalix7/winpodx (MIT, v0.12.1): Podman is the DEFAULT backend ---
+# ---   ([pod] backend = "podman"; Docker exists but is never selected by ---
+# ---   this module); 'winpodx setup' is NON-INTERACTIVE auto setup; ---
+# ---   'app list'/'app run <name> [file]'/'app run desktop'/'app ---
+# ---   install-all'/'app refresh'; 'pod start/stop/status/wait-ready ---
+# ---   --logs'; 'doctor [--json|--quick|--fix]'; 'autostart on|off'; ---
+# ---   config at ~/.config/winpodx/winpodx.toml; the Fedora native ---
+# ---   package comes from the OBS home:Kernalix7 repo (better than the ---
+# ---   curl|bash one-liner — this module prefers the package and only ---
+# ---   falls back to the FETCHED+SANITY-CHECKED one-liner script, never ---
+# ---   piping curl straight into bash). dockur/windows: unattended ---
+# ---   answer-file install + auto ISO download, Podman+KVM. UNTESTED ---
+# ---   live end-to-end (the ~7.5GB ISO + 64G provision is user-initiated; ---
+# ---   machinery is fixture-proven). Fixture hook: ---
+# ---   ZNH_APP_WORLDS_WINPODX_BIN (never set in production). ---
+ZNH_APP_WORLDS_WINPODX_BIN="${ZNH_APP_WORLDS_WINPODX_BIN:-}"
+ZNH_APP_WORLDS_WINPODX_REPO="${ZNH_APP_WORLDS_WINPODX_REPO:-https://download.opensuse.org/repositories/home:/Kernalix7/Fedora_43/home:Kernalix7.repo}"
+ZNH_APP_WORLDS_WINPODX_INSTALLER="${ZNH_APP_WORLDS_WINPODX_INSTALLER:-https://raw.githubusercontent.com/kernalix7/winpodx/main/install.sh}"
+ZNH_AW_WIN_KVM=0; ZNH_AW_WIN_VIRT=0; ZNH_AW_WIN_PODMAN=0; ZNH_AW_WIN_COMPOSE=0; ZNH_AW_WIN_FREERDP=0; ZNH_AW_WIN_WINPODX=0
+
+znh_app_worlds_winpodx_cmd() {
+    # Prints the winpodx command (fixture hook first, then PATH); empty when
+    # not installed.
+    if [ -n "${ZNH_APP_WORLDS_WINPODX_BIN}" ] && [ -x "${ZNH_APP_WORLDS_WINPODX_BIN}" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_WINPODX_BIN}"
+        return 0
+    fi
+    if command -v winpodx >/dev/null 2>&1; then
+        command -v winpodx
+        return 0
+    fi
+    printf '%s' ''
+    return 0
+}
+
+znh_app_worlds_windows_caps() {
+    # The Windows-world capability probe (the P4 pattern): KVM reachable,
+    # CPU virt extensions, podman + a compose provider, FreeRDP 3+, winpodx.
+    ZNH_AW_WIN_KVM=0; ZNH_AW_WIN_VIRT=0; ZNH_AW_WIN_PODMAN=0; ZNH_AW_WIN_COMPOSE=0; ZNH_AW_WIN_FREERDP=0; ZNH_AW_WIN_WINPODX=0
+    [ -e /dev/kvm ] && ZNH_AW_WIN_KVM=1
+    env LC_ALL=C lscpu 2>/dev/null | grep -qiE 'virtualization.*(vt-x|amd-v)' && ZNH_AW_WIN_VIRT=1
+    command -v podman >/dev/null 2>&1 && ZNH_AW_WIN_PODMAN=1
+    { command -v podman-compose >/dev/null 2>&1 || podman compose version >/dev/null 2>&1; } && ZNH_AW_WIN_COMPOSE=1
+    { command -v xfreerdp >/dev/null 2>&1 || command -v xfreerdp3 >/dev/null 2>&1 || command -v wlfreerdp >/dev/null 2>&1; } && ZNH_AW_WIN_FREERDP=1
+    [ -n "$(znh_app_worlds_winpodx_cmd)" ] && ZNH_AW_WIN_WINPODX=1
+    return 0
+}
+
+znh_app_worlds_ensure_engine_windows() {
+    # Args: <yes> — v121 provision-on-first-use for the Windows world:
+    # EVERY dependency is auto-installed (ONE ENGINEINSTALL confirm,
+    # remembered): podman-compose + FreeRDP via the system PM, WinPodX via
+    # the Fedora OBS package (repo added + dnf install; on non-RPM distros
+    # the one-liner is FETCHED + sanity-checked + run — never curl|bash
+    # blind), the kvm group for the desktop user (relogin warned). Podman
+    # is FORCED (backend=podman written before setup); Docker is never
+    # selected even when present.
+    local _ew_yes="$1" _ew_inter _ew_c _ew_need="" _ew_user _ew_bin _ew_tmp
+    znh_app_worlds_windows_caps
+    [ "${ZNH_AW_WIN_KVM}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }KVM (/dev/kvm — enable VT-x/SVM in the BIOS)"
+    [ "${ZNH_AW_WIN_VIRT}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }CPU virtualization extensions"
+    [ "${ZNH_AW_WIN_COMPOSE}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }podman-compose"
+    [ "${ZNH_AW_WIN_FREERDP}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }freerdp"
+    [ "${ZNH_AW_WIN_WINPODX}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }winpodx"
+    [ -z "${_ew_need}" ] && return 0
+    echo ""
+    echo "The Windows world needs: ${_ew_need}"
+    echo "  Real Windows in a Podman/KVM container (WinPodX + dockur) — every dependency is installed"
+    echo "  for you (Podman backend, never Docker); the first provision downloads ~7.5 GB of Windows"
+    echo "  ISO + needs ~30 GB disk and takes 5-10 minutes. Licensing is yours."
+    if [ "${ZNH_AW_WIN_KVM}" -ne 1 ] || [ "${ZNH_AW_WIN_VIRT}" -ne 1 ]; then
+        log_error "[windows] hardware virtualization is not available — enable VT-x/SVM in your firmware/BIOS first (nothing the helper can fix)."
+        return 1
+    fi
+    if [ "${ZNH_APP_WORLDS_ENGINE_CONSENT:-0}" -eq 1 ]; then
+        log_info "[windows] engine consent already given by the wizard — proceeding."
+    else
+        _ew_inter=1
+        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ew_inter=0; fi
+        if [ "${_ew_inter}" -eq 1 ]; then
+            read -r -p "Type ENGINEINSTALL to install the Windows-world dependencies now: " _ew_c || true
+            echo ""
+            [ "${_ew_c}" = "ENGINEINSTALL" ] || { log_info "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed."; return 1; }
+        else
+            [ "${_ew_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes."; return 1; }
+        fi
+    fi
+    znh_app_worlds_need_root "install the Windows-world dependencies" || return 1
+    # host deps via the system PM (podman itself is the linux-world engine)
+    if [ "${ZNH_AW_WIN_COMPOSE}" -ne 1 ]; then
+        znh_install_package_via_system_pm "$(znh_resolve_package_name "podman-compose")" \
+            || log_warn "[windows] could not install podman-compose via ${SYSTEM_PKG_MANAGER} — WinPodX's setup will name the exact package."
+    fi
+    if [ "${ZNH_AW_WIN_FREERDP}" -ne 1 ]; then
+        znh_install_package_via_system_pm "$(znh_resolve_package_name "freerdp")" \
+            || log_warn "[windows] could not install FreeRDP via ${SYSTEM_PKG_MANAGER} — WinPodX's setup will name the exact package."
+    fi
+    # KVM access for the desktop user (relogin needed — said out loud).
+    _ew_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    if [ -n "${_ew_user}" ] && getent group kvm >/dev/null 2>&1 \
+       && ! id -nG "${_ew_user}" 2>/dev/null | tr ' ' '\n' | grep -qx kvm; then
+        execute_guarded "Add ${_ew_user} to the kvm group" usermod -aG kvm "${_ew_user}" || true
+        log_warn "[windows] '${_ew_user}' was added to the kvm group — LOG OUT AND BACK IN once for it to apply (before the first Windows boot)."
+    fi
+    # WinPodX itself: prefer the native package (Fedora: OBS repo + dnf);
+    # non-RPM distros: FETCH the one-liner, sanity-check it (shebang +
+    # bash -n + a plausible size — the --my-tools pattern), THEN run it as
+    # the desktop user. Never pipe curl straight into bash.
+    if [ "${ZNH_AW_WIN_WINPODX}" -ne 1 ]; then
+        case "${SYSTEM_PKG_MANAGER}" in
+            dnf|zypper)
+                if [ "${SYSTEM_PKG_MANAGER}" = "dnf" ]; then
+                    execute_guarded "Add the WinPodX OBS repo" dnf config-manager addrepo --from-repofile="${ZNH_APP_WORLDS_WINPODX_REPO}" || true
+                else
+                    execute_guarded "Add the WinPodX OBS repo" zypper addrepo "${ZNH_APP_WORLDS_WINPODX_REPO}" || true
+                fi
+                if znh_install_package_via_system_pm winpodx; then
+                    log_success "[windows] winpodx installed from the native package."
+                else
+                    log_warn "[windows] the native winpodx package failed — falling back to the sanity-checked upstream installer."
+                    znh_app_worlds_winpodx_install_script
+                fi
+                ;;
+            *)
+                znh_app_worlds_winpodx_install_script
+                ;;
+        esac
+    fi
+    znh_app_worlds_windows_caps
+    [ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] || { log_error "[windows] winpodx is still not available — see the messages above."; return 1; }
+    # FORCE the Podman backend (config exists or not — set after setup too).
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_winpodx_cmd)" config set pod.backend podman >/dev/null 2>&1 || true
+    log_success "[windows] engine ready (Podman backend; Docker is never used)."
+    update_status "SUCCESS: windows engine provisioned"
+    return 0
+}
+
+znh_app_worlds_winpodx_install_script() {
+    # The upstream one-liner, done SAFELY: fetch to a temp file, sanity-check
+    # (shebang, bash -n, plausible size), then run as the desktop user.
+    local _ewis_tmp _ewis_bin
+    command -v curl >/dev/null 2>&1 || { log_error "[windows] curl is needed for the winpodx installer."; return 1; }
+    _ewis_tmp="$(mktemp)"
+    if ! curl -fsSL --max-time 60 "${ZNH_APP_WORLDS_WINPODX_INSTALLER}" -o "${_ewis_tmp}" 2>/dev/null; then
+        rm -f -- "${_ewis_tmp}" 2>/dev/null || true
+        log_error "[windows] could not fetch the winpodx installer."
+        return 1
+    fi
+    if ! head -n 1 "${_ewis_tmp}" | grep -q '^#!.*/bin/bash' \
+       || ! bash -n "${_ewis_tmp}" 2>/dev/null \
+       || [ "$(wc -c <"${_ewis_tmp}")" -lt 2000 ]; then
+        rm -f -- "${_ewis_tmp}" 2>/dev/null || true
+        log_error "[windows] the fetched winpodx installer failed the sanity check — NOT run (fetch again or use the native package)."
+        return 1
+    fi
+    znh_app_worlds_user_cmd
+    _ewis_bin="$(znh_app_worlds_winpodx_cmd)"
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} bash "${_ewis_tmp}"
+    local _ewis_rc=$?
+    rm -f -- "${_ewis_tmp}" 2>/dev/null || true
+    return "${_ewis_rc}"
+}
+
+znh_app_worlds_windows_status() {
+    # Args: <json 0|1> — read-only: engine caps + pod state + app count.
+    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n
+    znh_app_worlds_windows_caps
+    _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
+    _ews_pod="(winpodx not installed)"
+    _ews_apps=""
+    if [ -n "${_ews_cmd}" ]; then
+        znh_app_worlds_user_cmd
+        _ews_pod="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status 2>/dev/null | head -n 2 | tr '\n' ' ' || true)"
+        _ews_apps="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" app list 2>/dev/null || true)"
+    fi
+    _ews_n="$(printf '%s\n' "${_ews_apps}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
+    [ -n "${_ews_apps}" ] || _ews_n=0
+    if [ "${_ews_json}" -eq 1 ]; then
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s}\n' \
+            "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
+            "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
+            "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
+            "$([ "${ZNH_AW_WIN_COMPOSE}" -eq 1 ] && printf true || printf false)" \
+            "$([ "${ZNH_AW_WIN_FREERDP}" -eq 1 ] && printf true || printf false)" \
+            "$([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf true || printf false)" \
+            "$(printf '%s' "${_ews_pod}" | sed 's/"/\\\"/g')" "${_ews_n}"
+        return 0
+    fi
+    echo ""
+    echo "App Worlds — Windows (WinPodX + dockur on Podman; real Windows, FreeRDP RemoteApp)"
+    echo "==============================================================================="
+    echo "  KVM: $([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'NO (BIOS VT-x/SVM)')   CPU virt: $([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')   podman: $([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')"
+    echo "  compose: $([ "${ZNH_AW_WIN_COMPOSE}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')   freerdp: $([ "${ZNH_AW_WIN_FREERDP}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')   winpodx: $([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf '%s' 'installed' || printf '%s' 'NOT installed')"
+    echo "  pod: ${_ews_pod:-unknown}"
+    echo "  apps registered: ${_ews_n}"
+    echo ""
+    echo "  Set up (auto-deps + UNATTENDED Windows install, Podman): zypper-auto-helper --app-worlds windows setup --yes"
+    echo "  Full Windows desktop on demand: --app-worlds windows desktop"
+    return 0
+}
+
+znh_app_worlds_windows_setup() {
+    # Args: <version> <dry> <yes> — the unattended provision: engine deps
+    # auto-installed (§ensure), Podman forced, then 'winpodx setup' (the
+    # verified NON-INTERACTIVE auto setup: config + container + wait-ready
+    # + discovery + desktop entries; dockur downloads the ISO and installs
+    # Windows with answer files — NO human at Windows setup).
+    local _ewsu_ver="${1:-11}" _ewsu_dry="$2" _ewsu_yes="$3" _ewsu_cmd _ewsu_inter _ewsu_c
+    if [ "${_ewsu_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: install every dependency (podman-compose, freerdp, winpodx via the native package), force backend=podman,"
+        echo "           then run 'winpodx setup' — the UNATTENDED Windows ${_ewsu_ver} install (dockur answer-file + auto ISO download,"
+        echo "           ~7.5 GB, 5-10 min, no GUI interaction) + app discovery + .desktop registration."
+        return 0
+    fi
+    znh_app_worlds_ensure_engine_windows "${_ewsu_yes}" || return 1
+    _ewsu_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewsu_cmd}" ] || { log_error "[windows] winpodx is not available."; return 1; }
+    echo ""
+    echo "Windows world — unattended provision (WinPodX + dockur, Podman backend, Windows ${_ewsu_ver})"
+    echo "  The ISO is downloaded and Windows installs itself (answer file) — no GUI interaction needed."
+    echo "  Watch progress in another terminal with: $(basename "${_ewsu_cmd}") pod wait-ready --logs"
+    _ewsu_inter=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ewsu_inter=0; fi
+    if [ "${_ewsu_inter}" -eq 1 ]; then
+        read -r -p "Type WINSETUP to start the unattended Windows provision now: " _ewsu_c || true
+        echo ""
+        [ "${_ewsu_c}" = "WINSETUP" ] || { log_info "Not confirmed (expected WINSETUP); aborting. Nothing was changed."; return 1; }
+    else
+        [ "${_ewsu_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive windows setup requires --yes."; return 1; }
+    fi
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ver}" >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.backend podman >/dev/null 2>&1 || true
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" setup; then
+        znh_app_worlds_windows_menu_hygiene
+        znh_app_registry_build
+        log_success "[windows] provisioned — Windows apps are in your menu (the X-AppWorlds-Windows category)."
+        update_status "SUCCESS: windows world provisioned"
+        return 0
+    fi
+    log_error "[windows] the winpodx setup failed — run '$(basename "${_ewsu_cmd}") doctor' for the exact cause."
+    update_status "FAILED: windows world setup"
+    return 1
+}
+
+znh_app_worlds_windows_list() {
+    local _ewl_cmd _ewl_out
+    _ewl_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewl_cmd}" ] || { echo "(winpodx not installed — run: --app-worlds windows setup)"; return 0; }
+    znh_app_worlds_user_cmd
+    _ewl_out="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewl_cmd}" app list 2>/dev/null || true)"
+    echo ""
+    echo "Windows world — apps (WinPodX RemoteApp)"
+    echo "========================================="
+    if [ -z "${_ewl_out}" ]; then
+        echo "  (no apps discovered yet — run: --app-worlds windows setup, or refresh after installing apps in Windows)"
+    else
+        printf '%s\n' "${_ewl_out}" | sed 's/^/  /'
+    fi
+    return 0
+}
+
+znh_app_worlds_windows_run() {
+    # Args: <app|desktop> [file] — launch via RemoteApp. WinPodX auto-
+    # provisions on first run (verified zero-config behavior) — no forced
+    # engine pass here (that would demand root for a pure user launch).
+    local _ewr_app="$1"; shift || true
+    local _ewr_cmd
+    _ewr_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewr_cmd}" ] || { log_error "[windows] winpodx is not installed — run: zypper-auto-helper --app-worlds windows setup"; return 1; }
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" app run "${_ewr_app}" "$@"
+    return $?
+}
+
+znh_app_worlds_windows_remove() {
+    # Args: <app> — honest: winpodx rebuilds its entries on refresh; the
+    # removal here removes the registered .desktop (the Windows app itself
+    # uninstalls inside Windows, or stays for a later refresh).
+    local _ewrm_app="$1" _ewrm_f
+    _ewrm_f="$(znh_app_worlds_apps_dir)/${_ewrm_app}.desktop"
+    if [ -f "${_ewrm_f}" ]; then
+        rm -f -- "${_ewrm_f}" 2>/dev/null || true
+        log_success "[windows] the '${_ewrm_app}' launcher removed (the app itself uninstalls inside Windows; a refresh re-adds it if still installed)."
+    else
+        log_info "[windows] no '${_ewrm_app}' launcher found — refresh the list with: --app-worlds windows pod refresh"
+    fi
+    return 0
+}
+
+znh_app_worlds_windows_pod() {
+    # Args: <start|stop|status|autostart on|off|refresh|wait-ready> — pod
+    # lifecycle via the verified winpodx verbs (autostart = login warm-up).
+    local _ewp_cmd
+    _ewp_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewp_cmd}" ] || { log_error "[windows] winpodx is not installed — run: --app-worlds windows setup."; return 1; }
+    znh_app_worlds_user_cmd
+    case "${1:-status}" in
+        start|stop|status|wait-ready) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" ;;
+        autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" ;;
+        refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
+        *) log_error "pod actions: start|stop|status|wait-ready|autostart on|off|refresh"; return 1 ;;
+    esac
+    return $?
+}
+
+znh_app_worlds_windows_doctor() {
+    local _ewd_cmd
+    _ewd_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewd_cmd}" ] || { log_error "[windows] winpodx is not installed — run: --app-worlds windows setup."; return 1; }
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewd_cmd}" doctor
+    return $?
+}
+
+znh_app_worlds_windows_menu_hygiene() {
+    # Tag every winpodx-written launcher with the X-AppWorlds + the DEDICATED
+    # X-AppWorlds-Windows categories (its own KDE menu group + the unified
+    # App Worlds view). Identified by Exec containing winpodx (verified:
+    # WinPodX writes the launchers itself).
+    local _ewmh_dir _ewmh_f _ewmh_n=0
+    _ewmh_dir="$(znh_app_worlds_apps_dir)"
+    [ -d "${_ewmh_dir}" ] || return 0
+    for _ewmh_f in "${_ewmh_dir}"/*.desktop; do
+        [ -f "${_ewmh_f}" ] || continue
+        grep -q 'Exec=.*winpodx' "${_ewmh_f}" 2>/dev/null || continue
+        if ! grep -q 'X-AppWorlds-Windows' "${_ewmh_f}" 2>/dev/null; then
+            if grep -q '^Categories=' "${_ewmh_f}" 2>/dev/null; then
+                sed -i 's/^Categories=\(.*\)$/Categories=\1X-AppWorlds;X-AppWorlds-Windows;/' "${_ewmh_f}" 2>/dev/null || true
+            else
+                printf 'Categories=X-AppWorlds;X-AppWorlds-Windows;\n' >>"${_ewmh_f}"
+            fi
+            _ewmh_n=$((_ewmh_n + 1))
+        fi
+    done
+    [ "${_ewmh_n}" -eq 0 ] || log_info "[windows] ${_ewmh_n} launcher(s) tagged with the X-AppWorlds-Windows category."
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "${_ewmh_dir}" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+znh_app_worlds_windows_apps_feed() {
+    # Prints "id<TAB>name" lines for every discovered Windows app (the
+    # registry feed; the fixture shim defines the parseable format).
+    local _ewaf_cmd _ewaf_line _ewaf_name
+    _ewaf_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewaf_cmd}" ] || return 0
+    znh_app_worlds_user_cmd
+    while IFS= read -r _ewaf_line; do
+        [ -n "${_ewaf_line}" ] || continue
+        case "${_ewaf_line}" in *'not installed'*|*'no apps'*) continue ;; esac
+        _ewaf_name="$(printf '%s' "${_ewaf_line}" | sed 's/^[[:space:]*-]*[[:space:]]*//' | awk '{print $1}')"
+        [ -n "${_ewaf_name}" ] || continue
+        printf '%s\t%s\n' "${_ewaf_name}" "$(printf '%s' "${_ewaf_line}" | sed 's/^[[:space:]*-]*[[:space:]]*//' | cut -c1-40)"
+    done < <(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewaf_cmd}" app list 2>/dev/null || true)
+    return 0
+}
+
+znh_app_worlds_windows_install_app() {
+    # Args: <file.exe|file.msi> <dry> <yes> — install a Windows package into
+    # the pod. HONEST model (verified CLI has no guest-exec verb): the file
+    # is staged into the SHARED home (\\tsclient\home — mounted in Windows),
+    # the user runs it in the full desktop (silent switches are
+    # vendor-specific), then 'app refresh' re-discovers + registers the app.
+    # GUI-consented via the v120 front when invoked from a file manager.
+    local _ewia_f="$1" _ewia_dry="$2" _ewia_yes="$3" _ewia_inter _ewia_c
+    [ -f "${_ewia_f}" ] || { log_error "no such file: ${_ewia_f}"; return 1; }
+    if [ "${_ewia_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: stage $(basename "${_ewia_f}") into your SHARED home (visible in Windows as \\\\tsclient\\home),"
+        echo "           open the full Windows desktop to run it (silent switches are vendor-specific), then refresh the app list."
+        return 0
+    fi
+    znh_app_worlds_ensure_engine_windows "${_ewia_yes}" || return 1
+    _ewia_inter=1
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ewia_inter=0; fi
+    if [ "${_ewia_inter}" -eq 1 ]; then
+        read -r -p "Type WININSTALL to stage $(basename "${_ewia_f}") for the Windows world: " _ewia_c || true
+        echo ""
+        [ "${_ewia_c}" = "WININSTALL" ] || { log_info "Not confirmed (expected WININSTALL); aborting."; return 1; }
+    else
+        [ "${_ewia_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive windows install requires --yes."; return 1; }
+    fi
+    # The home is shared both ways (verified: \\tsclient\\home) — stage beside
+    # the original so Windows sees it without any copy the user must find.
+    local _ewia_base
+    _ewia_base="$(basename "${_ewia_f}")"
+    cp -- "${_ewia_f}" "${HOME:-/tmp}/" 2>/dev/null || true
+    log_success "[windows] '${_ewia_base}' staged in your home — in Windows it is at \\\\tsclient\\home\\${_ewia_base}."
+    znh_app_worlds_windows_run desktop
+    log_info "[windows] run the installer in the Windows desktop (many support silent switches, e.g. /S /verysilent /qn), then: zypper-auto-helper --app-worlds windows pod refresh"
+    znh_notify_desktop "Windows world" "$(basename "${_ewia_f}") staged — run it in the Windows desktop, then refresh the app list." normal
+    return 0
+}
+
 run_app_command() {
     # v113 Phase 5: the unified FlowOS-style verb. THIN ROUTER ONLY —
     # artifact detection + dispatch to the owning world + one consistent
@@ -63848,13 +64378,12 @@ run_app_command() {
                     return 1
                     ;;
                 *.exe|*.EXE|*.msi|*.MSI)
-                    echo ""
-                    echo "Windows apps (.exe/.msi) are not yet automated in this helper version."
-                    echo "  Light apps: install Bottles (flatpak install flathub com.usebottles.bottles) and run the installer in a bottle —"
-                    echo "              Bottles' per-program menu can add the KDE entry ('Add Desktop Entry', or bottles-cli programs -b <bottle>)."
-                    echo "  Heavy/GPU apps: your VFIO Windows VM (RX 9070 passthrough + Looking Glass) is the stronger route — the module"
-                    echo "              only reports it (--app-worlds windows vm is planned)."
-                    return 1
+                    # v121: the Windows world — real Windows in a Podman/KVM
+                    # container, RemoteApp native windows (replaces the old
+                    # Bottles/VFIO guidance stub; the VFIO VM stays the
+                    # GPU-heavy route — both use KVM, not at the same time).
+                    znh_app_worlds_windows_install_app "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
                     ;;
                 *.dmg)
                     echo ""
@@ -63948,6 +64477,12 @@ run_app_command() {
                     echo "The macos world is the Darling layer itself — remove it with:"
                     echo "  sudo zypper-auto-helper --app-worlds macos remove"
                     return 0
+                    ;;
+                windows)
+                    # v121: remove the registered launcher (the app itself
+                    # uninstalls inside Windows).
+                    znh_app_worlds_windows_remove "${_ap_id}"
+                    return $?
                     ;;
                 *)
                     log_error "Unknown world '${_ap_world}' in the registry."
@@ -64497,6 +65032,8 @@ znh_app_worlds_capabilities() {
         [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] && ZNH_AW_CAP_WAYDROID_INIT=1
     fi
     [ -n "$(znh_app_worlds_darling_cmd)" ] && ZNH_AW_CAP_DARLING=1
+    # v121: the Windows world caps (the dedicated probe reuses these).
+    znh_app_worlds_windows_caps
     ZNH_AW_CAP_SPACE_MB="$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}' || true)"
     return 0
 }
@@ -67247,6 +67784,18 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          loginctl session and delivers to each session bus; engine"
     echo "                          installs also tag exported launchers with the X-AppWorlds"
     echo "                          menu category + Electron StartupWMClass (P10)."
+    echo "  --app-worlds windows [status|setup|list|run|desktop|remove|pod|doctor]"
+    echo "                          v121 THE WINDOWS WORLD: REAL Windows in a Podman/KVM container (WinPodX +"
+    echo "                          dockur; Podman is FORCED — Docker never used), unattended ISO install (answer"
+    echo "                          files — no Windows-setup clicking), every Windows app as a NATIVE Linux window"
+    echo "                          (FreeRDP RemoteApp: real icons, WM_CLASS, file associations) in its own"
+    echo "                          X-AppWorlds-Windows menu category. 'setup --yes' auto-installs EVERY"
+    echo "                          dependency (podman-compose, FreeRDP, WinPodX from its native package, the"
+    echo "                          kvm group) then runs the unattended provision (~7.5 GB ISO, 5-10 min; the"
+    echo "                          license is yours). '.exe/.msi' via 'app install' stages into the shared home"
+    echo "                          (winpodx shares it as tsclient-home) + opens the desktop to run it (silent"
+    echo "                          switches are vendor-specific), then 'pod refresh' re-registers the app."
+    echo "                          GPU-heavy Windows stays on your VFIO VM (both use KVM — not both at once)."
     echo "  --pm-bridge detect    THE UNIVERSAL PACKAGE-MANAGER BRIDGE: type 'apt install x', 'pacman -S y',"
     echo "                          'apk add z' or 'zypper in w' DIRECTLY on the Fedora host and it runs"
     echo "                          inside the distrobox that provides that PM (never shadowing the"
@@ -72647,7 +73196,9 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --my-tools' -f -a
 ${MT_FISH_EDITIONS_BLOCK}
 
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak check heal --apply-waydroid"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows check heal setup run desktop pod doctor --apply-waydroid"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup list run desktop remove pod doctor --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from pod' -f -a "start stop status wait-ready autostart refresh"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android' -f -a "status install remove apk --image --purge-data --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from macos' -f -a "status check install update remove --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from linux' -f -a "status install remove list boxes destroy addrepo delrepo update --box --dry-run --yes --json"
@@ -81531,6 +82082,31 @@ def _quick_action_table() -> dict:
             "phrase": "PMBRIDGE",
             "explain": "Remove every PM bridge shim (both the system-wide /usr/local/bin copies and the per-user fallback) + the PATH snippets. The boxes and their installed apps are KEPT. PMBRIDGE confirmation.",
         },
+        "windows-status": {
+            "title": "Windows world: status (read-only)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "status"],
+            "timeout_s": 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Read-only Windows-world status: KVM/virt/podman/compose/freerdp/winpodx capability probes, the pod state, and the discovered-app count.",
+        },
+        "windows-doctor": {
+            "title": "Windows world: doctor (read-only)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "doctor"],
+            "timeout_s": 120,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Read-only winpodx health diagnostic: deps, compose provider, pod, host ports, RDP, agent, disk, config — with per-check fix hints.",
+        },
+        "windows-setup": {
+            "title": "Windows world: set up Windows (unattended, Podman)",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "setup", "11", "--yes"],
+            "timeout_s": 60 * 60,
+            "needs_confirm": True,
+            "phrase": "WINSETUP",
+            "explain": "Install EVERY dependency automatically (podman-compose, FreeRDP, WinPodX from its native package), force the Podman backend (never Docker), then run the UNATTENDED Windows 11 install — dockur downloads the ISO and applies its answer file, no human at Windows setup — plus app discovery and .desktop registration into the X-AppWorlds-Windows menu category. First provision downloads ~7.5 GB and takes 5-10 minutes; the Windows license is yours. WINSETUP confirmation.",
+            "warning": "Real Windows is heavy: ~30 GB disk, 4-8 GB RAM for the VM, and KVM. Do not run the GPU-passthrough VM heavily at the same time (both use KVM).",
+        },
         "pm-bridge-discover": {
             "title": "PM bridge: container discovery (read-only)",
             "cmd": [HELPER_BIN, "--pm-bridge", "discover"],
@@ -85439,6 +86015,29 @@ class Handler(BaseHTTPRequestHandler):
         # --- read-only 'app list --json' (rebuilds the registry from every
         # --- live source: flatpak list, the Android .desktop launchers, the
         # --- linux/mac state) and returns it as JSON for the WebUI drawer.
+        if path == "/api/app-worlds/windows":
+            # v121: read-only Windows-world status for the WebUI drawer.
+            rc, out = _run_cmd(
+                [HELPER_BIN, "--app-worlds", "windows", "status", "--json"],
+                timeout_s=60,
+                log=getattr(self.server, "_znh_log", None),
+            )
+            data = None
+            if rc == 0 and out:
+                for ln in (out or "").splitlines():
+                    s = ln.strip()
+                    if s.startswith("{"):
+                        try:
+                            cand = json.loads(s)
+                            if isinstance(cand, dict) and cand.get("world") == "windows":
+                                data = cand
+                                break
+                        except Exception:
+                            continue
+            if data is None:
+                return _json_response(self, 502, {"error": "windows status failed", "rc": rc}, origin)
+            return _json_response(self, 200, data, origin)
+
         if path == "/api/pm-bridge/discover":
             # v119 Part B7: read-only container discovery for the WebUI drawer
             # (the same one-line JSON the quick-action generator consumes).
