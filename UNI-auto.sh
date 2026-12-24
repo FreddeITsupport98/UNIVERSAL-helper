@@ -62280,14 +62280,20 @@ znh_app_worlds_linux_ensure_box() {
         return 0
     fi
     if znh_app_worlds_fixture_mode; then
-        log_info "[app-worlds][fixture] would run: distrobox create --yes --name ${_aweb_box} --image ${_aweb_image}"
+        log_info "[app-worlds][fixture] would run: distrobox create --yes --init --name ${_aweb_box} --image ${_aweb_image}"
         return 0
     fi
-    log_info "[app-worlds] creating the '${_aweb_box}' distrobox from ${_aweb_image} (the first run downloads the image — slow)..."
+    log_info "[app-worlds] creating the '${_aweb_box}' distrobox from ${_aweb_image} with SYSTEMD INIT enabled (the first run downloads the image — slow)..."
     update_status "Creating the ${_aweb_box} distrobox..."
+    # v124.7 (the user's ask): every NEW box gets systemd as PID 1 (--init,
+    # live-verified flag) — services + systemd session units work inside the
+    # box, matching the zero-input direction. init cannot be toggled after
+    # creation, so EXISTING boxes keep their original setup; a rebuild via
+    # '--pm-bridge box <pm> recreate' / 'linux destroy' + re-create picks
+    # this up.
     # v124 Phase 5: one retry with backoff on the create (the image pull is
     # the transient-failure point — a network blip should never bounce here).
-    if ! znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes --name "${_aweb_box}" --image "${_aweb_image}"; then
+    if ! znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes --init --name "${_aweb_box}" --image "${_aweb_image}"; then
         # v124.1 (the suggestion round): a failed create can leave a HALF-BUILT
         # container that the next attempt would then treat as 'exists' — clean
         # it up best-effort so the retry/next run starts from zero.
@@ -65401,8 +65407,9 @@ PYAI
             cat >"${_awim_ini}" <<EOF
 # Managed by zypper-auto-helper app import (declarative box rebuild).
 [${ZNH_APP_WORLDS_LINUX_BOX}]
-image=${_awim_img}${_awim_pkgs:+
-additional_packages="${_awim_pkgs% }"}
+image=${_awim_img}
+init=true
+${_awim_pkgs:+additional_packages="${_awim_pkgs% }"}
 EOF
             log_info "[app] declarative box rebuild via distrobox-assemble (${_awim_ini})..."
             # NOTE: distrobox-assemble takes NO --yes flag (verified live:
@@ -69197,7 +69204,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "  --pm-bridge enable [pm|all]   Generate the host shims (default: every foreign default PM)"
     echo "                          + wire PATH (managed fish/bash/zsh snippets, reversible); boxes"
     echo "                          are created on FIRST USE (one PMBRIDGE confirm each, remembered)."
-    echo "                          'disable [pm|all]' removes the shims (boxes + apps KEPT)."
+    echo "                          'disable [pm|all]' removes the shims (boxes + apps KEPT). Every NEW box the"
+    echo "                          helper creates gets systemd init (--init) as the default."
     echo "  --pm-bridge run <pm> -- <args>  The dispatcher the shims exec (in-box sudo <pm>, tty"
     echo "                          passthrough, post-install export + hygiene)."
     echo "  --pm-bridge pkg install <x>    THE UNIFIED FRONT DOOR (v118 Phase E): 'pkg install x'"
