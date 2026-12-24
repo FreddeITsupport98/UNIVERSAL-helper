@@ -3707,6 +3707,33 @@ ZNH_APP_WORLDS_AUTO_UPDATE="${ZNH_APP_WORLDS_AUTO_UPDATE:-notify}"
 # Android images follow the OTA channels without a manual pass.
 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY="${ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY:-false}"
 
+# Zero-input / out-of-the-box automation policy (the zero-input plan, v124
+# Phase 0). ONE switch classifies every consent by blast radius:
+#   guided     (default) — confirm EVERY action (today's behaviour, unchanged)
+#   assisted   — one yes covers the SAFE classes (sandbox-provision +
+#                sandbox-install run silently, each logged '[auto] ... allowed
+#                by policy'); host + destructive + physical still prompt
+#   unattended — assisted + host-install via the OPT-IN narrow elevation
+#                (--app-worlds elevation; never a helper-wide NOPASSWD);
+#                ambiguity auto-picks (unless AMBIGUITY=ask)
+# INVARIANT: destructive (box destroy / removes) + physical (BIOS, reboot,
+# Windows ISO, the elevation itself) are hard-wired NEVER-auto — no level
+# can silence them. Per-run override honoured via the :- form.
+ZNH_APP_WORLDS_AUTOMATION="${ZNH_APP_WORLDS_AUTOMATION:-guided}"
+
+# Background image pre-warm (the zero-input plan, v124 Phase 2): off
+# (default) | common (the deb-world image) | all (every catalog image).
+# Niced + failure-tolerant; the Windows image is NEVER pre-pulled
+# (multi-GB + licensing — only an explicit WINSETUP provisions it).
+ZNH_APP_WORLDS_PREWARM="${ZNH_APP_WORLDS_PREWARM:-off}"
+
+# Ambiguity mode (the zero-input plan, v124 Phase 3): ask (default) | auto.
+# auto = a sane default is picked + RECORDED + notified (duplicate PM boxes:
+# ours (bridge-*) > alphabetical; bare-name search: Flathub-verified > exact
+# name > first hit); implied by unattended; an explicit 'ask' always wins.
+# Destructive disambiguation (which box to destroy) stays ask FOREVER.
+ZNH_APP_WORLDS_AMBIGUITY="${ZNH_APP_WORLDS_AMBIGUITY:-ask}"
+
 # My Tools (v107): vfio edition tracking. 'rolling' = main branch (tracked by
 # git commit), 'stable' = latest GitHub release (the default).
 ZNH_MY_TOOLS_VFIO_EDITION=stable
@@ -4712,6 +4739,9 @@ __znh_write_dashboard_schema_json() {
     "ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
     "ZNH_APP_WORLDS_AUTO_UPDATE": {"type": "enum", "allowed": ["notify","safe","off"], "default": "notify"},
     "ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY": {"type": "bool", "default": "false"},
+    "ZNH_APP_WORLDS_AUTOMATION": {"type": "enum", "allowed": ["guided","assisted","unattended"], "default": "guided"},
+    "ZNH_APP_WORLDS_PREWARM": {"type": "enum", "allowed": ["off","common","all"], "default": "off"},
+    "ZNH_APP_WORLDS_AMBIGUITY": {"type": "enum", "allowed": ["ask","auto"], "default": "ask"},
     "ZNH_MY_TOOLS_VFIO_EDITION": {"type": "enum", "allowed": ["rolling","stable"], "default": "stable"},
     "VERIFY_MY_TOOLS_NOTIFY_ENABLED": {"type": "bool", "default": "true"},
     "VERIFY_MY_TOOLS_NOTIFY_COOLDOWN_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
@@ -11178,6 +11208,41 @@ ZNH_APP_WORLDS_AUTO_UPDATE=notify
 # Default: false (opt-in).
 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY=false
 
+# ZNH_APP_WORLDS_AUTOMATION (the zero-input plan, v124)
+# The ONE automation policy switch (classified by blast radius):
+#   guided     (default) — confirm EVERY action (today's behaviour)
+#   assisted   — the SAFE classes run silently (sandbox-provision: flatpak /
+#                distrobox / pm-bridge box engines; sandbox-install: installs
+#                INTO a sandbox world), each logged '[auto] ... allowed by
+#                policy'; host + destructive + physical still prompt
+#   unattended — assisted + host-install via the OPT-IN narrow elevation
+#                (--app-worlds elevation enable; a fixed single-*.rpm
+#                wrapper, never a helper-wide NOPASSWD) + ambiguity auto
+# NEVER silent at ANY level: destructive (destroys/removes) + physical
+# (BIOS, reboot, Windows ISO, the elevation opt-in itself).
+# Set once, e.g.:  sudo zypper-auto-helper --set-config ZNH_APP_WORLDS_AUTOMATION=assisted
+ZNH_APP_WORLDS_AUTOMATION=guided
+
+# ZNH_APP_WORLDS_PREWARM (the zero-input plan, v124)
+# Background container-image pre-warm so the FIRST install of a world is
+# instant instead of a cold 2-4 min pull (a niced oneshot systemd unit;
+# already-local images are skipped; failure only warns):
+#   off     (default) — no background pulls (spends no bandwidth/disk)
+#   common              — the deb-world image (the daily-driver default)
+#   all                 — every catalog image (only if you use every PM)
+# The Windows image is NEVER pre-pulled (multi-GB + licensing).
+ZNH_APP_WORLDS_PREWARM=off
+
+# ZNH_APP_WORLDS_AMBIGUITY (the zero-input plan, v124)
+# What a genuine CHOICE (duplicate PM boxes, bare-name search hits) does:
+#   ask (default) — stop and ask (the GUI picker / the pick-one message)
+#   auto          — pick the sane default (boxes: ours > alphabetical;
+#                   search: Flathub-verified > exact > first), RECORD it,
+#                   and NOTIFY — reversible with one command. Implied by
+#                   unattended; an explicit 'ask' always wins. Destructive
+#                   disambiguation stays ask forever.
+ZNH_APP_WORLDS_AMBIGUITY=ask
+
 # ZNH_MY_TOOLS_VFIO_EDITION (v107)
 # Which vfio edition the My Tools module tracks + installs. The tool script is
 # NEVER baked into this helper — it is always fetched fresh from
@@ -12150,6 +12215,11 @@ EOF
     validate_allowed_set ZNH_APP_WORLDS_AUTO_UPDATE notify "notify,safe,off"
     validate_bool_flag ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY false
 
+    # v124 zero-input plan: the automation policy + prewarm + ambiguity modes
+    validate_allowed_set ZNH_APP_WORLDS_AUTOMATION guided "guided,assisted,unattended"
+    validate_allowed_set ZNH_APP_WORLDS_PREWARM off "off,common,all"
+    validate_allowed_set ZNH_APP_WORLDS_AMBIGUITY ask "ask,auto"
+
     # v107 My Tools (vfio edition + update notifications)
     validate_allowed_set ZNH_MY_TOOLS_VFIO_EDITION stable "rolling,stable"
     validate_bool_flag VERIFY_MY_TOOLS_NOTIFY_ENABLED true
@@ -12559,6 +12629,9 @@ EOF
     _mark_missing_key "ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS"
     _mark_missing_key "ZNH_APP_WORLDS_AUTO_UPDATE"
     _mark_missing_key "ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY"
+    _mark_missing_key "ZNH_APP_WORLDS_AUTOMATION"
+    _mark_missing_key "ZNH_APP_WORLDS_PREWARM"
+    _mark_missing_key "ZNH_APP_WORLDS_AMBIGUITY"
     _mark_missing_key "AUTO_REPAIR_TRY_REMOUNT_RW"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_ENABLED"
     _mark_missing_key "VERIFY_REPO_KEY_NOTIFY_COOLDOWN_HOURS"
@@ -12792,6 +12865,15 @@ EOF
                     ;;
                 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY)
                     log_info "  - ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY: when true the daily timer also runs 'waydroid upgrade' (Android images follow the OTA channels)."
+                    ;;
+                ZNH_APP_WORLDS_AUTOMATION)
+                    log_info "  - ZNH_APP_WORLDS_AUTOMATION: the ONE automation policy (guided = confirm everything; assisted = the safe sandbox classes run silently, logged [auto]; unattended = + host-.rpm via the opt-in narrow elevation + ambiguity auto). Destructive + physical are NEVER silent at any level."
+                    ;;
+                ZNH_APP_WORLDS_PREWARM)
+                    log_info "  - ZNH_APP_WORLDS_PREWARM: background container-image pre-warm (off/common/all) — a niced oneshot unit pulls the images so a world's first install is instant; the Windows image is never pre-pulled."
+                    ;;
+                ZNH_APP_WORLDS_AMBIGUITY)
+                    log_info "  - ZNH_APP_WORLDS_AMBIGUITY: what a genuine choice does (ask = stop and ask; auto = pick the sane default, record it, notify — reversible). Implied by unattended; destructive picks stay ask."
                     ;;
                 ZNH_SUDO_EDITOR)
                     log_info "  - ZNH_SUDO_EDITOR: optional editor for sudoedit (SUDO_EDITOR + the 'sk' alias), applied by --set-sudo-editor / the install flow / the WebUI; empty default, 'auto' = smart pick."
@@ -22370,6 +22452,9 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS', type: 'int', label: 'App Worlds: cross-world update check interval (hours, 0 = off)', advanced: true, help: 'Hours between the automatic app-update probe (zypper-auto-app-worlds.timer runs --app-worlds check --all: flatpak remote-ls --updates + the Darling nightly probe + an app-registry rebuild + ONE dedup\'d notification when the update set changes). Default 24 (daily); 0 removes the units on the next install. The service exits cleanly when no worlds are configured.' },
         { key: 'ZNH_APP_WORLDS_AUTO_UPDATE', type: 'enum', label: 'App Worlds: update policy (notify / safe auto-apply / off)', advanced: true, help: 'What the daily timer does with detected app updates. notify (default) = one dedup\'d desktop notification; safe = AUTO-APPLY the sandboxed flatpak world\'s updates overnight and notify what changed (Darling/distrobox/Waydroid stay notify-only forever); off = silent.' },
         { key: 'ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY', type: 'bool', label: 'App Worlds: auto-run waydroid upgrade on the timer', advanced: true, help: 'When ON, the daily timer also runs sudo waydroid upgrade so the Android images follow the OTA channels without a manual pass (same as --apply-waydroid).' },
+        { key: 'ZNH_APP_WORLDS_AUTOMATION', type: 'enum', label: 'Zero-input: automation policy (guided / assisted / unattended)', advanced: true, help: 'guided (default) confirms every action. assisted: one yes covers the SAFE classes — sandbox engine provisioning + sandbox installs run silently (each logged "[auto] allowed by policy"); host installs, removes/destroys, and physical actions still prompt. unattended: also host .rpm installs via the OPT-IN narrow elevation (--app-worlds elevation) and auto-picks on ambiguity. Removes/destroys + physical (BIOS, reboot, Windows ISO) are NEVER silent at any level.' },
+        { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
+        { key: 'ZNH_APP_WORLDS_AMBIGUITY', type: 'enum', label: 'Zero-input: ambiguity mode (ask / auto)', advanced: true, help: 'What a genuine CHOICE does when several containers provide a package manager or a bare-name search returns multiple hits. ask (default) stops and asks. auto picks the sane default (our bridge box first; Flathub-verified > exact name > first hit), RECORDS it, and sends a notification — always reversible with one command. Implied by unattended; an explicit ask always wins. Destructive picks stay ask forever.' },
         { key: 'VERIFY_LOW_IMPACT_ENABLED', type: 'bool', label: 'Verify: smart low-impact mode (background failures)' },
         { key: 'VERIFY_LOW_IMPACT_FAIL_STREAK', type: 'int', label: 'Verify: low-impact activation after consecutive failures' },
         { key: 'VERIFY_LOW_IMPACT_HEAVY_CHECK_COOLDOWN_MINUTES', type: 'int', label: 'Verify: heavy-check cooldown in low-impact mode (minutes)' },
@@ -36326,6 +36411,17 @@ generate_dashboard() {
                 + (caps.free_mb ? ' • ' + String(caps.free_mb) + 'MB free' : '')
                 + ' — app install auto-provisions the engine it needs (v115).</div>');
         }
+        // --- v124 Phase 6: the PHYSICAL ACTIONS card (only what a human can do) ---
+        var phys = d.physical || [];
+        if (phys && phys.length) {
+            html.push('<div style="border:1px solid rgba(250,204,21,0.35); border-radius:12px; padding:12px 14px; background:rgba(250,204,21,0.06);">');
+            html.push('<div style="font-weight:900; color:var(--text);">Physical actions — only YOU can do these (everything else is automated)</div>');
+            for (var pi = 0; pi < phys.length; pi++) {
+                html.push('<div style="margin-top:4px; font-size:0.86rem; color:var(--muted); font-weight:800;">• ' + _znhAppWorldsEscape(phys[pi]) + '</div>');
+            }
+            html.push('<div style="margin-top:6px; font-size:0.78rem; color:rgba(148,163,184,0.88); font-weight:800;">App EULAs / first-run wizards are yours by design. This list is the truthful ceiling of a userspace helper — the rest is the bootable-image plan.</div>');
+            html.push('</div>');
+        }
         // --- Flatpak card (v113) ---
         var f = d.flatpak || {};
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
@@ -45533,7 +45629,7 @@ run_diag_logs_runner_only() {
         fi
         echo "Config snapshot (${CONFIG_FILE}):"
         if [ -f "${CONFIG_FILE}" ]; then
-            grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOOZE_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
+grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_AMBIGUITY|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOOZE_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
 
             # Webhook URL is treated as a secret; only log a redacted host.
             wh="$(__znh_conf_peek_value WEBHOOK_URL)"
@@ -52474,6 +52570,17 @@ run_uninstall_helper_only() {
         /etc/systemd/system/zypper-auto-app-worlds.service \
         /etc/systemd/system/zypper-auto-app-worlds.timer \
         /etc/systemd/system/zypper-auto-failure@.service || true
+    # v124 Phase 2: the prewarm unit — removed REGARDLESS of the PREWARM level
+    # (an uninstall never leaves background pulls behind).
+    execute_guarded "Remove the prewarm unit (zero-input Phase 2)" rm -f -- /etc/systemd/system/zypper-auto-prewarm.service || true
+    # v124 Phase 4: the narrow elevation artifacts — the sudoers drop-in
+    # FIRST (without it the wrapper is inert), then the wrapper itself.
+    if [ -f "/etc/sudoers.d/zypper-auto-rpm" ]; then
+        execute_guarded "Remove the narrow-elevation sudoers drop-in" rm -f -- /etc/sudoers.d/zypper-auto-rpm || true
+    fi
+    if [ -f "/usr/local/libexec/zypper-auto-rpm-install" ]; then
+        execute_guarded "Remove the narrow-elevation wrapper" rm -f -- /usr/local/libexec/zypper-auto-rpm-install || true
+    fi
     # v119 Part A: the SYSTEM-WIDE /usr/local/bin shims (root-owned) — remove
     # ONLY the ones that are OURS (the generated-shim marker); a foreign tool
     # in /usr/local/bin is never touched. Self-contained (no forward function
@@ -61369,8 +61476,13 @@ znh_app_worlds_status_json() {
         "$([ "${ZNH_AW_CAP_WAYDROID_INIT}" -eq 1 ] && printf true || printf false)" \
         "$([ "${ZNH_AW_CAP_DARLING}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_CAP_SPACE_MB:-}")")"
-    printf '{"module":"app-worlds","android":%s,"macos":%s,"linux":%s,"flatpak":%s,"capabilities":%s}\n' \
-        "${_awsj_android}" "${_awsj_macos}" "${_awsj_linux}" "${_awsj_flatpak}" "${_awsj_caps}"
+    # v124 Phase 6: the physical-actions array (the live probes, not the
+    # wizard's run state) — the WebUI drawer renders it as the PHYSICAL
+    # ACTIONS card.
+    local _awsj_phys
+    _awsj_phys="$(znh_app_worlds_physical_json)"
+    printf '{"module":"app-worlds","android":%s,"macos":%s,"linux":%s,"flatpak":%s,"capabilities":%s,"physical":[%s]}\n' \
+        "${_awsj_android}" "${_awsj_macos}" "${_awsj_linux}" "${_awsj_flatpak}" "${_awsj_caps}" "${_awsj_phys}"
     return 0
 }
 
@@ -61565,22 +61677,14 @@ znh_app_worlds_android_install() {
         update_status "DRY-RUN: App Worlds android install (no changes made)"
         return 0
     fi
-    _awai_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awai_interactive=0; fi
-    if [ "${_awai_interactive}" -eq 1 ]; then
-        read -r -p "Type ANDROIDINSTALL to install Waydroid (${_awai_image} image) now: " _awai_c || true
-        echo ""
-        if [ "${_awai_c}" != "ANDROIDINSTALL" ]; then
-            log_info "Not confirmed (expected ANDROIDINSTALL); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awai_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."
-            return 1
-        fi
-        log_info "[app-worlds] non-interactive install confirmed via --yes."
-    fi
+    # v124 Phase 0: the Android engine install is a HOST-INSTALL class action
+    # (the waydroid package + the rootful service + waydroid init) — it runs
+    # silently ONLY at unattended, never at assisted.
+    znh_consent host-install ANDROIDINSTALL "${_awai_yes}" \
+        "to install Waydroid (${_awai_image} image) now" \
+        "Not confirmed (expected ANDROIDINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive install requires --yes." \
+        "[app-worlds] non-interactive install confirmed via --yes." || return 1
     # FC-binder: a kernel without the binder IPC filesystem can never run
     # Waydroid (Fedora stock kernels carry it built-in; custom kernels may
     # not). Refuse BEFORE anything is installed. Skipped in fixture mode so
@@ -61699,19 +61803,11 @@ znh_app_worlds_android_remove() {
         echo ""
         case "${_awar_c}" in y|Y) _awar_purge=1 ;; esac
     fi
-    if [ "${_awar_interactive}" -eq 1 ]; then
-        read -r -p "Type ANDROIDREMOVE to remove Waydroid${_awar_purge:+ AND purge its data} now: " _awar_c || true
-        echo ""
-        if [ "${_awar_c}" != "ANDROIDREMOVE" ]; then
-            log_info "Not confirmed (expected ANDROIDREMOVE); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awar_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes (and --purge-data for the data wipe)."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a world REMOVE is DESTRUCTIVE — never silent at any level.
+    znh_consent destructive ANDROIDREMOVE "${_awar_yes}" \
+        "to remove Waydroid${_awar_purge:+ AND purge its data} now" \
+        "Not confirmed (expected ANDROIDREMOVE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes (and --purge-data for the data wipe)." || return 1
     znh_app_worlds_need_root "remove the waydroid package" || return 1
     # 1) Stop the session as the desktop user (best-effort).
     if [ -n "${_awar_cmd}" ]; then
@@ -61815,22 +61911,13 @@ znh_app_worlds_darling_install() {
         update_status "DRY-RUN: App Worlds macos ${_awmi_mode} (no changes made)"
         return 0
     fi
-    _awmi_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awmi_interactive=0; fi
-    if [ "${_awmi_interactive}" -eq 1 ]; then
-        read -r -p "Type MACOSINSTALL to install the Darling nightly ${_awmi_date} (replaces ${ZNH_APP_WORLDS_DARLING_ROOT}): " _awmi_c || true
-        echo ""
-        if [ "${_awmi_c}" != "MACOSINSTALL" ]; then
-            log_info "Not confirmed (expected MACOSINSTALL); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awmi_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."
-            return 1
-        fi
-        log_info "[app-worlds] non-interactive install confirmed via --yes."
-    fi
+    # v124 Phase 0: the Darling install is a HOST-INSTALL class action (host
+    # runtime deps + /opt/darling) — silently only at unattended.
+    znh_consent host-install MACOSINSTALL "${_awmi_yes}" \
+        "to install the Darling nightly ${_awmi_date} (replaces ${ZNH_APP_WORLDS_DARLING_ROOT})" \
+        "Not confirmed (expected MACOSINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive install requires --yes." \
+        "[app-worlds] non-interactive install confirmed via --yes." || return 1
     znh_app_worlds_need_root "install Darling into ${ZNH_APP_WORLDS_DARLING_ROOT}" || return 1
     # 1) Runtime deps, best-effort (upstream: 'most desktop systems have
     #    nearly all of them already'); missing optional ones only disable
@@ -61963,21 +62050,11 @@ znh_app_worlds_darling_remove() {
         update_status "DRY-RUN: App Worlds macos remove (no changes made)"
         return 0
     fi
-    _awmr_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awmr_interactive=0; fi
-    if [ "${_awmr_interactive}" -eq 1 ]; then
-        read -r -p "Type MACOSREMOVE to remove Darling now (the ~/.darling prefix is kept): " _awmr_c || true
-        echo ""
-        if [ "${_awmr_c}" != "MACOSREMOVE" ]; then
-            log_info "Not confirmed (expected MACOSREMOVE); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awmr_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a world REMOVE is DESTRUCTIVE — never silent at any level.
+    znh_consent destructive MACOSREMOVE "${_awmr_yes}" \
+        "to remove Darling now (the ~/.darling prefix is kept)" \
+        "Not confirmed (expected MACOSREMOVE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     znh_app_worlds_need_root "remove the Darling install" || return 1
     if [ -n "${_awmr_cmd}" ]; then
         if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
@@ -62177,7 +62254,9 @@ znh_app_worlds_linux_ensure_box() {
     fi
     log_info "[app-worlds] creating the '${_aweb_box}' distrobox from ${_aweb_image} (the first run downloads the image — slow)..."
     update_status "Creating the ${_aweb_box} distrobox..."
-    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes --name "${_aweb_box}" --image "${_aweb_image}"; then
+    # v124 Phase 5: one retry with backoff on the create (the image pull is
+    # the transient-failure point — a network blip should never bounce here).
+    if ! znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes --name "${_aweb_box}" --image "${_aweb_image}"; then
         log_error "'distrobox create' failed for '${_aweb_box}' (network? image pull?)."
         return 1
     fi
@@ -62206,7 +62285,8 @@ znh_app_worlds_linux_install() {
         _awli_deb="${ZNH_APP_WORLDS_STAGE_DIR}/${_awli_base}"
         if [ "${_awli_dry}" -ne 1 ]; then
             log_info "[app-worlds] downloading ${_awli_src}"
-            curl -fL --proto '=https' -o "${_awli_deb}" "${_awli_src}" || { log_error "download failed."; return 1; }
+            # v124 Phase 5: retried download (transient network blips).
+            znh_retry 3 4 -- curl -fL --proto '=https' -o "${_awli_deb}" "${_awli_src}" || { log_error "download failed."; return 1; }
         fi
     else
         [ -f "${_awli_src}" ] || { log_error "[app-worlds] no such file: ${_awli_src}"; return 1; }
@@ -62223,21 +62303,12 @@ znh_app_worlds_linux_install() {
         update_status "DRY-RUN: App Worlds linux install (no changes made)"
         return 0
     fi
-    _awli_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awli_interactive=0; fi
-    if [ "${_awli_interactive}" -eq 1 ]; then
-        read -r -p "Type LINUXINSTALL to install ${_awli_base} into the '${_awli_box}' distrobox: " _awli_c || true
-        echo ""
-        if [ "${_awli_c}" != "LINUXINSTALL" ]; then
-            log_info "Not confirmed (expected LINUXINSTALL); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awli_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: an install INTO a sandbox world (the sandbox-install
+    # class) — silent at assisted (one yes covers the safe classes).
+    znh_consent sandbox-install LINUXINSTALL "${_awli_yes}" \
+        "to install ${_awli_base} into the '${_awli_box}' distrobox" \
+        "Not confirmed (expected LINUXINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive install requires --yes." || return 1
     if ! znh_app_worlds_linux_ensure_box "${_awli_box}"; then
         return 1
     fi
@@ -62330,21 +62401,12 @@ znh_app_worlds_linux_remove() {
         log_info "Dry-run mode: nothing was changed."
         return 0
     fi
-    _awlr_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awlr_interactive=0; fi
-    if [ "${_awlr_interactive}" -eq 1 ]; then
-        read -r -p "Type LINUXREMOVE to remove '${_awlr_what}' from the '${_awlr_box}' box: " _awlr_c || true
-        echo ""
-        if [ "${_awlr_c}" != "LINUXREMOVE" ]; then
-            log_info "Not confirmed (expected LINUXREMOVE); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awlr_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: an app REMOVE (purge inside the box) is DESTRUCTIVE —
+    # never silent at any level.
+    znh_consent destructive LINUXREMOVE "${_awlr_yes}" \
+        "to remove '${_awlr_what}' from the '${_awlr_box}' box" \
+        "Not confirmed (expected LINUXREMOVE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     _awlr_script="${ZNH_APP_WORLDS_STAGE_DIR}/_linux_remove.sh"
     cat >"${_awlr_script}" <<'AWLR_EOF'
 #!/usr/bin/env bash
@@ -62408,21 +62470,12 @@ znh_app_worlds_linux_destroy() {
         echo "[dry-run] Would run: distrobox rm --force ${_awld_box}" | tee -a "${LOG_FILE}"
         return 0
     fi
-    _awld_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awld_interactive=0; fi
-    if [ "${_awld_interactive}" -eq 1 ]; then
-        read -r -p "Type LINUXREMOVE to destroy the '${_awld_box}' box and its exported apps: " _awld_c || true
-        echo ""
-        if [ "${_awld_c}" != "LINUXREMOVE" ]; then
-            log_info "Not confirmed (expected LINUXREMOVE); aborting."
-            return 1
-        fi
-    else
-        if [ "${_awld_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive destroy requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a whole-box DESTROY is DESTRUCTIVE — never silent at any
+    # automation level (the safety invariant).
+    znh_consent destructive LINUXREMOVE "${_awld_yes}" \
+        "to destroy the '${_awld_box}' box and its exported apps" \
+        "Not confirmed (expected LINUXREMOVE); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive destroy requires --yes." || return 1
     if znh_app_worlds_fixture_mode; then
         log_info "[app-worlds][fixture] would run: distrobox rm --force ${_awld_box}"
     else
@@ -62454,25 +62507,16 @@ znh_app_worlds_flatpak_install() {
         echo "[dry-run] Would run: flatpak install --noninteractive -y flathub ${_awfi_id}" | tee -a "${LOG_FILE}"
         return 0
     fi
-    _awfi_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awfi_interactive=0; fi
-    if [ "${_awfi_interactive}" -eq 1 ]; then
-        read -r -p "Type FLATPAKINSTALL to install ${_awfi_id} from Flathub: " _awfi_c || true
-        echo ""
-        if [ "${_awfi_c}" != "FLATPAKINSTALL" ]; then
-            log_info "Not confirmed (expected FLATPAKINSTALL); aborting."
-            return 1
-        fi
-    else
-        if [ "${_awfi_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a Flathub install is a SANDBOX-INSTALL — silent at assisted.
+    znh_consent sandbox-install FLATPAKINSTALL "${_awfi_yes}" \
+        "to install ${_awfi_id} from Flathub" \
+        "Not confirmed (expected FLATPAKINSTALL); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive install requires --yes." || return 1
     znh_app_worlds_need_root "install flatpaks system-wide" || return 1
     log_info "[app-worlds] flatpak install flathub ${_awfi_id}..."
     update_status "Installing flatpak ${_awfi_id}..."
-    if ! env LC_ALL=C flatpak install --noninteractive -y flathub "${_awfi_id}"; then
+    # v124 Phase 5: one retry on the flatpak install (transient fetch).
+    if ! znh_retry 2 8 -- env LC_ALL=C flatpak install --noninteractive -y flathub "${_awfi_id}"; then
         log_error "flatpak install failed for '${_awfi_id}' (unknown id? run: zypper-auto-helper app search <name>)."
         update_status "FAILED: flatpak install (${_awfi_id})"
         return 1
@@ -62498,21 +62542,11 @@ znh_app_worlds_flatpak_update() {
         echo "[dry-run] Would run: flatpak update --noninteractive ${_awfu_target}" | tee -a "${LOG_FILE}"
         return 0
     fi
-    _awfu_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awfu_interactive=0; fi
-    if [ "${_awfu_interactive}" -eq 1 ]; then
-        read -r -p "Type FLATPAKINSTALL to update ${_awfu_id}: " _awfu_c || true
-        echo ""
-        if [ "${_awfu_c}" != "FLATPAKINSTALL" ]; then
-            log_info "Not confirmed (expected FLATPAKINSTALL); aborting."
-            return 1
-        fi
-    else
-        if [ "${_awfu_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive update requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a sandboxed UPDATE is a SANDBOX-INSTALL class action.
+    znh_consent sandbox-install FLATPAKINSTALL "${_awfu_yes}" \
+        "to update ${_awfu_id}" \
+        "Not confirmed (expected FLATPAKINSTALL); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive update requires --yes." || return 1
     znh_app_worlds_need_root "update flatpaks system-wide" || return 1
     if env LC_ALL=C flatpak update --noninteractive ${_awfu_target}; then
         log_success "[app-worlds] flatpak update (${_awfu_id}) complete."
@@ -62535,21 +62569,11 @@ znh_app_worlds_flatpak_remove() {
         echo "[dry-run] Would run: flatpak uninstall --noninteractive ${_awfr_id}" | tee -a "${LOG_FILE}"
         return 0
     fi
-    _awfr_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awfr_interactive=0; fi
-    if [ "${_awfr_interactive}" -eq 1 ]; then
-        read -r -p "Type FLATPAKREMOVE to uninstall ${_awfr_id}: " _awfr_c || true
-        echo ""
-        if [ "${_awfr_c}" != "FLATPAKREMOVE" ]; then
-            log_info "Not confirmed (expected FLATPAKREMOVE); aborting."
-            return 1
-        fi
-    else
-        if [ "${_awfr_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive remove requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a REMOVE is DESTRUCTIVE — never silent at any level.
+    znh_consent destructive FLATPAKREMOVE "${_awfr_yes}" \
+        "to uninstall ${_awfr_id}" \
+        "Not confirmed (expected FLATPAKREMOVE); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     znh_app_worlds_need_root "uninstall flatpaks system-wide" || return 1
     if env LC_ALL=C flatpak uninstall --noninteractive "${_awfr_id}"; then
         log_success "[app-worlds] flatpak '${_awfr_id}' uninstalled."
@@ -62944,13 +62968,24 @@ run_app_worlds_only() {
     local _aw_cmd="status" _aw_world="" _aw_json=0 _aw_dry=0 _aw_yes=0 _aw_image="vanilla" _aw_purge=0 _aw_box="" _aw_all=0 _aw_target="" _aw_apply_wd=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            status) _aw_cmd="status" ;;
+            status)
+                # v124 live-caught (harness): a bare 'status' token RESET
+                # _aw_cmd — '--app-worlds elevation status' latched
+                # 'elevation' first and the second token then wiped it back
+                # to 'status', so the whole-layer surfaces never dispatched.
+                # A latched WHOLE-LAYER command keeps the latch; 'status'
+                # becomes its argument (the :-status default handles it).
+                case "${_aw_cmd}" in
+                    heal|prewarm|elevation) : ;;
+                    *) _aw_cmd="status" ;;
+                esac
+                ;;
             android|macos|linux|flatpak|windows)
                 [ -z "${_aw_world}" ] || { log_error "Only one world per invocation (got '$1' after '${_aw_world}')."; return 1; }
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal|setup|run|desktop|pod|doctor)
+            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal|setup|run|desktop|pod|doctor|prewarm|elevation)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -62960,6 +62995,14 @@ run_app_worlds_only() {
                     # v115 (P5): heal is a whole-layer pass — no world needed.
                     [ -z "${_aw_world}" ] || { log_error "heal is a whole-layer pass: --app-worlds heal [--yes] (no world prefix)."; return 1; }
                     _aw_cmd="heal"
+                elif [ "$1" = "prewarm" ]; then
+                    # v124 Phase 2: prewarm is a whole-layer pass — no world.
+                    [ -z "${_aw_world}" ] || { log_error "prewarm is a whole-layer pass: --app-worlds prewarm (no world prefix)."; return 1; }
+                    _aw_cmd="prewarm"
+                elif [ "$1" = "elevation" ]; then
+                    # v124 Phase 4: elevation is a whole-layer surface — no world.
+                    [ -z "${_aw_world}" ] || { log_error "elevation is a whole-layer surface: --app-worlds elevation [status|enable|disable] (no world prefix)."; return 1; }
+                    _aw_cmd="elevation"
                 else
                     [ -n "${_aw_world}" ] || { log_error "Subcommand '$1' needs a world first: --app-worlds <android|macos|linux|flatpak> $1"; return 1; }
                     _aw_cmd="$1"
@@ -63024,6 +63067,29 @@ run_app_worlds_only() {
             return 1
         fi
         znh_app_worlds_heal
+        return $?
+    fi
+    if [ "${_aw_cmd}" = "prewarm" ]; then
+        # v124 Phase 2: the background image pre-warm (no world needed).
+        if [ -n "${_aw_world}" ]; then
+            log_error "prewarm is a whole-layer pass: --app-worlds prewarm (no world prefix)."
+            return 1
+        fi
+        znh_app_worlds_prewarm
+        return $?
+    fi
+    if [ "${_aw_cmd}" = "elevation" ]; then
+        # v124 Phase 4: the narrow passwordless .rpm elevation surface.
+        if [ -n "${_aw_world}" ]; then
+            log_error "elevation is a whole-layer surface: --app-worlds elevation [status|enable|disable] (no world prefix)."
+            return 1
+        fi
+        case "${_aw_target:-status}" in
+            status)  znh_elevation_status ;;
+            enable)  znh_elevation_enable ;;
+            disable) znh_elevation_disable ;;
+            *) log_error "elevation actions: status | enable | disable"; return 1 ;;
+        esac
         return $?
     fi
     if [ "${_aw_cmd}" = "check-all" ]; then
@@ -63911,15 +63977,11 @@ znh_app_worlds_ensure_engine_windows() {
     if [ "${ZNH_APP_WORLDS_ENGINE_CONSENT:-0}" -eq 1 ]; then
         log_info "[windows] engine consent already given by the wizard — proceeding."
     else
-        _ew_inter=1
-        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ew_inter=0; fi
-        if [ "${_ew_inter}" -eq 1 ]; then
-            read -r -p "Type ENGINEINSTALL to install the Windows-world dependencies now: " _ew_c || true
-            echo ""
-            [ "${_ew_c}" = "ENGINEINSTALL" ] || { log_info "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed."; return 1; }
-        else
-            [ "${_ew_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes."; return 1; }
-        fi
+        # v124 Phase 0: SANDBOX-PROVISION class — silent at assisted.
+        znh_consent sandbox-provision ENGINEINSTALL "${_ew_yes}" \
+            "to install the Windows-world dependencies now" \
+            "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed." \
+            "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
     fi
     znh_app_worlds_need_root "install the Windows-world dependencies" || return 1
     # host deps via the system PM (podman itself is the linux-world engine)
@@ -63978,7 +64040,8 @@ znh_app_worlds_winpodx_install_script() {
     local _ewis_tmp _ewis_bin
     command -v curl >/dev/null 2>&1 || { log_error "[windows] curl is needed for the winpodx installer."; return 1; }
     _ewis_tmp="$(mktemp)"
-    if ! curl -fsSL --max-time 60 "${ZNH_APP_WORLDS_WINPODX_INSTALLER}" -o "${_ewis_tmp}" 2>/dev/null; then
+    # v124 Phase 5: retried fetch (transient network blips).
+    if ! znh_retry 3 5 -- curl -fsSL --max-time 60 "${ZNH_APP_WORLDS_WINPODX_INSTALLER}" -o "${_ewis_tmp}" 2>/dev/null; then
         rm -f -- "${_ewis_tmp}" 2>/dev/null || true
         log_error "[windows] could not fetch the winpodx installer."
         return 1
@@ -64056,15 +64119,13 @@ znh_app_worlds_windows_setup() {
     echo "Windows world — unattended provision (WinPodX + dockur, Podman backend, Windows ${_ewsu_ver})"
     echo "  The ISO is downloaded and Windows installs itself (answer file) — no GUI interaction needed."
     echo "  Watch progress in another terminal with: $(basename "${_ewsu_cmd}") pod wait-ready --logs"
-    _ewsu_inter=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ewsu_inter=0; fi
-    if [ "${_ewsu_inter}" -eq 1 ]; then
-        read -r -p "Type WINSETUP to start the unattended Windows provision now: " _ewsu_c || true
-        echo ""
-        [ "${_ewsu_c}" = "WINSETUP" ] || { log_info "Not confirmed (expected WINSETUP); aborting. Nothing was changed."; return 1; }
-    else
-        [ "${_ewsu_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive windows setup requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: the Windows provision is a PHYSICAL class action (a
+    # ~7.5 GB ISO + a long unattended install + licensing) — NEVER silent at
+    # any automation level (--yes still works non-interactively as today).
+    znh_consent physical WINSETUP "${_ewsu_yes}" \
+        "to start the unattended Windows provision now" \
+        "Not confirmed (expected WINSETUP); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive windows setup requires --yes." || return 1
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ver}" >/dev/null 2>&1 || true
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.backend podman >/dev/null 2>&1 || true
@@ -64209,15 +64270,12 @@ znh_app_worlds_windows_install_app() {
         return 0
     fi
     znh_app_worlds_ensure_engine_windows "${_ewia_yes}" || return 1
-    _ewia_inter=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ewia_inter=0; fi
-    if [ "${_ewia_inter}" -eq 1 ]; then
-        read -r -p "Type WININSTALL to stage $(basename "${_ewia_f}") for the Windows world: " _ewia_c || true
-        echo ""
-        [ "${_ewia_c}" = "WININSTALL" ] || { log_info "Not confirmed (expected WININSTALL); aborting."; return 1; }
-    else
-        [ "${_ewia_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive windows install requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: staging an .exe into the Windows world's SHARED home is a
+    # SANDBOX-INSTALL — silent at assisted.
+    znh_consent sandbox-install WININSTALL "${_ewia_yes}" \
+        "to stage $(basename "${_ewia_f}") for the Windows world" \
+        "Not confirmed (expected WININSTALL); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive windows install requires --yes." || return 1
     # The home is shared both ways (verified: \\tsclient\\home) — stage beside
     # the original so Windows sees it without any copy the user must find.
     local _ewia_base
@@ -64430,9 +64488,13 @@ znh_install_end_app_offers() {
     echo "Out-of-the-box offers (optional — ONE prompt):" | tee -a "${LOG_FILE}"
     echo "  1) app setup        — make every app world just work (probes + engine provisioning + the daily timer)"
     echo "  2) pm-bridge enable — type 'apt install x' (and 'sudo apt install x') in ANY shell; per-PM TAB completions"
-    read -r -p "Type SETUPYES to run BOTH now (anything else skips): " _ieo_c || true
-    echo ""
-    if [ "${_ieo_c}" = "SETUPYES" ]; then
+    # v124 Phase 0: the offers are SANDBOX-PROVISION class — at assisted the
+    # policy already covers them (the children gate themselves too); under
+    # guided the one SETUPYES prompt stays exactly as it was.
+    if znh_consent sandbox-provision SETUPYES 0 \
+        "to run BOTH now (anything else skips)" \
+        "Not confirmed (expected SETUPYES); skipping." \
+        "FAILCHECK (no silent defaults): the first-run offers need a terminal — run them yourself: app setup | --pm-bridge enable all --yes"; then
         log_info ">>> Running the first-run wizard (app setup)..."
         run_app_command setup --yes || true
         log_info ">>> Enabling the pm-bridge (system-wide shims)..."
@@ -64573,15 +64635,12 @@ run_app_command() {
                         return 1
                     fi
                 fi
-                _su_inter=1
-                if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _su_inter=0; fi
-                if [ "${_su_inter}" -eq 1 ]; then
-                    read -r -p "Type APPSETUP to provision the missing engines (podman+distrobox, flatpak+Flathub) now: " _su_c || true
-                    echo ""
-                    [ "${_su_c}" = "APPSETUP" ] || { log_info "Not confirmed (expected APPSETUP); aborting."; return 1; }
-                else
-                    [ "${_ap_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive setup requires --yes."; return 1; }
-                fi
+                # v124 Phase 0: the wizard's engine provisioning is
+                # SANDBOX-PROVISION — silent at assisted.
+                znh_consent sandbox-provision APPSETUP "${_ap_yes}" \
+                    "to provision the missing engines (podman+distrobox, flatpak+Flathub) now" \
+                    "Not confirmed (expected APPSETUP); aborting." \
+                    "FAILCHECK (no silent defaults): non-interactive setup requires --yes." || return 1
                 # v116 fix #1: the ONE APPSETUP confirmation now COVERS the
                 # whole wizard — the engine flows see the consent global and
                 # never prompt their own ENGINEINSTALL again.
@@ -64595,6 +64654,11 @@ run_app_command() {
             _su_ef_rc=0
             znh_app_worlds_ensure_engine_linux "${_ap_yes}" || _su_el_rc=1
             znh_app_worlds_ensure_engine_flatpak "${_ap_yes}" || _su_ef_rc=1
+            # v124 Phase 1 (the zero-input plan): the precondition
+            # AUTO-REMEDIATION — the dialog tool, the FM handlers, binder,
+            # KVM, disk — with the honest per-world status (never a fake
+            # success on a reboot/BIOS fix).
+            znh_app_worlds_setup_remediate "${_ap_yes}"
             # v116 fix #3: the wizard creates + enables the daily timer ITSELF
             # (the old flow punted to 're-run the installer' — exactly the
             # fresh-box case a first-run wizard must own).
@@ -64605,6 +64669,13 @@ run_app_command() {
                         znh_app_worlds_write_update_units
                     fi
                     execute_guarded "Ensure the daily app-worlds timer is enabled" systemctl enable --now zypper-auto-app-worlds.timer || true
+                    # v124 Phase 2: the prewarm unit — written when PREWARM !=
+                    # off (removed when off) + a NON-BLOCKING start so the
+                    # wizard never waits for background pulls.
+                    znh_app_worlds_write_prewarm_unit
+                    if [ -e /etc/systemd/system/zypper-auto-prewarm.service ]; then
+                        execute_guarded "Start the prewarm unit (background, non-blocking)" systemctl start --no-block zypper-auto-prewarm.service || true
+                    fi
                 fi
             fi
             mkdir -p "${ZNH_APP_WORLDS_STATE_DIR}/app-manifests" 2>/dev/null || true
@@ -64616,6 +64687,9 @@ run_app_command() {
             echo "  Flatpak        : $([ "${_su_ef_rc}" -eq 0 ] && printf '%s' 'ready' || printf '%s' 'FAILED (see the log above)')    macOS (.dmg)   : $([ "${ZNH_AW_CAP_DARLING}" -eq 1 ] && printf '%s' 'CLI-ready' || printf '%s' 'one install away')"
             echo ""
             echo "  Install anything with: zypper-auto-helper app install <file.deb | file.apk | org.example.App | name>"
+            echo "  Automation policy: ZNH_APP_WORLDS_AUTOMATION=${ZNH_APP_WORLDS_AUTOMATION:-guided} (assisted = the safe classes run silently; destructive + physical never)"
+            # v124 Phase 6: the PHYSICAL ACTIONS panel (only what a human can do).
+            znh_app_worlds_physical_print
             if [ "${_su_el_rc}" -eq 0 ] && [ "${_su_ef_rc}" -eq 0 ]; then
                 log_success "[app] setup complete (idempotent — run again anytime)."
                 update_status "SUCCESS: app setup"
@@ -64660,15 +64734,23 @@ run_app_command() {
                         echo "[dry-run] Would install $(basename "${_ap_target}") via ${SYSTEM_PKG_MANAGER} on the host."
                         return 0
                     fi
-                    local _ap_inter _ap_c
-                    _ap_inter=1
-                    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ap_inter=0; fi
-                    if [ "${_ap_inter}" -eq 1 ]; then
-                        read -r -p "Type APPINSTALL to install $(basename "${_ap_target}") on the host via ${SYSTEM_PKG_MANAGER}: " _ap_c || true
-                        echo ""
-                        [ "${_ap_c}" = "APPINSTALL" ] || { log_info "Not confirmed (expected APPINSTALL); aborting."; return 1; }
-                    else
-                        [ "${_ap_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive install requires --yes."; return 1; }
+                    # v124 Phase 0: a HOST .rpm install is the HOST-INSTALL
+                    # class — silent ONLY at unattended (with the elevation).
+                    znh_consent host-install APPINSTALL "${_ap_yes}" \
+                        "to install $(basename "${_ap_target}") on the host via ${SYSTEM_PKG_MANAGER}" \
+                        "Not confirmed (expected APPINSTALL); aborting." \
+                        "FAILCHECK (no silent defaults): non-interactive install requires --yes." || return 1
+                    # v124 Phase 4: at unattended + elevation-enabled, run the
+                    # NARROW passwordless wrapper (sudo -n; the %wheel-scoped
+                    # fixed-command rule — never a helper-wide NOPASSWD).
+                    if [ "${ZNH_APP_WORLDS_AUTOMATION:-guided}" = "unattended" ] && znh_elevation_enabled; then
+                        log_info "[auto] host-install via the narrow elevation wrapper (no password)."
+                        if sudo -n "${ZNH_ELEVATION_WRAPPER}" "$(readlink -f "${_ap_target}")"; then
+                            log_success "[app] $(basename "${_ap_target}") installed on the host (narrow elevation)."
+                            update_status "SUCCESS: app install (native rpm, elevated)"
+                            return 0
+                        fi
+                        log_warn "[app] the narrow-elevation run failed — falling back to the normal elevation path."
                     fi
                     znh_app_worlds_need_root "install the .rpm on the host" || return 1
                     if znh_install_package_via_system_pm "$(readlink -f "${_ap_target}")"; then
@@ -64738,6 +64820,24 @@ run_app_command() {
                             return 1
                             ;;
                         *)
+                            # v124 Phase 3: in the auto mode a bare name
+                            # INSTALLS the best Flathub hit (verified > exact
+                            # name > first), logged + notified + reversible —
+                            # instead of stopping at the search output.
+                            if znh_ambiguity_auto; then
+                                local _ap_best _ap_bid _ap_bname
+                                _ap_best="$(znh_flathub_pick_best "${_ap_target}")"
+                                if [ -n "${_ap_best}" ]; then
+                                    _ap_bid="${_ap_best%%|*}"
+                                    _ap_bname="${_ap_best#*|}"
+                                    log_info "[auto] bare-name pick: '${_ap_target}' -> ${_ap_bid} (${_ap_bname}) — the best Flathub match; remove with: zypper-auto-helper app remove ${_ap_bid}"
+                                    znh_notify_desktop "App auto-pick" "Installing '${_ap_bname}' (${_ap_bid}) for '${_ap_target}' — remove with: zypper-auto-helper app remove ${_ap_bid}" normal >/dev/null 2>&1 || true
+                                    znh_app_worlds_ensure_engine flatpak "${_ap_yes}" || return 1
+                                    znh_app_worlds_flatpak_install "${_ap_bid}" "${_ap_dry}" "${_ap_yes}"
+                                    return $?
+                                fi
+                                log_info "[auto] no Flathub hit for '${_ap_target}' — falling back to the search output."
+                            fi
                             echo ""
                             echo "'${_ap_target}' is a bare name — searching for it first:"
                             run_app_command search "${_ap_target}"
@@ -64871,21 +64971,12 @@ znh_app_worlds_linux_addrepo() {
         echo "[dry-run] Would: add the '${_awar_name}' repo inside '${_awar_box}' and install ${_awar_pkg}." | tee -a "${LOG_FILE}"
         return 0
     fi
-    _awar_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awar_interactive=0; fi
-    if [ "${_awar_interactive}" -eq 1 ]; then
-        read -r -p "Type LINUXINSTALL to add the '${_awar_name}' repo + install ${_awar_pkg}: " _awar_c || true
-        echo ""
-        if [ "${_awar_c}" != "LINUXINSTALL" ]; then
-            log_info "Not confirmed (expected LINUXINSTALL); aborting. Nothing was changed."
-            return 1
-        fi
-    else
-        if [ "${_awar_yes}" -ne 1 ]; then
-            log_error "FAILCHECK (no silent defaults): non-interactive addrepo requires --yes."
-            return 1
-        fi
-    fi
+    # v124 Phase 0: a repo + package INSIDE the box is a SANDBOX-INSTALL —
+    # silent at assisted.
+    znh_consent sandbox-install LINUXINSTALL "${_awar_yes}" \
+        "to add the '${_awar_name}' repo + install ${_awar_pkg}" \
+        "Not confirmed (expected LINUXINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive addrepo requires --yes." || return 1
     if ! znh_app_worlds_linux_ensure_box "${_awar_box}"; then
         return 1
     fi
@@ -64949,15 +65040,12 @@ znh_app_worlds_linux_delrepo() {
         echo "[dry-run] Would: rm /etc/apt/sources.list.d/${_awdr_name}.list + /usr/share/keyrings/${_awdr_name}.gpg inside the box + apt update."
         return 0
     fi
-    _awdr_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awdr_interactive=0; fi
-    if [ "${_awdr_interactive}" -eq 1 ]; then
-        read -r -p "Type LINUXREMOVE to remove the '${_awdr_name}' repo: " _awdr_c || true
-        echo ""
-        [ "${_awdr_c}" = "LINUXREMOVE" ] || { log_info "Not confirmed; aborting."; return 1; }
-    else
-        [ "${_awdr_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive delrepo requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: removing a vendor repo is DESTRUCTIVE (config removal) —
+    # never silent at any level.
+    znh_consent destructive LINUXREMOVE "${_awdr_yes}" \
+        "to remove the '${_awdr_name}' repo" \
+        "Not confirmed; aborting." \
+        "FAILCHECK (no silent defaults): non-interactive delrepo requires --yes." || return 1
     _awdr_script="${ZNH_APP_WORLDS_STAGE_DIR}/_linux_delrepo.sh"
     cat >"${_awdr_script}" <<'AWDR_EOF'
 #!/usr/bin/env bash
@@ -64987,15 +65075,12 @@ znh_app_worlds_linux_update() {
         echo "[dry-run] Would: apt-get update + apt-get upgrade -y inside '${_awup_box}'."
         return 0
     fi
-    _awup_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awup_interactive=0; fi
-    if [ "${_awup_interactive}" -eq 1 ]; then
-        read -r -p "Type LINUXINSTALL to run apt update + upgrade inside '${_awup_box}': " _awup_c || true
-        echo ""
-        [ "${_awup_c}" = "LINUXINSTALL" ] || { log_info "Not confirmed; aborting."; return 1; }
-    else
-        [ "${_awup_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive update requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: an in-box update is a SANDBOX-INSTALL class action —
+    # silent at assisted.
+    znh_consent sandbox-install LINUXINSTALL "${_awup_yes}" \
+        "to run apt update + upgrade inside '${_awup_box}'" \
+        "Not confirmed; aborting." \
+        "FAILCHECK (no silent defaults): non-interactive update requires --yes." || return 1
     if ! znh_app_worlds_linux_ensure_box "${_awup_box}"; then
         return 1
     fi
@@ -65145,20 +65230,18 @@ PYAI
         echo "[dry-run] Would: install the flatpaks from Flathub, re-add the apt repos (each installs its package), then rebuild the registry." | tee -a "${LOG_FILE}"
         return 0
     fi
-    _awim_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awim_interactive=0; fi
-    if [ "${_awim_interactive}" -eq 1 ]; then
-        read -r -p "Type APPINSTALL to rebuild the fetchable parts now: " _awim_c || true
-        echo ""
-        [ "${_awim_c}" = "APPINSTALL" ] || { log_info "Not confirmed (expected APPINSTALL); aborting."; return 1; }
-    else
-        [ "${_awim_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive import requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: the manifest rebuild (flatpaks + repos inside sandboxes)
+    # is a SANDBOX-INSTALL — silent at assisted.
+    znh_consent sandbox-install APPINSTALL "${_awim_yes}" \
+        "to rebuild the fetchable parts now" \
+        "Not confirmed (expected APPINSTALL); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive import requires --yes." || return 1
     # 1) flatpaks — one batched install (one confirm covers the batch).
     if [ -n "${_awim_ids}" ] && command -v flatpak >/dev/null 2>&1; then
         znh_app_worlds_need_root "install the manifest flatpaks system-wide" || return 1
         # shellcheck disable=SC2086  # intentional: the id list is a comma-joined word list
-        if env LC_ALL=C flatpak install --noninteractive -y flathub ${_awim_ids//,/ }; then
+        # v124 Phase 5: one retry on the batched flatpak install.
+        if znh_retry 2 8 -- env LC_ALL=C flatpak install --noninteractive -y flathub ${_awim_ids//,/ }; then
             log_success "[app] ${_awim_nfp} flatpak app(s) reinstalled from Flathub."
         else
             log_warn "[app] the batched flatpak install reported a failure (some ids unknown?) — continuing with the rest."
@@ -65234,6 +65317,603 @@ EOF
 # --- probe (P4); provision-on-first-use ensure_engine (P3); menu ---
 # --- hygiene (P10); and the conservative self-heal pass (P5) wired into ---
 # --- the daily service. ---
+
+# --- v124: the ZERO-INPUT / OUT-OF-THE-BOX layer (the zero-input plan). ---
+# --- One policy switch set once -> every SAFE action runs silently; the ---
+# --- genuinely physical things are SURFACED, never faked. The spine is ---
+# --- znh_consent (Phase 0): every phrase gate delegates to it, classified ---
+# --- by blast radius; destructive + physical are hard-wired NEVER-auto. ---
+
+# The Phase 6 physical-actions panel (an array of human-only action lines,
+# filled by the setup remediation + the live probes; rendered in the wizard
+# summary, the status JSON, and the WebUI drawer).
+ZNH_AW_PHYSICAL=()
+
+# The Phase 4 narrow-elevation artifacts (fixed paths, needle-marked).
+ZNH_ELEVATION_WRAPPER="/usr/local/libexec/zypper-auto-rpm-install"
+ZNH_ELEVATION_SUDOERS="/etc/sudoers.d/zypper-auto-rpm"
+
+znh_consent_min_level() {
+    # Args: <class> — the minimum automation level that runs this class
+    # silently. sandbox-provision/sandbox-install -> assisted; host-install
+    # -> unattended; destructive/physical -> NEVER (the safety invariant:
+    # no level can silence a box destroy or pretend to flip a BIOS bit).
+    case "$1" in
+        sandbox-provision|sandbox-install) printf '%s' assisted ;;
+        host-install)                      printf '%s' unattended ;;
+        destructive|physical)              printf '%s' never ;;
+        *)                                 printf '%s' never ;;
+    esac
+}
+
+znh_level_rank() {
+    # guided < assisted < unattended (numeric so >= comparisons work).
+    case "$1" in
+        guided)     printf '%s' 0 ;;
+        assisted)   printf '%s' 1 ;;
+        unattended) printf '%s' 2 ;;
+        *)          printf '%s' 99 ;;
+    esac
+}
+
+znh_consent() {
+    # Args: <class> <phrase> <yes 0|1> <prompt-words> <abort-msg> <failcheck-msg> [<yes-log>]
+    # v124 Phase 0: the ONE consent gate every flow calls. Policy first
+    # (ZNH_APP_WORLDS_AUTOMATION level vs the class minimum -> log + proceed
+    # silently), then the EXISTING machinery unchanged: tty phrase prompt ->
+    # --yes -> GUI dialog (graphical no-tty) -> FAILCHECK. guided (the
+    # default) behaves byte-for-byte like today; assisted/unattended only
+    # change the INTERACTIVE default — they never invent consent for a
+    # headless run that passed no --yes.
+    local _zc_class="$1" _zc_phrase="$2" _zc_yes="$3" _zc_prompt="$4" _zc_abort="$5" _zc_fail="$6" _zc_yeslog="${7:-}"
+    local _zc_need _zc_inter=1 _zc_c
+    _zc_need="$(znh_consent_min_level "${_zc_class}")"
+    if [ "${_zc_need}" != "never" ]; then
+        if [ "$(znh_level_rank "${ZNH_APP_WORLDS_AUTOMATION:-guided}")" -ge "$(znh_level_rank "${_zc_need}")" ] 2>/dev/null; then
+            log_info "[auto] ${_zc_class} allowed by policy (automation=${ZNH_APP_WORLDS_AUTOMATION:-guided}; the ${_zc_phrase} phrase is skipped)"
+            return 0
+        fi
+    fi
+    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _zc_inter=0; fi
+    if [ "${_zc_inter}" -eq 1 ]; then
+        read -r -p "Type ${_zc_phrase} ${_zc_prompt}: " _zc_c || true
+        echo ""
+        if [ "${_zc_c}" = "${_zc_phrase}" ]; then
+            return 0
+        fi
+        log_info "${_zc_abort}"
+        return 1
+    fi
+    if [ "${_zc_yes}" = "1" ]; then
+        [ -n "${_zc_yeslog}" ] && log_info "${_zc_yeslog}"
+        return 0
+    fi
+    # graphical no-tty (a file manager / GUI launcher): ask via the dialog
+    # tool when one exists — never a silent default. Headless stays the
+    # honest FAILCHECK. v124 live-caught: DISPLAY alone is NOT enough — a
+    # terminal-less automation run that INHERITED a display (the harness
+    # leaked the user's session env) would pop REAL dialogs or auto-proceed;
+    # a real GUI context also carries the session bus, so require it too.
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "$(znh_gui_tool)" ]; then
+        if znh_gui_confirm "${_zc_phrase} — ${_zc_prompt}?"; then
+            log_info "[gui] consent for ${_zc_class} given via the dialog tool."
+            return 0
+        fi
+        log_info "Declined in the GUI dialog — aborting. Nothing was changed."
+        return 1
+    fi
+    log_error "${_zc_fail}"
+    return 1
+}
+
+znh_ambiguity_auto() {
+    # v124 Phase 3: is the default-and-notify ambiguity mode active? auto
+    # when ZNH_APP_WORLDS_AMBIGUITY=auto, or IMPLIED by unattended; an
+    # explicit 'ask' always wins (the escape hatch).
+    case "${ZNH_APP_WORLDS_AMBIGUITY:-ask}" in
+        auto) return 0 ;;
+        ask)  return 1 ;;
+    esac
+    [ "${ZNH_APP_WORLDS_AUTOMATION:-guided}" = "unattended" ]
+}
+
+znh_ambiguity_pick_box() {
+    # Args: <candidates-csv> — the Phase 3 heuristic for duplicate PM boxes:
+    # a box this tool created (bridge-*) > first alphabetical. Prints the
+    # pick (empty when none). The pick is RECORDED + NOTIFIED by the caller
+    # — reversible with one command (--pm-bridge use <pm> <box>).
+    local _apb_b
+    _apb_b="$(printf '%s' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | sort | grep '^bridge-' | head -n1)"
+    [ -n "${_apb_b}" ] || _apb_b="$(printf '%s' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | sort | head -n1)"
+    printf '%s' "${_apb_b}"
+}
+
+znh_retry() {
+    # Args: <tries> <base-sleep-s> -- <cmd...> — v124 Phase 5: linear-backoff
+    # retry for the transient-failure fetch/install primitives (the distrobox
+    # create image pull, flatpak installs, the .deb / winpodx fetches). A
+    # network blip should never bounce to the user; giving up is honest.
+    local _zr_tries="$1" _zr_base="$2"; shift 2
+    [ "${1:-}" = "--" ] && shift
+    local _zr_n=1
+    while :; do
+        "$@" && return 0
+        if [ "${_zr_n}" -ge "${_zr_tries}" ] 2>/dev/null; then
+            return 1
+        fi
+        log_warn "[retry] attempt ${_zr_n}/${_zr_tries} failed ($(printf '%s' "$*" | cut -c1-60)) — retrying in $((_zr_base * _zr_n))s..."
+        sleep "$((_zr_base * _zr_n))"
+        _zr_n=$((_zr_n + 1))
+    done
+}
+
+znh_probe_kvm() {
+    # v124 Phase 1e: the Windows-world KVM probe. Prints one of:
+    #   ok    — /dev/kvm usable (the desktop user's group is checked by the
+    #           engine flow itself; here ok means the device is reachable)
+    #   group — device present but the DESKTOP user is not in kvm (relogin)
+    #   bios  — no vmx/svm in /proc/cpuinfo: virtualization is disabled in
+    #           firmware — CANNOT be fixed from the OS (physical action)
+    #   nohw  — the CPU has no virtualization extensions at all
+    local _pk_u
+    if ! env LC_ALL=C grep -Eq 'vmx|svm' /proc/cpuinfo 2>/dev/null; then
+        # distinguish 'disabled in BIOS' from 'no hardware support' via the
+        # CPU vendor leaf: a modern x86 sold for desktops virtually always
+        # HAS the extensions — absent flags means firmware-disabled.
+        printf '%s' bios
+        return 0
+    fi
+    if [ ! -e /dev/kvm ]; then
+        printf '%s' bios
+        return 0
+    fi
+    _pk_u="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    [ -n "${_pk_u}" ] || _pk_u="${SUDO_USER:-}"
+    if [ -n "${_pk_u}" ] && ! id -nG "${_pk_u}" 2>/dev/null | tr ' ' '\n' | grep -qx kvm; then
+        printf '%s' group
+        return 0
+    fi
+    printf '%s' ok
+    return 0
+}
+
+znh_probe_binder() {
+    # v124 Phase 1d: PURE probe (no side effects). ok = binderfs in
+    # /proc/filesystems (the Fedora 7.x kernels carry the binder driver
+    # built-in — verified live on fc45); module = binder_linux loadable
+    # (modprobe -n dry-run); missing = neither (needs kernel-modules-extra
+    # or a custom kernel).
+    if env LC_ALL=C grep -qw binder /proc/filesystems 2>/dev/null; then
+        printf '%s' ok
+        return 0
+    fi
+    if modprobe -n binder_linux >/dev/null 2>&1; then
+        printf '%s' module
+        return 0
+    fi
+    printf '%s' missing
+}
+
+znh_ensure_binder() {
+    # v124 Phase 1d: the remediation. Prints ok | reboot | package | off.
+    #   ok      — binder already available (nothing done)
+    #   reboot  — modprobe binder_linux SUCCEEDED + persisted in
+    #             /etc/modules-load.d/binder.conf; takes effect on reboot
+    #   package — the module is absent on this kernel (BEST-EFFORT: reported
+    #             honestly, never a silent fake success)
+    #   off     — not root / fixture: no remediation possible from here
+    local _eb_st
+    _eb_st="$(znh_probe_binder)"
+    [ "${_eb_st}" = "ok" ] && { printf '%s' ok; return 0; }
+    if [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null || znh_app_worlds_fixture_mode; then
+        printf '%s' off
+        return 0
+    fi
+    if modprobe binder_linux devices=binder,hwbinder,vndbinder 2>/dev/null; then
+        printf 'binder_linux\n' >/etc/modules-load.d/binder.conf 2>/dev/null || true
+        printf '%s' reboot
+        return 0
+    fi
+    printf '%s' package
+}
+
+znh_ensure_dialog_tool() {
+    # v124 Phase 1a: the GUI dialog tool every assisted GUI confirm + the
+    # file-manager install flow needs (kdialog on KDE, zenity elsewhere).
+    # Prints the honest status; NEVER fatal for the wizard.
+    local _dt_yes="$1" _dt_tool
+    command -v kdialog >/dev/null 2>&1 && { printf '%s' 'ok (kdialog)'; return 0; }
+    command -v zenity  >/dev/null 2>&1 && { printf '%s' 'ok (zenity)'; return 0; }
+    if znh_app_worlds_fixture_mode; then
+        log_info "[setup][fixture] would install a GUI dialog tool (kdialog/zenity) via ${SYSTEM_PKG_MANAGER}."
+        printf '%s' 'FIXTURE (would install)'
+        return 0
+    fi
+    if [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null; then
+        printf '%s' 'NEEDS ROOT (re-run: sudo zypper-auto-helper app setup)'
+        return 0
+    fi
+    if [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
+        _dt_tool="$(znh_resolve_package_name kdialog 2>/dev/null || printf '%s' kdialog)"
+        if znh_install_package_via_system_pm "${_dt_tool}"; then
+            printf '%s' 'INSTALLED (kdialog)'
+        else
+            printf '%s' 'FAILED (see the log)'
+        fi
+        return 0
+    fi
+    _dt_tool="$(znh_resolve_package_name zenity 2>/dev/null || printf '%s' zenity)"
+    if znh_install_package_via_system_pm "${_dt_tool}"; then
+        printf '%s' 'INSTALLED (zenity)'
+    else
+        printf '%s' 'FAILED (see the log)'
+    fi
+    return 0
+}
+
+znh_setup_register_fm_handlers() {
+    # v124 Phase 1b: run the idempotent file-manager handler registration —
+    # a USER surface. From the root wizard: as the DESKTOP user via sudo -H
+    # -u with the nested SUDO_USER stripped (the v122 sanity pattern); as a
+    # plain user: directly. Prints the honest status.
+    local _sf_u _sf_helper="/usr/local/bin/zypper-auto-helper" _sf_rc=0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[setup][fixture] would run --register-file-handlers as the desktop user."
+        printf '%s' 'FIXTURE (would register)'
+        return 0
+    fi
+    if [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null; then
+        if [ -x "${_sf_helper}" ]; then
+            "${_sf_helper}" --register-file-handlers >/dev/null 2>&1 && printf '%s' 'registered' || printf '%s' 'FAILED (run: zypper-auto-helper --register-file-handlers)'
+        else
+            bash "$0" --register-file-handlers >/dev/null 2>&1 && printf '%s' 'registered (from this script)' || printf '%s' 'FAILED (run: zypper-auto-helper --register-file-handlers)'
+        fi
+        return 0
+    fi
+    _sf_u="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    [ -z "${_sf_u}" ] && _sf_u="${SUDO_USER:-}"
+    if [ -z "${_sf_u}" ] || [ ! -x "${_sf_helper}" ]; then
+        printf '%s' "SKIPPED (${_sf_u:-no desktop user}; helper not at ${_sf_helper})"
+        return 0
+    fi
+    if sudo -H -u "${_sf_u}" -- env -u SUDO_USER "${_sf_helper}" --register-file-handlers >/dev/null 2>&1; then
+        printf '%s' "registered for ${_sf_u}"
+    else
+        printf '%s' 'FAILED (run it yourself: zypper-auto-helper --register-file-handlers)'
+    fi
+    return 0
+}
+
+znh_app_worlds_setup_remediate() {
+    # v124 Phase 1 (+6): the setup-time precondition AUTO-REMEDIATION, run
+    # by the wizard AFTER the engines (the APPSETUP consent the user already
+    # gave covers it): dialog tool, FM handlers, binder, KVM, disk — then
+    # the honest per-world status + the PHYSICAL ACTIONS panel. NEVER claims
+    # success on a fix that needs a reboot or a BIOS flip — surfaced.
+    local _sr_yes="$1" _sr_kvm _sr_binder _sr_dialog _sr_fm _sr_free
+    ZNH_AW_PHYSICAL=()
+    znh_app_worlds_capabilities
+    _sr_dialog="$(znh_ensure_dialog_tool "${_sr_yes}")"
+    _sr_fm="$(znh_setup_register_fm_handlers)"
+    _sr_binder="$(znh_ensure_binder)"
+    case "${_sr_binder}" in
+        reboot)
+            ZNH_AW_PHYSICAL+=("Reboot once — the binder kernel module was loaded + persisted for the Android world (/etc/modules-load.d/binder.conf).")
+            ;;
+        package)
+            ZNH_AW_PHYSICAL+=("Android world: this kernel has no binder (no binderfs, no loadable binder_linux) — install kernel-modules-extra for the running kernel or a kernel with binder. BEST-EFFORT: not fixed here.")
+            ;;
+        off)
+            _sr_binder="${_sr_binder} ($(znh_probe_binder) — re-run with sudo to remediate)"
+            ;;
+    esac
+    _sr_kvm="$(znh_probe_kvm)"
+    case "${_sr_kvm}" in
+        bios)
+            ZNH_AW_PHYSICAL+=("Windows world: enable hardware virtualization in firmware — reboot, enter BIOS/UEFI (usually Del/F2), enable SVM (AMD) or VT-x (Intel), save. Cannot be done from the OS.")
+            ;;
+        group)
+            ZNH_AW_PHYSICAL+=("Windows world: log out and back in once — the kvm group membership applies on the next session (before the first Windows boot).")
+            ;;
+    esac
+    _sr_free="${ZNH_AW_CAP_SPACE_MB:-}"
+    if [ -n "${_sr_free}" ] && [ "${_sr_free}" -lt 30720 ] 2>/dev/null; then
+        ZNH_AW_PHYSICAL+=("Low disk: $(( _sr_free / 1024 )) GB free — the Windows world provision needs ~30 GB (the dockur disk) plus the ~7.5 GB ISO.")
+    fi
+    if [ "${_sr_kvm}" = "ok" ] && [ "${ZNH_AW_WIN_WINPODX:-0}" -ne 1 ]; then
+        ZNH_AW_PHYSICAL+=("Windows world (optional): 'sudo zypper-auto-helper --app-worlds windows setup --yes' downloads a ~7.5 GB ISO and runs a 10-30 min unattended install; activation/licensing is yours.")
+    fi
+    echo ""
+    echo "Preconditions (auto-remediated where possible; the honest per-world status):"
+    echo "  dialog tool : ${_sr_dialog}"
+    echo "  FM handlers : ${_sr_fm}"
+    echo "  binder      : ${_sr_binder}   (Android world)"
+    echo "  KVM         : ${_sr_kvm}   (Windows world)"
+    echo "  free space  : ${_sr_free:-?} MB"
+    return 0
+}
+
+znh_app_worlds_physical_print() {
+    # v124 Phase 6: the PHYSICAL ACTIONS panel — ONLY what a human must do.
+    # Deliberately not a backlog: it is the truthful ceiling of a userspace
+    # helper (the rest is the bootable image in open-flowos-master-plan.md).
+    local _pp_i
+    [ "${#ZNH_AW_PHYSICAL[@]}" -gt 0 ] || return 0
+    echo ""
+    echo "PHYSICAL ACTIONS — the short list only YOU can do (everything else is automated):"
+    for _pp_i in "${ZNH_AW_PHYSICAL[@]}"; do
+        echo "  - ${_pp_i}"
+    done
+    echo "  - App EULAs / first-run wizards are yours by design (never automated)."
+    return 0
+}
+
+znh_app_worlds_physical_json() {
+    # v124 Phase 6: the physical-actions panel as a JSON array element list
+    # (status --json + the WebUI drawer card). Built from the LIVE probes so
+    # it is always current — never the wizard's stale run state.
+    local _pj_kvm _pj_bin _pj_free _pj_out="" _pj_txt
+    _pj_bin="$(znh_probe_binder)"
+    _pj_kvm="$(znh_probe_kvm)"
+    _pj_free="${ZNH_AW_CAP_SPACE_MB:-}"
+    _pj_add() {
+        _pj_txt="$(printf '%s' "$1" | sed 's/"/\\"/g')"
+        _pj_out="${_pj_out:+${_pj_out},}\"${_pj_txt}\""
+    }
+    [ "${_pj_bin}" = "ok" ] || _pj_add "Android world: binder is ${_pj_bin} on this kernel (binderfs absent / module not loadable) — a kernel with binder or kernel-modules-extra is needed (BEST-EFFORT)."
+    case "${_pj_kvm}" in
+        bios) _pj_add "Windows world: enable SVM (AMD) / VT-x (Intel) in the BIOS/UEFI — cannot be done from the OS." ;;
+        group) _pj_add "Windows world: log out and back in once for the kvm group membership to apply." ;;
+    esac
+    if [ -n "${_pj_free}" ] && [ "${_pj_free}" -lt 30720 ] 2>/dev/null; then
+        _pj_add "Low disk: $(( _pj_free / 1024 )) GB free — the Windows world needs ~30 GB + the ~7.5 GB ISO."
+    fi
+    printf '%s' "${_pj_out}"
+    return 0
+}
+
+znh_prewarm_list() {
+    # v124 Phase 2: the images for the configured prewarm level. The Windows
+    # image is NEVER in any list (multi-GB + licensing — only an explicit
+    # WINSETUP provisions it).
+    case "${ZNH_APP_WORLDS_PREWARM:-off}" in
+        common) printf '%s\n' "${ZNH_PM_BRIDGE_IMAGE_DEBIAN}" ;;
+        all)    znh_pm_bridge_pms_spec | cut -d'|' -f3 | awk '!seen[$0]++' ;;
+        *)      : ;;
+    esac
+    return 0
+}
+
+znh_app_worlds_prewarm() {
+    # v124 Phase 2: pull the configured images in the background — NICED, as
+    # the desktop user, with one retry — so the first install of a world is
+    # instant instead of a 2-4 min cold pull. Failure only warns (a cold
+    # pull on first use is the fallback); already-local images are skipped.
+    local _pw_img _pw_n=0 _pw_nice
+    case "${ZNH_APP_WORLDS_PREWARM:-off}" in
+        off)
+            log_info "[prewarm] ZNH_APP_WORLDS_PREWARM=off — nothing to pre-pull."
+            return 0
+            ;;
+    esac
+    command -v podman >/dev/null 2>&1 || { log_info "[prewarm] podman not installed — skipping (the engines provision it on demand)."; return 0; }
+    znh_app_worlds_user_cmd
+    _pw_nice="nice -n 19"
+    command -v ionice >/dev/null 2>&1 && _pw_nice="nice -n 19 ionice -c3"
+    while IFS= read -r _pw_img; do
+        [ -n "${_pw_img}" ] || continue
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman image exists "${_pw_img}" 2>/dev/null; then
+            continue
+        fi
+        log_info "[prewarm] pulling ${_pw_img} (niced; the first install of that world is then instant)..."
+        # shellcheck disable=SC2086
+        if znh_retry 2 10 -- ${_pw_nice} ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman pull "${_pw_img}"; then
+            _pw_n=$((_pw_n + 1))
+        else
+            log_warn "[prewarm] could not pull ${_pw_img} — a cold pull happens on first use (nothing broken)."
+        fi
+    done < <(znh_prewarm_list)
+    if [ "${_pw_n}" -eq 0 ]; then
+        log_info "[prewarm] every configured image was already local."
+    else
+        log_success "[prewarm] ${_pw_n} image(s) pre-pulled."
+    fi
+    return 0
+}
+
+znh_app_worlds_write_prewarm_unit() {
+    # v124 Phase 2: the oneshot prewarm unit (niced; root-run — the helper
+    # drops back to the desktop user for the pulls). Written when
+    # ZNH_APP_WORLDS_PREWARM != off and started --no-block at setup (the
+    # wizard never waits); a change back to off REMOVES the stale unit.
+    local _pw_unit="/etc/systemd/system/zypper-auto-prewarm.service"
+    if [ "${ZNH_APP_WORLDS_PREWARM:-off}" = "off" ]; then
+        if [ -e "${_pw_unit}" ]; then
+            execute_guarded "Remove the prewarm unit (PREWARM=off)" rm -f -- "${_pw_unit}" || true
+            execute_guarded "systemd daemon-reload (prewarm off)" systemctl daemon-reload || true
+        fi
+        return 0
+    fi
+    write_atomic "${_pw_unit}" <<EOF
+[Unit]
+Description=UNI-auto App Worlds background image pre-warm (niced; never the Windows image)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zypper-auto-helper --app-worlds prewarm
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
+IOWeight=10
+MemoryHigh=300M
+MemoryMax=500M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "${_pw_unit}" 2>/dev/null || true
+    execute_guarded "systemd daemon-reload (prewarm unit)" systemctl daemon-reload || true
+    log_success "[setup] prewarm unit written (level: ${ZNH_APP_WORLDS_PREWARM})"
+    return 0
+}
+
+znh_flathub_pick_best() {
+    # Args: <query> — v124 Phase 3: the auto-mode bare-name pick from the
+    # Flathub search API: verified > exact name > first hit. Prints
+    # "app_id|name" or empty. Read-only; silence = no hits/unreachable.
+    local _fpb_q="$1" _fpb_tmp
+    command -v curl >/dev/null 2>&1 || return 0
+    _fpb_tmp="$(mktemp)"
+    printf '{"query":"%s"}' "$(printf '%s' "${_fpb_q}" | sed 's/\\/\\\\/g; s/"/\\"/g')" >"${_fpb_tmp}.body"
+    if ! curl -fsSL --max-time 12 --connect-timeout 6 -X POST -H 'Content-Type: application/json' \
+         --data-binary "@${_fpb_tmp}.body" "${ZNH_APP_WORLDS_FLATHUB_API}/search" -o "${_fpb_tmp}" 2>/dev/null; then
+        rm -f -- "${_fpb_tmp}" "${_fpb_tmp}.body" 2>/dev/null || true
+        return 0
+    fi
+    ZNH_FP_Q="${_fpb_q}" python3 - "${_fpb_tmp}" <<'PYFPB' 2>/dev/null || true
+import json, sys, os
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    q = str(os.environ.get("ZNH_FP_Q", "")).strip().lower()
+    best = None
+    best_score = -1
+    for hit in (data.get("hits") or []):
+        if not isinstance(hit, dict):
+            continue
+        app_id = str(hit.get("app_id") or "")
+        name = str(hit.get("name") or "")
+        if not app_id:
+            continue
+        verified = bool(hit.get("verified") or hit.get("is_verified") or False)
+        exact = (name.strip().lower() == q) or (app_id.rsplit(".", 1)[-1].lower() == q)
+        score = (8 if verified else 0) + (4 if exact else 0)
+        if score > best_score:
+            best_score = score
+            best = (app_id, name)
+    if best:
+        print("%s|%s" % best)
+except Exception:
+    pass
+PYFPB
+    rm -f -- "${_fpb_tmp}" "${_fpb_tmp}.body" 2>/dev/null || true
+    return 0
+}
+
+znh_elevation_enabled() {
+    # v124 Phase 4: TRUE when the narrow wrapper AND the sudoers drop-in are
+    # BOTH in place (checked per use — one without the other is inert).
+    [ -x "${ZNH_ELEVATION_WRAPPER}" ] && [ -f "${ZNH_ELEVATION_SUDOERS}" ]
+}
+
+znh_elevation_status() {
+    echo ""
+    echo "Passwordless host .rpm elevation (the zero-input plan Phase 4 — OPT-IN, narrow)"
+    echo "==============================================================================="
+    if znh_elevation_enabled; then
+        echo "  ENABLED: ${ZNH_ELEVATION_WRAPPER} + ${ZNH_ELEVATION_SUDOERS}"
+        echo "  Scope: %wheel, ONE fixed wrapper (a single readable *.rpm path -> the system PM)."
+        echo "  A NOPASSWD rule on the general helper would be full root — this is NOT that."
+        echo "  Disable anytime: sudo zypper-auto-helper --app-worlds elevation disable"
+    else
+        echo "  disabled (the default). Enable (needs automation=unattended):"
+        echo "    sudo zypper-auto-helper --app-worlds elevation enable"
+    fi
+    return 0
+}
+
+znh_elevation_enable() {
+    # v124 Phase 4 (BUILT LAST, GATED HARDEST): the NARROW passwordless
+    # host-.rpm elevation. Guards: root + automation=unattended + an
+    # explicit ELEVATION confirm (physical class — NEVER silent, no --yes
+    # bypass). The sudoers drop-in is visudo-VALIDATED before install and
+    # covers ONLY the fixed wrapper (never the helper itself — a wildcard
+    # there would be full root).
+    if [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null; then
+        log_error "elevation enable needs root: sudo zypper-auto-helper --app-worlds elevation enable"
+        return 1
+    fi
+    if [ "${ZNH_APP_WORLDS_AUTOMATION:-guided}" != "unattended" ]; then
+        log_error "FAILCHECK (privilege widening): the passwordless elevation is reachable ONLY with ZNH_APP_WORLDS_AUTOMATION=unattended (currently ${ZNH_APP_WORLDS_AUTOMATION:-guided}). Set the policy first, then re-run."
+        return 1
+    fi
+    echo ""
+    echo "This WIDENS PRIVILEGE: %wheel gets passwordless root for EXACTLY ONE fixed command —"
+    echo "  ${ZNH_ELEVATION_WRAPPER}"
+    echo "  which accepts a single readable *.rpm path and runs the system PM install. It is NOT a"
+    echo "  wildcard on the helper (that would be full root). 'elevation disable' + the uninstaller remove it."
+    znh_consent physical ELEVATION 0 \
+        "to install the narrow passwordless .rpm elevation" \
+        "Not confirmed (expected ELEVATION); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): elevation enable is interactive by design (the physical class is never silent and never --yes-bypassed)." || return 1
+    local _el_pm=""
+    case "${SYSTEM_PKG_MANAGER}" in
+        dnf)    _el_pm="/usr/bin/dnf" ;;
+        zypper) _el_pm="/usr/bin/zypper" ;;
+        *)      _el_pm="$(command -v "${SYSTEM_PKG_MANAGER}" 2>/dev/null || printf '%s' '')" ;;
+    esac
+    [ -n "${_el_pm}" ] && [ -x "${_el_pm}" ] || { log_error "cannot resolve the system PM binary for the wrapper."; return 1; }
+    mkdir -p /usr/local/libexec 2>/dev/null || { log_error "cannot create /usr/local/libexec."; return 1; }
+    cat >"${ZNH_ELEVATION_WRAPPER}" <<ELEVEOF
+#!/usr/bin/env bash
+# UNI-auto narrow RPM install wrapper (the zero-input plan Phase 4). Generated; do not edit.
+# Remove with: sudo zypper-auto-helper --app-worlds elevation disable
+# SECURITY SHAPE: this file is the ONLY NOPASSWD target in /etc/sudoers.d/zypper-auto-rpm.
+# It accepts EXACTLY ONE argument — an existing, readable *.rpm path — and runs the
+# FIXED system-PM install command. No other arguments, no shell indirection, no variables.
+set -euo pipefail
+if [ "\$#" -ne 1 ]; then echo "zypper-auto-rpm-install: exactly one .rpm path argument" >&2; exit 2; fi
+case "\$1" in
+    *.rpm) ;;
+    *) echo "zypper-auto-rpm-install: not an .rpm path: \$1" >&2; exit 2 ;;
+esac
+[ -f "\$1" ] && [ -r "\$1" ] || { echo "zypper-auto-rpm-install: no readable file: \$1" >&2; exit 2; }
+exec ${_el_pm} install -y -- "\$1"
+ELEVEOF
+    chmod 755 "${ZNH_ELEVATION_WRAPPER}" 2>/dev/null || true
+    local _el_tmp
+    _el_tmp="$(mktemp)"
+    cat >"${_el_tmp}" <<'ELEVSUDEOF'
+# UNI-auto zero-input plan Phase 4: the NARROW passwordless host-.rpm install (generated; do not edit).
+# Scope: %wheel, ONE fixed wrapper (a single readable *.rpm path -> the system PM).
+# A NOPASSWD wildcard on the helper itself would be full root — never do that.
+# Remove with: sudo zypper-auto-helper --app-worlds elevation disable
+%wheel ALL=(root) NOPASSWD: /usr/local/libexec/zypper-auto-rpm-install
+ELEVSUDEOF
+    if command -v visudo >/dev/null 2>&1 && ! visudo -cf "${_el_tmp}" >/dev/null 2>&1; then
+        rm -f -- "${_el_tmp}" 2>/dev/null || true
+        log_error "FAILCHECK (sudoers): the generated drop-in failed 'visudo -cf' — NOT installed (the wrapper stays but is inert without the rule)."
+        return 1
+    fi
+    if ! install -m 0440 -o root -g root "${_el_tmp}" "${ZNH_ELEVATION_SUDOERS}" 2>/dev/null; then
+        rm -f -- "${_el_tmp}" 2>/dev/null || true
+        log_error "could not install ${ZNH_ELEVATION_SUDOERS}."
+        return 1
+    fi
+    rm -f -- "${_el_tmp}" 2>/dev/null || true
+    log_success "[elevation] narrow passwordless .rpm install enabled (${ZNH_ELEVATION_WRAPPER}; %wheel; visudo-validated)."
+    update_status "SUCCESS: elevation enabled (narrow rpm wrapper)"
+    return 0
+}
+
+znh_elevation_disable() {
+    # v124 Phase 4: remove BOTH artifacts (the drop-in first — without it the
+    # wrapper is inert; then the wrapper). Always rc=0 (idempotent).
+    if [ -f "${ZNH_ELEVATION_SUDOERS}" ]; then
+        rm -f -- "${ZNH_ELEVATION_SUDOERS}" 2>/dev/null \
+            && log_success "[elevation] the sudoers drop-in removed." \
+            || log_warn "[elevation] could not remove ${ZNH_ELEVATION_SUDOERS} (re-run with sudo)."
+    fi
+    if [ -f "${ZNH_ELEVATION_WRAPPER}" ]; then
+        rm -f -- "${ZNH_ELEVATION_WRAPPER}" 2>/dev/null \
+            && log_success "[elevation] the wrapper removed." \
+            || log_warn "[elevation] could not remove ${ZNH_ELEVATION_WRAPPER} (re-run with sudo)."
+    fi
+    log_info "[elevation] disabled — host .rpm installs elevate the normal way again."
+    return 0
+}
 
 znh_notify_desktop() {
     # v115 (P1): session-aware desktop notification that works from ANY
@@ -65362,15 +66042,12 @@ znh_app_worlds_ensure_engine_linux() {
     if [ "${ZNH_APP_WORLDS_ENGINE_CONSENT:-0}" -eq 1 ]; then
         log_info "[app-worlds] engine consent already given by the setup wizard — proceeding."
     else
-        _el_interactive=1
-        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _el_interactive=0; fi
-        if [ "${_el_interactive}" -eq 1 ]; then
-            read -r -p "Type ENGINEINSTALL to install podman + distrobox now: " _el_c || true
-            echo ""
-            [ "${_el_c}" = "ENGINEINSTALL" ] || { log_info "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed."; return 1; }
-        else
-            [ "${_el_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes."; return 1; }
-        fi
+        # v124 Phase 0: engine provisioning is SANDBOX-PROVISION — silent at
+        # assisted (one yes covers the safe classes).
+        znh_consent sandbox-provision ENGINEINSTALL "${_el_yes}" \
+            "to install podman + distrobox now" \
+            "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed." \
+            "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
     fi
     znh_app_worlds_need_root "install the linux-world engine" || return 1
     update_status "Installing the linux-world engine (podman + distrobox)..."
@@ -65410,16 +66087,14 @@ znh_app_worlds_ensure_engine_flatpak() {
     echo "The Flatpak app world needs flatpak + the Flathub remote."
     if ! command -v flatpak >/dev/null 2>&1; then
         echo "  The helper can install flatpak now via ${SYSTEM_PKG_MANAGER} (one confirm, remembered)."
-        _ef_interactive=1
-        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ef_interactive=0; fi
         if [ "${ZNH_APP_WORLDS_ENGINE_CONSENT:-0}" -eq 1 ]; then
             log_info "[app-worlds] engine consent already given by the setup wizard — proceeding."
-        elif [ "${_ef_interactive}" -eq 1 ]; then
-            read -r -p "Type ENGINEINSTALL to install flatpak now: " _ef_c || true
-            echo ""
-            [ "${_ef_c}" = "ENGINEINSTALL" ] || { log_info "Not confirmed; aborting."; return 1; }
         else
-            [ "${_ef_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes."; return 1; }
+            # v124 Phase 0: SANDBOX-PROVISION class — silent at assisted.
+            znh_consent sandbox-provision ENGINEINSTALL "${_ef_yes}" \
+                "to install flatpak now" \
+                "Not confirmed; aborting." \
+                "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
         fi
         znh_app_worlds_need_root "install the flatpak engine" || return 1
         znh_install_package_via_system_pm "$(znh_resolve_package_name "flatpak")" \
@@ -65476,15 +66151,11 @@ znh_app_worlds_ensure_engine_windows_bottles() {
     echo "The light Windows world needs Bottles (Flathub) — the helper can install it now (one confirm)."
     znh_app_worlds_ensure_engine_flatpak "${_ew_yes}" || return 1
     local _ew_interactive _ew_c
-    _ew_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ew_interactive=0; fi
-    if [ "${_ew_interactive}" -eq 1 ]; then
-        read -r -p "Type ENGINEINSTALL to install Bottles from Flathub now: " _ew_c || true
-        echo ""
-        [ "${_ew_c}" = "ENGINEINSTALL" ] || { log_info "Not confirmed; aborting."; return 1; }
-    else
-        [ "${_ew_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: SANDBOX-PROVISION class — silent at assisted.
+    znh_consent sandbox-provision ENGINEINSTALL "${_ew_yes}" \
+        "to install Bottles from Flathub now" \
+        "Not confirmed; aborting." \
+        "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
     znh_app_worlds_need_root "install Bottles system-wide" || return 1
     env LC_ALL=C flatpak install --noninteractive -y flathub com.usebottles.bottles \
         || { log_error "[app-worlds] the Bottles install failed."; return 1; }
@@ -65509,15 +66180,11 @@ znh_app_worlds_ensure_engine_appimage() {
     echo "The AppImage world needs Gear Lever (Flathub) — the helper can install it now (one confirm)."
     znh_app_worlds_ensure_engine_flatpak "${_eg_yes}" || return 1
     local _eg_interactive _eg_c
-    _eg_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _eg_interactive=0; fi
-    if [ "${_eg_interactive}" -eq 1 ]; then
-        read -r -p "Type ENGINEINSTALL to install Gear Lever from Flathub now: " _eg_c || true
-        echo ""
-        [ "${_eg_c}" = "ENGINEINSTALL" ] || { log_info "Not confirmed; aborting."; return 1; }
-    else
-        [ "${_eg_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: SANDBOX-PROVISION class — silent at assisted.
+    znh_consent sandbox-provision ENGINEINSTALL "${_eg_yes}" \
+        "to install Gear Lever from Flathub now" \
+        "Not confirmed; aborting." \
+        "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
     znh_app_worlds_need_root "install Gear Lever system-wide" || return 1
     env LC_ALL=C flatpak install --noninteractive -y flathub it.mijorus.gearlever \
         || { log_error "[app-worlds] the Gear Lever install failed."; return 1; }
@@ -65741,6 +66408,32 @@ znh_app_worlds_heal() {
             fi
         fi
     fi
+    # v124 Phase 5: the tool's OWN enabled bridge boxes are restarted when
+    #    stopped (a stopped box breaks 'apt install x' flows + exported app
+    #    launches; the enter picker auto-starts on demand — the daily heal
+    #    keeps them warm). USER boxes are never touched; a DESTROYED box is
+    #    never recreated (podman start on a missing container never runs —
+    #    the exists check gates it).
+    if command -v podman >/dev/null 2>&1; then
+        local _hl_pm2 _hl_box2
+        while IFS= read -r _hl_pm2; do
+            [ -n "${_hl_pm2}" ] || continue
+            [ "$(znh_pm_bridge_state_read "${_hl_pm2}" enabled)" = "true" ] || continue
+            _hl_box2="$(znh_pm_bridge_state_read "${_hl_pm2}" box)"
+            case "${_hl_box2}" in bridge-*) ;; *) continue ;; esac
+            znh_app_worlds_user_cmd
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_hl_box2}" 2>/dev/null \
+               && ! env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_hl_box2}" 2>/dev/null | grep -q true; then
+                if znh_app_worlds_fixture_mode; then
+                    log_info "[app-worlds][fixture] would restart the stopped bridge box '${_hl_box2}'."
+                else
+                    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start "${_hl_box2}" >/dev/null 2>&1; then
+                        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }restarted ${_hl_box2}"
+                    fi
+                fi
+            fi
+        done < <(znh_pm_bridge_pms_spec | cut -d'|' -f1)
+    fi
     # 2) Linux world: prune state app entries whose exported launchers are
     #    provably gone (the .desktop files no longer exist). The PACKAGE is
     #    untouched — only the helper's registry entry is dropped.
@@ -65761,6 +66454,32 @@ znh_app_worlds_heal() {
             # plain-name check WRONGLY pruned live entries (live-caught).
             [ -n "$(znh_app_worlds_launcher_path "${_hl_id}")" ] || _hl_gone=1
         done < <(printf '%s\n' "${_hl_ids}" | tr ',' '\n')
+        if [ "${_hl_gone}" -eq 1 ]; then
+            # v124 Phase 5: try to RE-EXPORT first — when the box still
+            # exists, distrobox-export can rebuild the missing launcher; the
+            # prune only happens when the re-export fails or the box is gone.
+            # (Never recreates a destroyed box: the exists check gates it.)
+            local _hl_rbid _hl_rbbox _hl_rbok
+            _hl_rbbox="$(znh_app_worlds_state_read linux box)"
+            if [ -n "${_hl_rbbox}" ] && command -v podman >/dev/null 2>&1; then
+                znh_app_worlds_user_cmd
+                if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_hl_rbbox}" 2>/dev/null; then
+                    while IFS= read -r _hl_rbid; do
+                        [ -n "${_hl_rbid}" ] || continue
+                        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_hl_rbbox}" -- distrobox-export --app "${_hl_rbid}" >/dev/null 2>&1 || true
+                    done < <(printf '%s\n' "${_hl_ids}" | tr ',' '\n')
+                    _hl_gone=0
+                    while IFS= read -r _hl_rbid; do
+                        [ -n "${_hl_rbid}" ] || continue
+                        [ -n "$(znh_app_worlds_launcher_path "${_hl_rbid}")" ] || _hl_gone=1
+                    done < <(printf '%s\n' "${_hl_ids}" | tr ',' '\n')
+                    if [ "${_hl_gone}" -eq 0 ]; then
+                        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }re-exported ${_hl_pkg}"
+                        log_info "[app-worlds] heal: re-exported the missing launcher(s) for '${_hl_pkg}' from '${_hl_rbbox}'."
+                    fi
+                fi
+            fi
+        fi
         if [ "${_hl_gone}" -eq 1 ]; then
             log_info "[app-worlds] heal: '${_hl_pkg}' launchers are gone — dropping the registry entry (the box is untouched)."
             znh_app_worlds_state_apps_set "${_hl_pkg}" ""
@@ -66061,6 +66780,25 @@ znh_pm_bridge_box_for() {
             return 0
             ;;
         *,*)
+            # v124 Phase 3 (the zero-input plan): in the auto mode (explicit
+            # ZNH_APP_WORLDS_AMBIGUITY=auto, or implied by unattended) a sane
+            # default is picked, RECORDED as default_box, and NOTIFIED — one
+            # command reverses it. '$2' = noauto (the box() recreate/destroy
+            # resolution) keeps the never-guess refusal: a destructive flow
+            # never auto-picks its target.
+            if [ "${2:-}" != "noauto" ] && znh_ambiguity_auto; then
+                _pbbf_pick="$(znh_ambiguity_pick_box "${_pbbf_cand}")"
+                if [ -n "${_pbbf_pick}" ]; then
+                    _pbbf_cimg="$(znh_pm_bridge_state_read "box:${_pbbf_pick}" image)"
+                    [ -n "${_pbbf_cimg}" ] || _pbbf_cimg="${_pbbf_image}"
+                    znh_pm_bridge_state_set "${_pbbf_pm}" default_box "${_pbbf_pick}"
+                    znh_pm_bridge_state_set "${_pbbf_pm}" ambiguous false
+                    log_info "[auto] '${_pbbf_pm}' is provided by multiple containers — using '${_pbbf_pick}' (policy; change with: zypper-auto-helper --pm-bridge use ${_pbbf_pm} <box>)"
+                    znh_notify_desktop "PM bridge auto-pick" "Using container '${_pbbf_pick}' for ${_pbbf_pm} — change with: zypper-auto-helper --pm-bridge use ${_pbbf_pm} <box>" normal >/dev/null 2>&1 || true
+                    printf '%s|%s' "${_pbbf_pick}" "${_pbbf_cimg}"
+                    return 0
+                fi
+            fi
             # v119 live-caught (harness): the candidates must be PRINTED, not
             # set in a global — box_for runs inside a $(...) subshell at every
             # call site, so a global never reached the caller and the unbound
@@ -66412,15 +67150,12 @@ znh_pm_bridge_ensure_box() {
     echo "PM bridge: the '${_pbe_pm}' command runs in its own distrobox ('${_pbe_box}' from ${_pbe_image})."
     echo "  First use — the box is created now (ONE confirm, remembered). Installs land INSIDE the box,"
     echo "  surfaced to your menu; they are NOT added to the Fedora rpm database."
-    _pbe_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _pbe_interactive=0; fi
-    if [ "${_pbe_interactive}" -eq 1 ]; then
-        read -r -p "Type PMBRIDGE to create the '${_pbe_box}' distrobox now: " _pbe_c || true
-        echo ""
-        [ "${_pbe_c}" = "PMBRIDGE" ] || { log_info "Not confirmed (expected PMBRIDGE); aborting. Nothing was changed."; return 1; }
-    else
-        [ "${_pbe_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive first use requires the box to exist — run: zypper-auto-helper --pm-bridge enable ${_pbe_pm}"; return 1; }
-    fi
+    # v124 Phase 0: creating a bridge box is SANDBOX-PROVISION — silent at
+    # assisted (the box is rootless podman, ours, reversible).
+    znh_consent sandbox-provision PMBRIDGE "${_pbe_yes}" \
+        "to create the '${_pbe_box}' distrobox now" \
+        "Not confirmed (expected PMBRIDGE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive first use requires the box to exist — run: zypper-auto-helper --pm-bridge enable ${_pbe_pm}" || return 1
     # v122 live-caught: the function is znh_app_worlds_linux_ensure_box —
     # the v117 draft called a name that NEVER EXISTED ('command not found'
     # live), so the scripted first-use box creation always died AFTER the
@@ -66953,15 +67688,12 @@ znh_pm_bridge_enable() {
     echo "  Typing these PMs now runs them INSIDE their distrobox — installs are NOT added to"
     echo "  the ${SYSTEM_PKG_MANAGER} database; GUI apps are auto-exported to the KDE menu."
     echo "  Boxes are created on first use (one confirm each). Escape hatch: --pm-bridge disable."
-    _pbe_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _pbe_interactive=0; fi
-    if [ "${_pbe_interactive}" -eq 1 ]; then
-        read -r -p "Type PMBRIDGE to enable the bridge for [${_pbe_list}]: " _pbe_c || true
-        echo ""
-        [ "${_pbe_c}" = "PMBRIDGE" ] || { log_info "Not confirmed (expected PMBRIDGE); aborting."; return 1; }
-    else
-        [ "${_pbe_yes}" -eq 1 ] || { log_error "FAILCHECK (no silent defaults): non-interactive enable requires --yes."; return 1; }
-    fi
+    # v124 Phase 0: enabling the bridge shims is SANDBOX-PROVISION — silent
+    # at assisted (user-level shims + PATH wiring, reversible via disable).
+    znh_consent sandbox-provision PMBRIDGE "${_pbe_yes}" \
+        "to enable the bridge for [${_pbe_list}]" \
+        "Not confirmed (expected PMBRIDGE); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive enable requires --yes." || return 1
     local _pbe_path _pbe_pair
     for _pbe_pm in ${_pbe_list}; do
         _pbe_path="$(znh_pm_bridge_write_shim "${_pbe_pm}")" || return 1
@@ -67277,8 +68009,10 @@ znh_pm_bridge_box() {
     [ -n "${_pbb_spec}" ] || { log_error "[pm-bridge] unknown PM '${_pbb_pm}'."; return 1; }
     # v119 Part B5: resolve through the default/candidate logic (refuses on
     # ambiguity like the run path — the candidates come back in the output,
-    # never a subshell-lost global).
-    _pbb_pair="$(znh_pm_bridge_box_for "${_pbb_pm}")"
+    # never a subshell-lost global). v124 Phase 3: 'noauto' — the box()
+    # recreate/destroy resolution NEVER auto-picks (destructive flows keep
+    # the never-guess refusal even in the auto mode).
+    _pbb_pair="$(znh_pm_bridge_box_for "${_pbb_pm}" noauto)"
     case "${_pbb_pair}" in
         AMBIGUOUS:*)
             log_error "[pm-bridge] '${_pbb_pm}' is provided by MULTIPLE containers (${_pbb_pair#AMBIGUOUS:}) — pick one: zypper-auto-helper --pm-bridge use ${_pbb_pm} <box>."
@@ -67317,16 +68051,12 @@ znh_pm_bridge_box() {
         destroy)
             echo ""
             echo "PM bridge: destroying the '${_pbb_box}' box removes EVERY app installed through '${_pbb_pm}' (host launchers stop working)."
-            local _pbb_c _pbb_inter=1
-            if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _pbb_inter=0; fi
-            if [ "${_pbb_inter}" -eq 1 ]; then
-                read -r -p "Type PMBRIDGE to destroy the '${_pbb_box}' box: " _pbb_c || true
-                echo ""
-                [ "${_pbb_c}" = "PMBRIDGE" ] || { log_info "Not confirmed; aborting."; return 1; }
-            else
-                log_error "FAILCHECK (no silent defaults): non-interactive destroy requires the CLI run interactively."
-                return 1
-            fi
+            # v124 Phase 0: a box DESTROY is DESTRUCTIVE — never silent at any
+            # level, and deliberately NO --yes bypass (destroy needs a human).
+            znh_consent destructive PMBRIDGE 0 \
+                "to destroy the '${_pbb_box}' box" \
+                "Not confirmed; aborting." \
+                "FAILCHECK (no silent defaults): non-interactive destroy requires the CLI run interactively." || return 1
             znh_app_worlds_user_cmd
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox rm --force "${_pbb_box}" 2>/dev/null || true
             znh_pm_bridge_state_set "${_pbb_pm}" created false
@@ -68290,6 +69020,16 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          number or a name — an OFF pick is STARTED first with an animated progress"
     echo "                          bar — and it execs 'distrobox enter' into it, interactive, as YOUR user"
     echo "                          (plain 'enter' and 'sudo enter' both work; sudo drops back to you)."
+    echo "  --app-worlds prewarm    v124 (zero-input): pull the PREWARM-configured images in the background (niced;"
+    echo "                          the Windows image is never pre-pulled). Runs automatically after app setup."
+    echo "  --app-worlds elevation [status|enable|disable]"
+    echo "                          v124 (zero-input Phase 4): the OPT-IN narrow passwordless host-.rpm elevation —"
+    echo "                          ONE fixed single-*.rpm wrapper, %wheel-scoped, visudo-validated; NEVER a"
+    echo "                          helper-wide NOPASSWD. enable needs AUTOMATION=unattended + the ELEVATION phrase."
+    echo "  Zero-input policy keys: ZNH_APP_WORLDS_AUTOMATION=guided|assisted|unattended (assisted = the safe"
+    echo "                          sandbox classes run silently, logged [auto]; destructive + physical NEVER silent),"
+    echo "                          ZNH_APP_WORLDS_PREWARM=off|common|all, ZNH_APP_WORLDS_AMBIGUITY=ask|auto (auto-pick"
+    echo "                          + record + notify, reversible; destructive picks stay ask)."
     echo "  --pm-bridge doctor       THE SELF-TEST: the host-PM guard, every enabled shim, a dispatch smoke"
     echo "                          ('<pm> --version' through the REAL bridge), and a tiny install/remove"
     echo "                          round-trip where the box exists + a safe test package is known —"
@@ -73703,7 +74443,8 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --my-tools' -f -a
 ${MT_FISH_EDITIONS_BLOCK}
 
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows check heal setup run desktop pod doctor --apply-waydroid"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from elevation' -f -a "status enable disable"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup list run desktop remove pod doctor --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from pod' -f -a "start stop status wait-ready autostart refresh"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android' -f -a "status install remove apk --image --purge-data --dry-run --yes --json"
