@@ -64517,7 +64517,16 @@ znh_enter_container() {
     # (not running), START it first with the animated progress bar, then
     # enter. (distrobox enter would start it too, but this way the user
     # SEES the load progress animated instead of a frozen prompt.)
-    _ent_state="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.State.State}}' "${_ent_box}" 2>/dev/null || true)"
+    # v124.4 (the user's live-caught transcript): the OLD '{{.State.State}}'
+    # template is INVALID on real podman — InspectContainerState has no
+    # State field (live error: "can't evaluate field State in type
+    # *define.InspectContainerState"), so the probe returned EMPTY since
+    # v123 and EVERY enter took the OFF branch, relying on idempotent
+    # 'podman start' (the list said 'running' while the start message said
+    # 'it is OFF' — the contradiction in the transcript). '.State.Status' is
+    # the correct field (live-verified: prints 'running'). An empty result
+    # still falls through to the idempotent start attempt.
+    _ent_state="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.State.Status}}' "${_ent_box}" 2>/dev/null || true)"
     case "${_ent_state}" in
         running|up)
             ;;
