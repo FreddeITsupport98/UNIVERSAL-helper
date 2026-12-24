@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.3"
+ZNH_VERSION="122.4"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -64806,14 +64806,25 @@ znh_app_worlds_winpodx_install_script() {
 
 znh_app_worlds_windows_status() {
     # Args: <json 0|1> — read-only: engine caps + pod state + app count.
-    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n
+    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc
     znh_app_worlds_windows_caps
     _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
     _ews_pod="(winpodx not installed)"
     _ews_apps=""
     if [ -n "${_ews_cmd}" ]; then
         znh_app_worlds_user_cmd
-        _ews_pod="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status </dev/null 2>/dev/null | head -n 2 | tr '\n\t' ' ' || true)"
+        # v122.4 (the live-caught rc=124 doctor job): the winpodx CLI hangs
+        # on EVERY verb while the Windows VM is mid-install/first-boot (even
+        # its --version stops answering) — detect the probe TIMEOUT (the old
+        # pipeline form masked timeout's rc behind tr) and say so honestly
+        # in the JSON instead of an empty 'pod' the drawer renders as
+        # 'unknown'.
+        _ews_raw=""; _ews_rc=0
+        _ews_raw="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status </dev/null 2>/dev/null)" || _ews_rc=$?
+        _ews_pod="$(printf '%s' "${_ews_raw}" | head -n 2 | tr '\n\t' ' ')"
+        if [ "${_ews_rc}" -eq 124 ]; then
+            _ews_pod="(winpodx CLI unresponsive — probe timed out; the Windows VM is likely still installing/booting)"
+        fi
         _ews_apps="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" app list </dev/null 2>/dev/null || true)"
     fi
     _ews_n="$(printf '%s\n' "${_ews_apps}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
@@ -65077,12 +65088,38 @@ znh_app_worlds_windows_pod() {
 }
 
 znh_app_worlds_windows_doctor() {
-    local _ewd_cmd
+    # v122.4 (the live-caught rc=124 WebUI job, empty log): the winpodx CLI
+    # hangs on EVERY verb while the Windows VM is mid-install/first-boot
+    # (dockur downloads the edition ISO + runs the unattended setup on the
+    # first boot; the guest agent is not up yet — even winpodx --version
+    # stops answering, live-measured). The old thin wrapper propagated the
+    # bare timeout rc (124) with NO output, so the WebUI job looked broken
+    # with an empty log. Now the timeout is DETECTED, the FAST podman pod
+    # state is probed, and an honest diagnosis + how to watch the install
+    # is printed before failing rc=1.
+    local _ewd_cmd _ewd_rc _ewd_pod
     _ewd_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewd_cmd}" ] || { log_error "[windows] winpodx is not installed — run: --app-worlds windows setup."; return 1; }
     znh_app_worlds_user_cmd
-    timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewd_cmd}" doctor </dev/null
-    return $?
+    _ewd_rc=0
+    timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewd_cmd}" doctor </dev/null || _ewd_rc=$?
+    if [ "${_ewd_rc}" -eq 124 ]; then
+        _ewd_pod=""
+        if command -v podman >/dev/null 2>&1; then
+            _ewd_pod="$(env LC_ALL=C timeout 10 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Status}}' winpodx-windows 2>/dev/null || true)"
+        fi
+        [ -n "${_ewd_pod}" ] || _ewd_pod="unknown"
+        echo ""
+        echo "[windows] winpodx doctor TIMED OUT after 30s — the winpodx CLI is not answering (while the Windows VM is"
+        echo "           still installing/booting even its --version hangs; the guest agent is not up yet). Read-only — nothing was changed."
+        echo "  Pod state (fast podman probe): ${_ewd_pod}"
+        echo "  Watch the Windows install live:     podman logs -f winpodx-windows"
+        echo "  Or once the CLI answers again:      winpodx pod wait-ready --logs"
+        echo "  Re-run the doctor after the install finishes — it is read-only."
+        log_error "[windows] winpodx doctor timed out after 30s (CLI unresponsive; pod state: ${_ewd_pod}) — the Windows VM is likely still installing. Watch: podman logs -f winpodx-windows"
+        return 1
+    fi
+    return "${_ewd_rc}"
 }
 
 znh_app_worlds_windows_menu_hygiene() {
