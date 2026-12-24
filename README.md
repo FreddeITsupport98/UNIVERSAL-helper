@@ -61,6 +61,9 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 - [Reporting issues](#reporting-issues-top)
 - [Feature highlights (v93–v107)](#feature-highlights)
 - [My tools (vfio — external GitHub tools)](#my-tools)
+- [PM Bridge v2: type any package manager (universal capture + container discovery)](#pm-bridge-v2)
+- [Install from ANY file manager (+ the GUI pickers)](#fm-install)
+- [The Windows World (WinPodX — real Windows on Podman)](#windows-world)
 - [App Worlds (Android via Waydroid + macOS via Darling)](#app-worlds)
 - [The unified `app` verb + All Apps registry (v113)](#app-verb)
 - [The goal](#goal)
@@ -127,6 +130,24 @@ The newest engine capabilities at a glance — moved here from the front page so
 **CLI:** `zypper-auto-helper --my-tools [list|<tool> [status [--probe] [--json]|install [--edition <ed>]|update|remove] [--dry-run] [--yes]` — `list` shows the whole catalog, `status` reads the local state (add `--probe` for a live upstream check), `install`/`update` run the fetch + own-installer flow (per-tool confirmation phrase), and `remove` runs the tool's own `--uninstall-self` plus drops only the helper's own cache/state entry. Shell completions updated for bash/zsh/fish.
 
 -----
+
+## 🔗 PM Bridge v2: type any package manager (universal capture + container discovery)
+
+**v118–v122 — the "open FlowOS" package-manager bridge, hardened.** Type `apt install x`, `pacman -S y`, `apk add z` or `zypper in w` **directly on the Fedora host** — even with `sudo` — and it transparently runs inside the distrobox that provides that PM (never shadowing the host's own `dnf`/`rpm`; the native-PM guard hard-refuses).
+
+- **Universal capture (v119):** the shims are **system-wide in `/usr/local/bin`** (every shell via PATH + inside sudo's `secure_path`) with a **sudo-aware body** — `sudo apt install wine` works; the shim drops back to your user so the run targets *your* rootless podman. Enable: `sudo zypper-auto-helper --pm-bridge enable all --yes` (also generates per-PM fish completions so `apt inst⇥` completes its own verbs, and the `pkg` front door — `pkg install x` routes to the first enabled PM with per-PM verb maps).
+- **Container PASSTHROUGH everywhere (v122 bug-report round):** typing a package-manager name is a transparent passthrough to its container on EVERY path — plain `apt install x` (the /usr/local/bin shim), `sudo apt install x` from bash/zsh (sudo's `secure_path` → shim → `sudo -H -u` drop-back to your user), `sudo apt install x` in fish (the helper's fish sudo-handler → the `-with-ps` wrapper, which now delegates to the bridge whenever the host lacks the real `/usr/bin/<pm>`), and every enabled PM gets host-side fish completions for its own verbs. Live-proven: `sudo apt install -y cowsay` runs real apt inside `bridge-debian` from all paths. A **`--pm-bridge doctor`** self-test (native guard + shims + dispatch smoke + a real tiny install/remove round-trip) verifies the whole chain, and `scripts/syntax-check.sh` now includes a **duplicate-top-level-function linter** so a shadowed function (the v121 Windows-world bug) can never ship again.
+- **Container discovery + adoption (v119):** `--pm-bridge discover [--probe] [--json]` lists every container with its PM (image-inferred; rootful boxes flagged and never silently adopted); duplicates refuse to run until `use <pm> <box>` picks a default; `adopt <box>` makes the bridge use YOUR existing container instead of creating a twin `bridge-*`. Your boxes are never auto-created or destroyed by the bridge.
+- **`--pm-bridge doctor` (v122):** the self-test — native guard, every shim, a dispatch smoke, and a real tiny install/remove round-trip (live GREEN on this host). `run <pm> --yes` now also consents to first-use box creation.
+- **Live-proven on this host:** real `apt` (sl, cowsay, mousepad, figlet round-trips) and real `pacman` (bridge-arch created from `archlinux:latest`, `base-devel` provisioned for AUR builds, a full `sl` install/remove round-trip) — installs land INSIDE the box, GUI apps auto-export to the KDE menu.
+
+## 📂 Install from ANY file manager (+ the GUI pickers)
+
+**v120 — right-click install everywhere.** `sudo zypper-auto-helper --register-file-handlers` writes the XDG "Open With" entry (every file manager) + the "Install a package…" launcher + a native right-click action for every **installed** file manager (Dolphin servicemenu, Nautilus/Caja scripts, Nemo action, Thunar `uca.xml` merge, PCManFM action) — all calling one shared hook → `app install-file <file>`: format detection (MIME + magic; the `.apk` Android/Alpine ambiguity is **content-sniffed**), smart container routing through the discovery registry (GUI box picker only when ambiguous), and **GUI consent** (kdialog → zenity) when invoked with no terminal. Routes: `.deb`→linux world, arch `*.pkg.tar.*`→`pacman -U`, `*.xbps`, Alpine `.apk`, `.rpm`→host (stronger warning), Android `.apk`→Waydroid, `.flatpakref`→flatpak, `.AppImage`/`.dmg` stay guided. `app install-pick` (GUI file picker) and `app uninstall` (GUI picker over every registered app) included; `--unregister-file-handlers` fully reverses.
+
+## 🪟 The Windows World (WinPodX — real Windows on Podman)
+
+**v121 — a full peer world, built on real Windows (not Wine).** `--app-worlds windows [status|setup|list|run <app>|desktop|remove|pod …|doctor]`: WinPodX + dockur/windows in a Podman/KVM container, **unattended answer-file ISO install** (no Windows-setup clicking; ~7.5 GB, 5–10 min), every Windows app as a **native Linux window** via FreeRDP RemoteApp (real icons, `WM_CLASS`, file associations, shared home/clipboard/audio/printers) in its own **X-AppWorlds-Windows** menu category. Every dependency auto-installs behind ONE `ENGINEINSTALL` confirm (podman-compose, FreeRDP, WinPodX from its native OBS package — never `curl | bash` blind; **Podman is forced, Docker never used**). `.exe`/`.msi` route through the unified `app install` (staged into the shared home `tsclient\home`, run in the desktop, `pod refresh` re-registers). Honest limits: software GPU (your VFIO VM stays the GPU-heavy route — both use KVM, not both at once), ~30 GB disk, the license is yours. WebUI: the Windows World drawer + the "Set up Windows (unattended, Podman)" quick action (`WINSETUP`).
 
 <a id="app-worlds"></a>
 ## 🌍 App Worlds (Android via Waydroid + macOS via Darling)

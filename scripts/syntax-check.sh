@@ -339,6 +339,56 @@ for path in "${TARGET_FILES[@]}"; do
     bash -n "${path}"
 done
 
+# v122 (bug-report M2): the DUPLICATE-TOP-LEVEL-FUNCTION linter. In bash a
+# later same-named definition silently shadows the earlier one — the v121
+# Windows-world bug (two znh_app_worlds_ensure_engine_windows definitions;
+# the v115 Bottles one shadowed the v121 WinPodX one, so 'windows setup'
+# provisioned Bottles) was invisible at 90k lines. This scans each target
+# for column-0 `name() {` definitions OUTSIDE heredocs (heredoc content is
+# generated-file text — the guarded znh_pm_* fallback copies + the fish/JS
+# inside the generated wrappers are intentional and excluded by design) and
+# fails on any name defined 2+ times.
+printf '\n==> Duplicate top-level function checks\n'
+for path in "${TARGET_FILES[@]}"; do
+    printf 'dup-fn scan %s\n' "${path#"${REPO_ROOT}"/}"
+    python3 - "${path}" <<'PYDUP'
+import re, sys
+
+path = sys.argv[1]
+try:
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+except Exception as exc:
+    print("FAIL: cannot read %s: %s" % (path, exc))
+    sys.exit(1)
+
+defre = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)")
+heredoc_start = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+seen = {}
+in_heredoc = False
+heredoc_delim = ""
+for lineno, line in enumerate(lines, 1):
+    if in_heredoc:
+        if line.strip() == heredoc_delim:
+            in_heredoc = False
+        continue
+    m = heredoc_start.search(line)
+    if m:
+        in_heredoc = True
+        heredoc_delim = m.group(2)
+        continue
+    fm = defre.match(line)
+    if fm:
+        name = fm.group(1)
+        seen.setdefault(name, []).append(lineno)
+dups = {n: ls for n, ls in seen.items() if len(ls) > 1}
+if dups:
+    print("FAIL: duplicate top-level function definitions in %s (the LATER definition silently shadows the earlier):" % path)
+    for name, ls in sorted(dups.items()):
+        print("  %s() defined at lines %s" % (name, ", ".join(str(x) for x in ls)))
+    sys.exit(1)
+PYDUP
+done
+
 SKIP_SHELLCHECK_VALUE="${SYNTAX_SKIP_SHELLCHECK:-0}"
 if is_truthy "${SKIP_SHELLCHECK_VALUE}"; then
     printf '\n==> ShellCheck checks (skipped by SYNTAX_SKIP_SHELLCHECK)\n'
