@@ -64385,6 +64385,7 @@ znh_enter_container() {
     # command installs when run as root (a foreign file is never touched).
     local _ent_name="${1:-}"; shift || true
     local _ent_list _ent_name2 _ent_img _ent_state _ent_labels _ent_box _ent_n=0 _ent_pick _ent_choice _ent_tries=0 _ent_inter _ent_ours _ent_p
+    local _ent_presnap _ent_postsnap _ent_new _ent_dsk _ent_id _ent_exp _ent_rc
     local _ent_grn='' _ent_red='' _ent_rst='' _ent_color=0 _ent_all=0
     # v123 (the user's ask): GREEN = ON/running, RED = OFF. v124.1 (the
     # suggestion round): still tty-gated by default, but CLICOLOR_FORCE
@@ -64547,13 +64548,48 @@ znh_enter_container() {
     # (sudo's env_reset strips exports, so the drop-back path injects it via
     # env(1) — always present, both enter paths.)
     export ZNH_IN_DISTROBOX=1
-    log_info "Entering '${_ent_box}' (interactive; 'exit' inside leaves the box)..."
+    # v124.6 (the user's live report — synaptic installed inside bridge-debian
+    # never showed on the desktop): apps installed INSIDE during a manual
+    # 'enter' never reach the host menu by themselves — distrobox only
+    # exports through the helper's bridge/install flows or a manual
+    # distrobox-export. PRE-SNAPSHOT the box's .desktop list; on EXIT the
+    # list is re-read and every NEW id is exported to the host menu
+    # (the v118 PATH form), plus X-AppWorlds hygiene + a notification, so
+    # 'install inside -> visible on the desktop' just works.
+    _ent_presnap="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ent_box}" sh -c 'ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null | sort' 2>/dev/null || true)"
+    log_info "Entering '${_ent_box}' (interactive; 'exit' inside leaves the box; apps you install inside are exported to your menu on exit)..."
     # THE DROP-BACK: a sudo/root invocation enters AS THE INVOKING USER
-    # ('sudo -H -u' forces their HOME — the nested-sudo-safe pattern).
+    # ('sudo -H -u' forces their HOME — the nested-sudo-safe pattern). The
+    # enter runs as a CHILD now (not exec) so the export-on-exit pass below
+    # still runs afterwards; the session's rc is propagated verbatim.
+    _ent_rc=0
     if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
-        exec sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@"
+        sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
+    else
+        distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
     fi
-    exec distrobox enter "${_ent_box}" "$@"
+    # EXPORT-ON-EXIT: diff the .desktop lists; export the NEW ones.
+    _ent_postsnap="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ent_box}" sh -c 'ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null | sort' 2>/dev/null || true)"
+    _ent_new="$(comm -13 <(printf '%s\n' "${_ent_presnap}") <(printf '%s\n' "${_ent_postsnap}") 2>/dev/null | grep -v '^$' || true)"
+    if [ -n "${_ent_new}" ]; then
+        _ent_exp=""
+        while IFS= read -r _ent_dsk; do
+            [ -n "${_ent_dsk}" ] || continue
+            _ent_id="$(basename "${_ent_dsk}" .desktop)"
+            log_info "[enter] '${_ent_id}' was installed inside '${_ent_box}' — exporting it to your menu..."
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_ent_box}" -- distrobox-export --app "${_ent_dsk}" >/dev/null 2>&1; then
+                _ent_exp="${_ent_exp:+${_ent_exp},}${_ent_id}"
+            else
+                log_warn "[enter] could not export '${_ent_id}' — run it yourself inside the box: distrobox-export --app ${_ent_dsk}"
+            fi
+        done < <(printf '%s\n' "${_ent_new}")
+        if [ -n "${_ent_exp}" ]; then
+            znh_app_worlds_menu_hygiene "${_ent_exp}"
+            znh_notify_desktop "App exported from '${_ent_box}'" "New menu app(s): ${_ent_exp} (installed during your enter session)" normal
+            log_success "[enter] exported to your menu: ${_ent_exp}"
+        fi
+    fi
+    return "${_ent_rc}"
 }
 
 run_enter_only() {
@@ -69188,7 +69224,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          'enter --all' also shows the plain podman containers (marked not enterable);"
     echo "                          CLICOLOR_FORCE=1 keeps the green/red colors through pipes (enter | tee)."
     echo "                          Inside a box ZNH_IN_DISTROBOX=1 is set — host-only config lines (e.g."
-    echo "                          linuxbrew) can guard on it: test \"\$ZNH_IN_DISTROBOX\" != 1."
+    echo "                          linuxbrew) can guard on it: test \"\$ZNH_IN_DISTROBOX\" != 1. Apps you install"
+    echo "                          INSIDE during an enter are exported to your menu automatically on exit."
     echo "  --app-worlds prewarm    v124 (zero-input): pull the PREWARM-configured images in the background (niced;"
     echo "                          the Windows image is never pre-pulled). Runs automatically after app setup."
     echo "  --app-worlds elevation [status|enable|disable]"
