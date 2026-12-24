@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.14"
+ZNH_VERSION="122.15"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65012,19 +65012,37 @@ znh_windows_ensure_rdp_user() {
         return 0
     fi
     znh_app_worlds_user_cmd
+    # v122.15 (the live-caught WRONG PASSWORD): WinPodX's setup does NOT use
+    # dockur's 'admin' default — it GENERATES a random password and passes it
+    # to the dockur container via the compose PASSWORD env (verified live on
+    # this host: the pod env carries PASSWORD=<random>; winpodx's own source
+    # writes it: core/pod/compose.py 'PASSWORD: "{password}"'; its recovery
+    # flow also says 'the password from your original setup (compose.yml
+    # PASSWORD env)'). The AUTHORITATIVE credential source is therefore the
+    # POD CONTAINER'S OWN ENV (a fast direct podman inspect — never the
+    # hangy CLI); dockur's documented defaults (Docker/admin) are only the
+    # fallback when the pod carries no env values.
+    local _ewr_env_user="" _ewr_env_pass="" _ewr_envall=""
+    if command -v podman >/dev/null 2>&1 \
+       && ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
+        _ewr_envall="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect winpodx-windows --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null || true)"
+        _ewr_env_pass="$(printf '%s\n' "${_ewr_envall}" | sed -n 's/^PASSWORD=//p' | head -n1)"
+        _ewr_env_user="$(printf '%s\n' "${_ewr_envall}" | sed -n 's/^USERNAME=//p' | head -n1)"
+    fi
+    [ -n "${_ewr_env_user}" ] || _ewr_env_user="Docker"   # dockur default (empty USERNAME env)
+    [ -n "${_ewr_env_pass}" ] || _ewr_env_pass="admin"    # dockur default (no PASSWORD env on the pod)
     if [ -z "${_ewr_user}" ]; then
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.user Docker >/dev/null 2>&1 </dev/null; then
-            _ewr_fixed="${_ewr_fixed:+${_ewr_fixed}, }rdp.user=Docker"
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.user "${_ewr_env_user}" >/dev/null 2>&1 </dev/null; then
+            _ewr_fixed="${_ewr_fixed:+${_ewr_fixed}, }rdp.user=${_ewr_env_user}"
         fi
     fi
     if [ -z "${_ewr_pass}" ]; then
-        # The dockur/windows unattended default password is 'admin' (VERIFIED
-        # against the official dockur/windows README + environment docs,
-        # 2026-12-24: 'a user called Docker is created and its password is
-        # admin'). A custom install-time password overrides this afterwards:
-        # winpodx config set rdp.password <pw>.
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.password admin >/dev/null 2>&1 </dev/null; then
-            _ewr_fixed="${_ewr_fixed:+${_ewr_fixed}, }rdp.password=(the dockur/windows default 'admin')"
+        # The password WinPodX generated at setup (read from the pod's own
+        # env) — the value that actually authenticates against this guest.
+        # A custom password overrides it afterwards: winpodx config set
+        # rdp.password <pw>.
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.password "${_ewr_env_pass}" >/dev/null 2>&1 </dev/null; then
+            _ewr_fixed="${_ewr_fixed:+${_ewr_fixed}, }rdp.password=(the password from this pod's setup env)"
         fi
     fi
     if [ -n "${_ewr_fixed}" ]; then
