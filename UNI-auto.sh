@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.10"
+ZNH_VERSION="122.12"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -1680,7 +1680,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         --version|-v|app|install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--enter|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--fm-heal|--enter|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -40976,7 +40976,7 @@ if [ "$EUID" -ne 0 ]; then
   # '--app-worlds android install' elevates via sudo or fails honestly), and
   # every other surface keeps the hard root requirement unchanged.
   case "${1:-}" in
-    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers|--enter)
+    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers|--fm-heal|--enter)
       log_warn "Non-root invocation of the read-only '${1}' surface: proceeding (installs/state changes still require sudo)."
       ;;
     *)
@@ -41206,7 +41206,7 @@ run_verification_only() {
     # Allow a wrapper to run verification multiple times while preserving a
     # cumulative repair counter across attempts.
     REPAIR_ATTEMPTS=${REPAIR_ATTEMPTS_BASE:-0}
-    local TOTAL_CHECKS=55
+TOTAL_CHECKS=56
 
     # Flags used to coordinate "later" repair stages so early checks don't
     # permanently fail verification when follow-up auto-repair can recover.
@@ -44607,6 +44607,37 @@ else
             ZNH_NON_INTERACTIVE=1 znh_my_tools_check "${_mtchk_name}" 1 || true
         fi
     done
+fi
+
+# Check 56: Universal file picker (v122.11, the user's ask): the
+# file-manager install handlers must ALWAYS stay in the system. Every
+# verify cycle (the 30-minute zypper-auto-verify.timer + every --verify
+# run) detects drift — a file-manager reset, a distro update wiping
+# ~/.local/share, an entry from an older helper generation — and
+# re-registers them (idempotent, dispatched as the desktop user). The
+# picker covers EVERY world's artifacts: .deb -> the linux distrobox,
+# .exe/.msi -> the Windows world (WinPodX), .dmg -> the macOS world
+# (Darling), plus .rpm/.AppImage/.flatpakref/.apk/.pkg.tar.*/.xbps.
+log_debug "[56/${TOTAL_CHECKS}] Checking the universal file picker (FM install handlers)..."
+if declare -f znh_fm_handlers_healthy >/dev/null 2>&1; then
+    if znh_fm_handlers_healthy; then
+        log_success "✓ Universal file picker present (XDG Open With + the per-FM right-click install actions)"
+    else
+        log_warn "⚠ The file-picker handlers are missing or stale — re-registering (auto-heal: .deb/.exe/.msi/.dmg/… installs from every file manager)…"
+        local _vk_fm_st=""
+        _vk_fm_st="$(znh_setup_register_fm_handlers)"
+        case "${_vk_fm_st}" in
+            registered*|FIXTURE*)
+                REPAIR_ATTEMPTS=$((REPAIR_ATTEMPTS + 1))
+                log_success "  ✓ Auto-repaired: the file picker is registered again (${_vk_fm_st}; restart your file manager to see the actions)"
+                ;;
+            *)
+                log_warn "  ⚠ Could not re-register here (${_vk_fm_st}) — run it yourself: zypper-auto-helper --register-file-handlers"
+                ;;
+        esac
+    fi
+else
+    log_warn "⚠ fm engine unavailable (older embedded copy); skipping"
 fi
 
 VERIFICATION_LAST_PROBLEMS_FIXED=$PROBLEMS_FIXED
@@ -52883,6 +52914,8 @@ run_uninstall_helper_only() {
     execute_guarded "Disable diagnostics follower service" systemctl disable --now zypper-auto-diag-logs.service || true
     # Dashboard settings API service (optional)
     execute_guarded "Disable dashboard API service" systemctl disable --now zypper-auto-dashboard-api.service || true
+    # v122.12: the 1-minute file-picker keep-alive timer.
+    execute_guarded "Disable file-picker heal timer" systemctl disable --now zypper-auto-fm-heal.timer || true
 
     # 2. Stop and disable user timer/service
     if [ -n "${SUDO_USER:-}" ]; then
@@ -52914,6 +52947,8 @@ run_uninstall_helper_only() {
         /etc/systemd/system/zypper-arch-repos-health.timer \
         /etc/systemd/system/zypper-auto-diag-logs.service \
         /etc/systemd/system/zypper-auto-dashboard-api.service \
+        /etc/systemd/system/zypper-auto-fm-heal.service \
+        /etc/systemd/system/zypper-auto-fm-heal.timer \
         /usr/local/bin/zypper-download-with-progress \
         /usr/local/bin/zypper-auto-helper \
         /usr/local/bin/zypper-auto-diag-follow \
@@ -64633,6 +64668,37 @@ EOF
     return 0
 }
 
+znh_fm_handlers_healthy() {
+    # v122.11 (the user's ask): TRUE when the universal file-picker artifacts
+    # exist AND are the CURRENT generation — the detector verification
+    # Check 56 uses to keep the picker ALIVE in the system (a FM reset, a
+    # distro update wiping ~/.local/share, or an entry written by an older
+    # helper all count as drift). Fixture-friendly (znh_fm_home honors
+    # ZNH_FM_HOME_DIR).
+    local _fmhv_home _fmhv_fm
+    _fmhv_home="$(znh_fm_home)"
+    [ -x "${_fmhv_home}/.local/share/zypper-auto/fm/uni-auto-pkg-install" ] || return 1
+    [ -f "${_fmhv_home}/.local/share/applications/uni-auto-pkg-install.desktop" ] || return 1
+    [ -f "${_fmhv_home}/.local/share/applications/uni-auto-pkg-pick.desktop" ] || return 1
+    # Generation signature: entries written before the Windows (.msi) and
+    # arch/void MIME rounds are stale — re-register.
+    grep -q "x-msi" "${_fmhv_home}/.local/share/applications/uni-auto-pkg-install.desktop" 2>/dev/null || return 1
+    grep -q "x-voidlinux-package" "${_fmhv_home}/.local/share/applications/uni-auto-pkg-install.desktop" 2>/dev/null || return 1
+    # Every INSTALLED file manager must have its native action.
+    for _fmhv_fm in dolphin nautilus caja nemo thunar pcmanfm pcmanfm-qt; do
+        command -v "${_fmhv_fm}" >/dev/null 2>&1 || continue
+        case "${_fmhv_fm}" in
+            dolphin)    [ -f "${_fmhv_home}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" ] || return 1 ;;
+            nautilus)   [ -f "${_fmhv_home}/.local/share/nautilus/scripts/Install with UNI-auto" ] || return 1 ;;
+            caja)       [ -f "${_fmhv_home}/.config/caja/scripts/Install with UNI-auto" ] || return 1 ;;
+            nemo)       [ -f "${_fmhv_home}/.local/share/nemo/actions/uni-auto.nemo_action" ] || return 1 ;;
+            thunar)     grep -q '<name>Install with UNI-auto</name>' "${_fmhv_home}/.config/Thunar/uca.xml" 2>/dev/null || return 1 ;;
+            pcmanfm|pcmanfm-qt) [ -f "${_fmhv_home}/.local/share/file-manager/actions/uni-auto-pkg-install.desktop" ] || return 1 ;;
+        esac
+    done
+    return 0
+}
+
 znh_fm_unregister() {
     # Reverses znh_fm_register: removes the hook, the XDG entries, every
     # per-FM action (Thunar: removes ONLY our <action> node) + the MIME
@@ -64692,6 +64758,88 @@ run_fm_register_only() {
         *) log_error "Unknown file-handler mode: ${_fmr_cmd}"; return 1 ;;
     esac
     return $?
+}
+
+run_fm_heal_only() {
+    # v122.12 (the user's ask): the 1-MINUTE universal-file-picker keep-alive
+    # — CHEAP when healthy (a few file checks, NO writes, NO registration: it
+    # SKIPS until a recreate is actually needed) and acts ONLY on drift
+    # (re-registers). Designed for zypper-auto-fm-heal.timer; verification
+    # Check 56 stays as the slow belt-and-braces. Contexts: a plain-user or
+    # sudo run goes straight to the check (znh_fm_home resolves the user's
+    # home); a ROOT run without SUDO_USER (the systemd service) re-execs as
+    # the discovered DESKTOP user (the handlers are user files).
+    # Live-caught: the sanity block's PRIMARY_USER fallback sets
+    # SUDO_USER_HOME (and the sudo path sets SUDO_USER) BEFORE this runs, so
+    # an empty-SUDO_USER test cannot identify the service context — a root
+    # run then wrote the handler files ROOT-OWNED into the user's home. A
+    # root run now ALWAYS re-execs as the right user (SUDO_USER when set,
+    # else the discovered desktop user) so every heal writes user-owned.
+    if [ "$(id -u)" -eq 0 ] 2>/dev/null && ! znh_app_worlds_fixture_mode; then
+        local _fh_u="${SUDO_USER:-}"
+        [ -z "${_fh_u}" ] && _fh_u="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+        [ -z "${_fh_u}" ] && return 0   # no graphical session yet — skip quietly
+        exec sudo -H -u "${_fh_u}" -- env -u SUDO_USER /usr/local/bin/zypper-auto-helper --fm-heal
+    fi
+    if znh_fm_handlers_healthy; then
+        # Healthy: SKIP (quiet — this runs every minute; the detector is a
+        # handful of file tests, nothing is written).
+        return 0
+    fi
+    log_info "[fm-heal] the file-picker handlers are missing or stale — re-registering…"
+    znh_fm_register 0 || return 1
+    log_success "[fm-heal] the universal file picker is registered again."
+    return 0
+}
+
+znh_fm_heal_write_units() {
+    # v122.12 (the user's ask): the 1-minute universal-file-picker
+    # keep-alive units (service + timer). The service is deliberately CHEAP:
+    # the healthy path is a few file checks with NO writes (it skips until a
+    # recreate is needed). Idempotent (skips existing files, always reloads +
+    # enables); root-only; fixture-gated.
+    local _fhs="/etc/systemd/system/zypper-auto-fm-heal.service"
+    local _fht="/etc/systemd/system/zypper-auto-fm-heal.timer"
+    if znh_app_worlds_fixture_mode; then
+        log_info "[fm-heal][fixture] would write + enable the 1-minute fm-heal units."
+        return 0
+    fi
+    [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null || { log_info "[fm-heal] the unit writer needs root (skipped)."; return 0; }
+    if [ ! -e "${_fhs}" ]; then
+        write_atomic "${_fhs}" <<EOF
+[Unit]
+Description=UNI-auto: universal file-picker keep-alive (1-minute heal; skips when healthy)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zypper-auto-helper --fm-heal
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
+IOWeight=10
+EOF
+        chmod 644 "${_fhs}" 2>/dev/null || true
+        log_success "[fm-heal] service unit written"
+    fi
+    if [ ! -e "${_fht}" ]; then
+        write_atomic "${_fht}" <<EOF
+[Unit]
+Description=Run the UNI-auto file-picker keep-alive every minute
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+        chmod 644 "${_fht}" 2>/dev/null || true
+        log_success "[fm-heal] timer unit written (every 60s)"
+    fi
+    execute_guarded "systemd daemon-reload (fm-heal units)" systemctl daemon-reload || true
+    execute_guarded "Enable + start zypper-auto-fm-heal.timer" systemctl enable --now zypper-auto-fm-heal.timer || true
+    return 0
 }
 
 # --- v121: the WINDOWS WORLD — WinPodX + dockur/windows on Podman. ---
@@ -71430,6 +71578,17 @@ elif [[ "${1:-}" == "--register-file-handlers" || "${1:-}" == "--unregister-file
     trap - ERR
     set +e
     run_fm_register_only "${_fmreg_mode}" "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--fm-heal" ]]; then
+    # v122.12 (the user's ask): the 1-minute file-picker keep-alive — CHEAP
+    # when healthy (skips until a recreate is needed), re-registers only on
+    # drift. Run by zypper-auto-fm-heal.timer every 60s; safe by hand.
+    shift || true
+    trap - ERR
+    set +e
+    run_fm_heal_only "$@"
     rc=$?
     set -e
     exit $rc
@@ -94593,6 +94752,18 @@ echo "  sudo zypper-auto-helper --verify        # Check system health" | tee -a 
 echo "  sudo zypper-auto-helper --help          # Show help" | tee -a "${LOG_FILE}"
 echo "  cat ${STATUS_FILE}                      # View current status" | tee -a "${LOG_FILE}"
 echo "" | tee -a "${LOG_FILE}"
+
+# v122.11 (the user's ask): the universal file picker is (re-)registered at
+# the end of EVERY install/update — idempotent, dispatched as the desktop
+# user — so the right-click "install into the right container" handlers
+# (.deb -> linux distrobox, .exe/.msi -> Windows/WinPodX, .dmg ->
+# macOS/Darling, …) always stay in the system. Verification Check 56
+# re-heals any drift between installs (the 30-minute verify timer).
+_fmreg_st="$(znh_setup_register_fm_handlers 2>/dev/null || printf '%s' 'SKIPPED')"
+echo "  - Universal file picker: ${_fmreg_st} (kept alive on every install + every verify cycle)" | tee -a "${LOG_FILE}"
+# v122.12 (the user's ask): the 1-minute keep-alive timer (cheap skip when
+# healthy; heals only on drift) — written + enabled at every install.
+znh_fm_heal_write_units || true
 
 # v121+ (the suggestion list): the out-of-the-box offers — app setup + the
 # pm-bridge enable, ONE prompt, skipped automatically when non-interactive.
