@@ -36508,8 +36508,28 @@ generate_dashboard() {
         } else {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed (sudo dnf install distrobox podman).</div>');
         }
+        // v125.9 (the user's ask): the CONTAINER PICKER — every distrobox on
+        // this machine (fetched live via the status JSON's 'boxes' list), one
+        // Use button per box (the current one marked ✓); switching points
+        // NEW installs at the chosen box (installed apps stay put and keep
+        // working). The buttons ride the delegated [data-qa] handler — each
+        // matches a per-box API quick action generated from the helper's own
+        // box listing (the browser can never inject arbitrary names).
+        if (l.boxes && String(l.boxes).length) {
+            html.push('<div style="margin-top:6px; font-size:0.78rem; color:var(--muted); font-weight:800;">Back this world with any of your distroboxes (new installs land in the chosen box):</div>');
+            html.push('<div style="margin-top:4px; display:flex; gap:8px; flex-wrap:wrap;">');
+            var lboxes = String(l.boxes).split(',');
+            for (var lbi = 0; lbi < lboxes.length; lbi++) {
+                var lbname = String(lboxes[lbi] || '').trim();
+                if (!lbname) continue;
+                var lbcur = (lbname === String(l.box || ''));
+                html.push('<button class="pill" type="button" data-qa="linux-use-' + _znhAppWorldsEscape(lbname) + '"' + (lbcur ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Point the linux world at the existing distrobox \'' + _znhAppWorldsEscape(lbname) + '\' — new .deb installs land in it (installed apps stay in their box and keep working). LINUXUSE confirmation.">' + _znhAppWorldsEscape(lbname) + (lbcur ? ' ✓' : '') + '</button>');
+            }
+            html.push('</div>');
+        }
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
         html.push('<button class="pill" type="button" data-qa="app-worlds-linux-boxes" title="List every distrobox on this machine (read-only)">List boxes</button>');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-linux-new" title="Create a NEW distrobox to this helper\'s standard (systemd init enabled, the configured linux image) and make it the linux world\'s box. The first run downloads the image — slow. LINUXUSE confirmation.">New standard box</button>');
         html.push('</div>');
         html.push('</div>');
         // --- Host capabilities strip (v115 P4) ---
@@ -36624,6 +36644,14 @@ generate_dashboard() {
             title: 'App Worlds: List distroboxes',
             desc: 'Read-only listing of every distrobox container on this machine (user context).',
             copy_cmd: 'zypper-auto-helper --app-worlds linux boxes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-linux-new"]', {
+            action: 'app-worlds-linux-new',
+            title: 'App Worlds: New standard linux box',
+            desc: 'Create a NEW distrobox to this helper\'s standard — systemd as PID 1 (--init, so services + session units work inside), the configured linux image, the retried create — and make it the linux world\'s box (new .deb installs land in it). The first run downloads the image (slow). LINUXUSE confirmation.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds linux new --yes',
             danger: false,
             interactive: false
         });
@@ -61583,14 +61611,18 @@ znh_app_worlds_status_json() {
         "$(__znh_distro_upgrade_json_escape "${_awsj_lat_date}")" \
         "$(__znh_distro_upgrade_json_escape "${_awsj_lat_commit}")")"
     local _awsj_linux _awsj_flatpak
-    _awsj_linux="$(printf '{"installed":%s,"distrobox":%s,"podman":%s,"box_present":%s,"box":"%s","image":"%s","apps":%s}' \
+    # v125.9: 'box' is the CURRENT box (the resolver — the recorded 'use'
+    # choice wins) + the new 'boxes' CSV (every distrobox) feeds the WebUI
+    # card's picker.
+    _awsj_linux="$(printf '{"installed":%s,"distrobox":%s,"podman":%s,"box_present":%s,"box":"%s","image":"%s","apps":%s,"boxes":"%s"}' \
         "$([ "${ZNH_AW_LINUX_DISTROBOX:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$([ "${ZNH_AW_LINUX_PODMAN:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$([ "${ZNH_AW_LINUX_PODMAN:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$([ "${ZNH_AW_LINUX_BOX_PRESENT:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-        "$(__znh_distro_upgrade_json_escape "${ZNH_APP_WORLDS_LINUX_BOX}")" \
+        "$(__znh_distro_upgrade_json_escape "$(znh_app_worlds_linux_box_current)")" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_LINUX_IMAGE:-}")" \
-        "${ZNH_AW_LINUX_APPS:-0}")"
+        "${ZNH_AW_LINUX_APPS:-0}" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_LINUX_BOXES:-}")")"
     _awsj_flatpak="$(printf '{"installed":%s,"apps":%s,"remotes":"%s"}' \
         "$([ "${ZNH_AW_FLATPAK_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "${ZNH_AW_FLATPAK_APPS:-0}" \
@@ -61681,9 +61713,9 @@ znh_app_worlds_print_status() {
         echo ""
         echo "Linux — .deb apps in distrobox containers (rootless podman sharing this kernel):"
         if [ "${ZNH_AW_LINUX_BOX_PRESENT}" -eq 1 ]; then
-            echo "  box '${ZNH_APP_WORLDS_LINUX_BOX}' : present${ZNH_AW_LINUX_IMAGE:+ (image: ${ZNH_AW_LINUX_IMAGE})} • ${ZNH_AW_LINUX_APPS} app(s) tracked"
+            echo "  box '$(znh_app_worlds_linux_box_current)' : present${ZNH_AW_LINUX_IMAGE:+ (image: ${ZNH_AW_LINUX_IMAGE})} • ${ZNH_AW_LINUX_APPS} app(s) tracked"
         elif [ "${ZNH_AW_LINUX_DISTROBOX}" -eq 1 ]; then
-            echo "  distrobox + podman installed; the '${ZNH_APP_WORLDS_LINUX_BOX}' box is not created yet."
+            echo "  distrobox + podman installed; the '$(znh_app_worlds_linux_box_current)' box is not created yet."
             echo "  Install an app and the box is created automatically: zypper-auto-helper app install ~/Downloads/app.deb"
         else
             echo "  Not installed (sudo dnf install distrobox podman)."
@@ -62384,14 +62416,22 @@ znh_app_worlds_linux_probe() {
     ZNH_AW_LINUX_BOX_PRESENT=0
     ZNH_AW_LINUX_IMAGE=""
     ZNH_AW_LINUX_APPS=0
+    ZNH_AW_LINUX_BOXES=""
     command -v distrobox >/dev/null 2>&1 && ZNH_AW_LINUX_DISTROBOX=1
     command -v podman >/dev/null 2>&1 && ZNH_AW_LINUX_PODMAN=1
     ZNH_AW_LINUX_IMAGE="$(znh_app_worlds_state_read linux image)"
     if [ "${ZNH_AW_LINUX_DISTROBOX}" -eq 1 ] && [ "${ZNH_AW_LINUX_PODMAN}" -eq 1 ]; then
         znh_app_worlds_user_cmd
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${ZNH_APP_WORLDS_LINUX_BOX}" 2>/dev/null; then
+        # v125.9: the box probes use the CURRENT box (the recorded 'use'
+        # choice, else the configured default) — the resolver.
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "$(znh_app_worlds_linux_box_current)" 2>/dev/null; then
             ZNH_AW_LINUX_BOX_PRESENT=1
         fi
+        # v125.9 (the user's ask): EVERY distrobox on this machine — the
+        # WebUI card's picker. Same 4-field ps format as the v119 discovery
+        # (shim-verified); distrobox-labeled only — a plain podman container
+        # is not enterable and is never offered.
+        ZNH_AW_LINUX_BOXES="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Labels}}' 2>/dev/null | awk -F'\t' '$4 ~ /distrobox/ {print $1}' | paste -sd, - 2>/dev/null || true)"
     fi
     ZNH_AW_LINUX_APPS="$(printf '%s' "$(znh_app_worlds_state_read linux apps)" | awk -F';' 'NF>0 && $1!="" {n++} END {print n+0}')"
     return 0
@@ -62450,6 +62490,96 @@ znh_app_worlds_linux_ensure_box() {
         return 1
     fi
     znh_app_worlds_state_boxes_add "${_aweb_box}"
+    return 0
+}
+
+znh_app_worlds_linux_box_current() {
+    # v125.9 (the user's ask): the CURRENT linux-world box — the recorded
+    # choice (set by 'linux use <box>' or a successful install) when
+    # present, else the configured default. Every linux-world default
+    # resolves through here so 'use' actually REDIRECTS future installs.
+    local _awlbc_box
+    _awlbc_box="$(znh_app_worlds_state_read linux box)"
+    printf '%s' "${_awlbc_box:-${ZNH_APP_WORLDS_LINUX_BOX}}"
+}
+
+znh_app_worlds_linux_use() {
+    # Args: <box> <dry> <yes> — v125.9 (the user's ask): point the linux
+    # world at an EXISTING distrobox (the WebUI card lists every one). The
+    # box must already exist AND carry the distrobox label (never guesses;
+    # plain podman containers are refused honestly — not enterable).
+    # Switching does NOT move installed apps: they stay in their box and
+    # keep working (each exported launcher enters its own box); NEW
+    # installs land in the chosen box from then on.
+    local _awlu_box="$1" _awlu_dry="$2" _awlu_yes="$3" _awlu_labels
+    [ -n "${_awlu_box}" ] || { log_error "use needs a box name: --app-worlds linux use <box> (list them: --app-worlds linux boxes)"; return 1; }
+    command -v podman >/dev/null 2>&1 || { log_error "[app-worlds] podman is not installed."; return 1; }
+    if [ "${_awlu_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: point the linux world at the existing '${_awlu_box}' distrobox (new .deb installs land in it; installed apps stay in their box and keep working)."
+        return 0
+    fi
+    # v124 Phase 0: choosing the world's backing box is a SANDBOX-PROVISION
+    # class action (a sandbox-config change) — silent at assisted.
+    znh_consent sandbox-provision LINUXUSE "${_awlu_yes}" \
+        "to make '${_awlu_box}' the linux world's box (new installs land in it)" \
+        "Not confirmed (expected LINUXUSE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive use requires --yes." || return 1
+    znh_app_worlds_user_cmd
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_awlu_box}" 2>/dev/null; then
+        log_error "[app-worlds] no container named '${_awlu_box}' exists (list them: --app-worlds linux boxes)."
+        return 1
+    fi
+    _awlu_labels="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.Config.Labels}}' "${_awlu_box}" 2>/dev/null || true)"
+    case "${_awlu_labels}" in
+        *distrobox*) ;;
+        *)
+            log_error "[app-worlds] '${_awlu_box}' is a plain podman container (no distrobox label) — the linux world needs a distrobox (apps launch through 'distrobox enter'). Create one with: --app-worlds linux new <name>, or list the distroboxes: --app-worlds linux boxes."
+            return 1
+            ;;
+    esac
+    znh_app_worlds_state_set linux box "${_awlu_box}"
+    # v125.9 (live-caught): the app-worlds state lives in the ROOT-OWNED
+    # /var/lib/zypper-auto — a plain-user 'use' silently failed to persist
+    # (state_set is best-effort by design) and the command lied. VERIFY the
+    # write landed and fail loudly with the sudo hint when it could not.
+    if [ "$(znh_app_worlds_state_read linux box)" != "${_awlu_box}" ]; then
+        log_error "[app-worlds] the box choice did not persist (the app-worlds state dir ${ZNH_APP_WORLDS_STATE_DIR} is root-owned) — re-run with sudo: sudo zypper-auto-helper --app-worlds linux use ${_awlu_box}"
+        return 1
+    fi
+    znh_app_worlds_state_boxes_add "${_awlu_box}"
+    log_success "[app-worlds] the linux world's box is now '${_awlu_box}' — new installs land in it (installed apps stay in their own box and keep working)."
+    update_status "SUCCESS: App Worlds linux box set (${_awlu_box})"
+    return 0
+}
+
+znh_app_worlds_linux_new() {
+    # Args: [name] [image] <dry> <yes> — v125.9 (the user's ask): create a
+    # NEW box to this helper's standard (systemd init enabled by default,
+    # the retried create, the boxes state) and make it the linux world's
+    # box. Name defaults to the configured box name; image defaults to the
+    # configured linux image.
+    local _awln_name="${1:-${ZNH_APP_WORLDS_LINUX_BOX}}" _awln_image="${2:-}" _awln_dry="$3" _awln_yes="$4"
+    [ -n "${_awln_image}" ] || _awln_image="${ZNH_APP_WORLDS_LINUX_IMAGE}"
+    if [ "${_awln_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: create the '${_awln_name}' distrobox from ${_awln_image} (systemd init enabled) and make it the linux world's box."
+        return 0
+    fi
+    # v124 Phase 0: creating a box is a SANDBOX-PROVISION (the engine class).
+    znh_consent sandbox-provision LINUXUSE "${_awln_yes}" \
+        "to create the '${_awln_name}' distrobox (the standard: systemd init, ${_awln_image}) and make it the linux world's box" \
+        "Not confirmed (expected LINUXUSE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive new requires --yes." || return 1
+    znh_app_worlds_linux_ensure_box "${_awln_name}" "${_awln_image}" || return 1
+    znh_app_worlds_state_set linux box "${_awln_name}"
+    # v125.9 (live-caught): same verify as 'use' — never claim a switch the
+    # state did not record (the root-owned state dir needs sudo).
+    if [ "$(znh_app_worlds_state_read linux box)" != "${_awln_name}" ]; then
+        log_error "[app-worlds] the box choice did not persist (the app-worlds state dir ${ZNH_APP_WORLDS_STATE_DIR} is root-owned) — re-run with sudo: sudo zypper-auto-helper --app-worlds linux new ${_awln_name}"
+        return 1
+    fi
+    znh_app_worlds_state_set linux image "${_awln_image}"
+    log_success "[app-worlds] the '${_awln_name}' distrobox is ready (systemd init) and is now the linux world's box."
+    update_status "SUCCESS: App Worlds linux box created (${_awln_name})"
     return 0
 }
 
@@ -63189,7 +63319,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation)
+            install|update|remove|list|boxes|destroy|use|new|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -63235,7 +63365,7 @@ run_app_worlds_only() {
                 # package) are collected here in order after the repo name.
                 if [ -z "${_aw_target}" ]; then
                     _aw_target="$1"
-                elif [ "${_aw_cmd}" = "run" ] || [ "${_aw_cmd}" = "pod" ]; then
+                elif [ "${_aw_cmd}" = "run" ] || [ "${_aw_cmd}" = "pod" ] || [ "${_aw_cmd}" = "new" ]; then
                     # v121: windows run <app> [file] / pod autostart on — the
                     # extra positionals are collected like addrepo's (in order).
                     if [ -z "${_aw_extra_key:-}" ]; then
@@ -63366,7 +63496,7 @@ run_app_worlds_only() {
             ;;
         linux:install)
             [ -n "${_aw_target}" ] || { log_error "install needs a .deb file or URL: --app-worlds linux install <file.deb|url>"; return 1; }
-            znh_app_worlds_linux_install "${_aw_target}" "${_aw_box:-${ZNH_APP_WORLDS_LINUX_BOX}}" "${_aw_dry}" "${_aw_yes}"
+            znh_app_worlds_linux_install "${_aw_target}" "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         linux:addrepo)
@@ -63378,25 +63508,25 @@ run_app_worlds_only() {
             _aw_ar_pkg="${_aw_extra_pkg:-}"
             [ -n "${_aw_target}" ] && [ -n "${_aw_ar_key}" ] && [ -n "${_aw_ar_line}" ] && [ -n "${_aw_ar_pkg}" ] \
                 || { log_error "addrepo needs 4 args: --app-worlds linux addrepo <name> <key-url> \"<sources-line>\" <package>"; return 1; }
-            znh_app_worlds_linux_addrepo "${_aw_target}" "${_aw_ar_key}" "${_aw_ar_line}" "${_aw_ar_pkg}" "${_aw_box:-${ZNH_APP_WORLDS_LINUX_BOX}}" "${_aw_dry}" "${_aw_yes}"
+            znh_app_worlds_linux_addrepo "${_aw_target}" "${_aw_ar_key}" "${_aw_ar_line}" "${_aw_ar_pkg}" "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         linux:delrepo)
             [ -n "${_aw_target}" ] || { log_error "delrepo needs a repo name: --app-worlds linux delrepo <name>"; return 1; }
-            znh_app_worlds_linux_delrepo "${_aw_target}" "${_aw_box:-${ZNH_APP_WORLDS_LINUX_BOX}}" "${_aw_dry}" "${_aw_yes}"
+            znh_app_worlds_linux_delrepo "${_aw_target}" "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         linux:update)
-            znh_app_worlds_linux_update "${_aw_box:-${ZNH_APP_WORLDS_LINUX_BOX}}" "${_aw_dry}" "${_aw_yes}"
+            znh_app_worlds_linux_update "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         linux:remove)
             [ -n "${_aw_target}" ] || { log_error "remove needs an app id or package: --app-worlds linux remove <app-id|pkg>"; return 1; }
-            znh_app_worlds_linux_remove "${_aw_target}" "${_aw_box:-${ZNH_APP_WORLDS_LINUX_BOX}}" "${_aw_dry}" "${_aw_yes}"
+            znh_app_worlds_linux_remove "${_aw_target}" "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         linux:list)
-            znh_app_worlds_linux_list "${_aw_box:-${ZNH_APP_WORLDS_LINUX_BOX}}"
+            znh_app_worlds_linux_list "${_aw_box:-$(znh_app_worlds_linux_box_current)}"
             return $?
             ;;
         linux:boxes)
@@ -63406,6 +63536,20 @@ run_app_worlds_only() {
         linux:destroy)
             [ -n "${_aw_target}" ] || { log_error "destroy needs a box name: --app-worlds linux destroy <box>"; return 1; }
             znh_app_worlds_linux_destroy "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        linux:use)
+            # v125.9 (the user's ask): point the linux world at an existing
+            # distrobox (the card lists every one; validated: exists + the
+            # distrobox label — plain containers are refused honestly).
+            [ -n "${_aw_target}" ] || { log_error "use needs a box name: --app-worlds linux use <box> (list them: --app-worlds linux boxes)"; return 1; }
+            znh_app_worlds_linux_use "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        linux:new)
+            # v125.9: create a box to this helper's standard (systemd init)
+            # and make it the world's box (name/image optional positionals).
+            znh_app_worlds_linux_new "${_aw_target:-}" "${_aw_extra_key:-}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         flatpak:install)
@@ -70160,8 +70304,15 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          itself (the box lazy-starts on launch). 'list' lists the"
     echo "                          box's exported apps, 'remove <pkg|app-id>' un-exports +"
     echo "                          purges ONLY that package (no autoremove), 'boxes' lists every"
-    echo "                          distrobox, 'destroy <box>' removes a whole box. NOTE: box"
+    echo "                          'boxes' lists every distrobox, 'destroy <box>' removes a whole box. NOTE: box"
     echo "                          ops run in the DESKTOP USER's rootless podman context."
+    echo "  --app-worlds linux use <box> | new [name] [image]"
+    echo "                          v125.9 (the user's ask): point the linux world at ANY existing distrobox"
+    echo "                          ('use' — validated: it must exist + carry the distrobox label; new installs"
+    echo "                          land in the chosen box, installed apps stay put and keep working), or"
+    echo "                          create a NEW box to this helper's standard ('new' — systemd init enabled,"
+    echo "                          the configured image) and make it the world's box. The WebUI card lists"
+    echo "                          every distrobox with a Use button + a New standard box button. LINUXUSE."
     echo "  --app-worlds flatpak install <org.example.App> | update [all|<id>] | remove <id>"
     echo "                          FLATPAK world (Phase 4e): thin confirm-gated wrapper over the"
     echo "                          system flatpak (Flathub). flatpak handles the .desktop entry."
@@ -84199,6 +84350,50 @@ def _pm_bridge_quick_actions() -> dict:
     return out
 
 
+def _linux_world_quick_actions() -> dict:
+    """v125.9 (the user's ask): per-distrobox 'make this the linux world's
+    box' actions for the WebUI card picker, generated from the helper's own
+    linux-world status JSON (its 'boxes' field lists every distrobox) —
+    the browser can never inject arbitrary box names.
+    """
+    out: dict = {}
+    try:
+        rc, out_raw = _run_cmd(
+            [HELPER_BIN, "--app-worlds", "linux", "status", "--json"], timeout_s=90, log=None
+        )
+        data = None
+        if rc == 0 and out_raw:
+            for ln in (out_raw or "").splitlines():
+                s = ln.strip()
+                if s.startswith("{"):
+                    try:
+                        cand = json.loads(s)
+                        if isinstance(cand, dict) and "boxes" in cand:
+                            data = cand
+                            break
+                    except Exception:
+                        continue
+        for b in str((data or {}).get("boxes") or "").split(","):
+            name = b.strip()
+            if not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+                continue
+            out["linux-use-%s" % name] = {
+                "title": f"Linux world: use box {name}",
+                "cmd": [HELPER_BIN, "--app-worlds", "linux", "use", name, "--yes"],
+                "timeout_s": 60,
+                "needs_confirm": True,
+                "phrase": "LINUXUSE",
+                "explain": (
+                    f"Point the linux (.deb) world at your existing distrobox '{name}' — every new app "
+                    "install lands in it. Already-installed apps stay in their own box and keep working "
+                    "(each exported launcher enters its own box)."
+                ),
+            }
+    except Exception:
+        out = {}
+    return out
+
+
 def _quick_action_table() -> dict:
     """Return allowlisted quick actions.
 
@@ -84744,6 +84939,13 @@ def _quick_action_table() -> dict:
     # bridgeable PM + default-pick for every box in a duplicate PM set.
     try:
         tbl.update(_pm_bridge_quick_actions())
+    except Exception:
+        pass
+
+    # v125.9 (the user's ask): per-distrobox 'use this box' actions for the
+    # linux-world card picker — generated from the helper's own status JSON.
+    try:
+        tbl.update(_linux_world_quick_actions())
     except Exception:
         pass
     return tbl
