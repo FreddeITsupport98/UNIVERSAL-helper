@@ -61858,6 +61858,23 @@ znh_app_worlds_android_remove() {
     return 0
 }
 
+znh_darling_dep_provides() {
+    # Args: <dep> — prints the RPM CAPABILITY that satisfies this dep when
+    # the package NAME was renamed across distro versions (extensible map).
+    # v124.3 (the user's live-caught report): Fedora 45 replaced ocl-icd with
+    # OpenCL-ICD-Loader (Khronos' official loader) — the SAME libOpenCL.so.1,
+    # conflicting package names, and 'dnf install ocl-icd' pulls the OLD
+    # 2.3.5 package which CONFLICTS with the installed 3.1 rename. When the
+    # capability is already provided, the old name must never be installed.
+    # Verified live (2026-12-24): rpm -q --whatprovides 'libOpenCL.so.1()(64bit)'
+    # -> OpenCL-ICD-Loader-3.1-1.20260519gitb7bd280.fc45.x86_64; dnf offers
+    # only ocl-icd-2.3.5 (older). Add future renames to this map.
+    case "$1" in
+        ocl-icd) printf '%s' 'libOpenCL.so.1()(64bit)' ;;
+        *)       printf '%s' '' ;;
+    esac
+}
+
 znh_app_worlds_darling_install() {
     # Args: <mode install|update> <dry> <yes> — install/replace the Darling
     # NIGHTLY build (macho + host archives from the same day folder,
@@ -61930,6 +61947,20 @@ znh_app_worlds_darling_install() {
         for _awmi_dep in xz libglvnd-egl libglvnd-glx libglvnd-opengl libglvnd-gles mesa-libGLU ocl-icd vulkan-loader mesa-libgbm libX11 libXcursor libXext libXi libXrandr libxkbfile libxkbcommon libwayland-client libwayland-cursor libwayland-egl cairo fontconfig freetype libpng giflib libtiff dbus-libs pulseaudio-libs fuse-libs; do
             if command -v rpm >/dev/null 2>&1 && rpm -q "${_awmi_dep}" >/dev/null 2>&1; then
                 continue
+            fi
+            # v124.3 (the user's live-caught report): a RENAMED dep must never
+            # be installed by its OLD name (the old package CONFLICTS with the
+            # installed rename — ocl-icd 2.3.5 vs OpenCL-ICD-Loader 3.1 on
+            # F45). Check the CAPABILITY first: when something already
+            # provides it, the dep is satisfied — skip with a clear log line.
+            _awmi_cap=""
+            command -v rpm >/dev/null 2>&1 && _awmi_cap="$(znh_darling_dep_provides "${_awmi_dep}")"
+            if [ -n "${_awmi_cap}" ]; then
+                _awmi_prov="$(env LC_ALL=C rpm -q --whatprovides "${_awmi_cap}" 2>/dev/null | head -n1 || true)"
+                if [ -n "${_awmi_prov}" ]; then
+                    log_info "[app-worlds] dep '${_awmi_dep}' is already provided by ${_awmi_prov} (the distro's renamed package) — skipping; installing the old name would conflict."
+                    continue
+                fi
             fi
             if ! znh_install_package_via_system_pm "${_awmi_dep}"; then
                 log_warn "[app-worlds] optional dep '${_awmi_dep}' could not be installed (non-fatal — the feature it provides is just unavailable)."
