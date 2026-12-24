@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.9"
+ZNH_VERSION="122.10"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30575,6 +30575,7 @@ generate_dashboard() {
                 var _ps = paramSpecs[_psi];
                 var _field = '';
                 var _isSel = !!(_ps.options && _ps.options.length);
+                var _isSearch = !!(_ps.datalist_from);
                 if (_isSel) {
                     var _opts = ['<select id="qa-param-' + safe(_ps.key) + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);">'];
                     for (var _oi = 0; _oi < _ps.options.length; _oi++) {
@@ -30584,10 +30585,16 @@ generate_dashboard() {
                     }
                     _opts.push('</select>');
                     _field = _opts.join('\n');
+                } else if (_isSearch) {
+                    // v122.10: SEARCH field — a text input with a datalist fed
+                    // from the server (the official distrobox compatible-image
+                    // list); the user picks a suggestion or types ANY image.
+                    _field = '<input id="qa-param-' + safe(_ps.key) + '" type="text" list="qa-param-list-' + safe(_ps.key) + '" placeholder="' + safe(_ps.placeholder || '') + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);" />'
+                           + '<datalist id="qa-param-list-' + safe(_ps.key) + '"></datalist>';
                 } else {
                     _field = '<input id="qa-param-' + safe(_ps.key) + '" type="text" placeholder="' + safe(_ps.placeholder || '') + '" style="width:100%; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);" />';
                 }
-                var _hint = String(_ps.error_hint || '') + (_isSel ? '' : ' — blank keeps the default.');
+                var _hint = String(_ps.error_hint || '') + (_isSearch ? ' — search the list or type any image; blank keeps the default.' : (_isSel ? '' : ' — blank keeps the default.'));
                 _pRows.push('<div style="margin-top:12px;"><div style="font-weight:950;">' + safe(_ps.label || _ps.key) + '</div>' + _field + '<div style="margin-top:4px; color: var(--muted); font-size:0.82rem; font-weight:800;">' + safe(_hint) + '</div></div>');
             }
             paramBlock = _pRows.join('\n');
@@ -30671,6 +30678,30 @@ generate_dashboard() {
         var inp2 = document.getElementById('qa-phrase');
         if (inp2) inp2.addEventListener('input', updateRunEnabled);
         updateRunEnabled();
+
+        // v122.10: populate SEARCH datalists from the server — the official
+        // distrobox compatible-image list (fetched after the modal renders so
+        // the field is usable immediately; the server re-validates on start).
+        for (var _psf = 0; _psf < paramSpecs.length; _psf++) {
+            (function(spec) {
+                var src = '';
+                try { src = String(spec.datalist_from || ''); } catch (e0d) { src = ''; }
+                if (!src) return;
+                var dl = document.getElementById('qa-param-list-' + String(spec.key));
+                if (!dl) return;
+                try {
+                    _api(src).then(function(r) {
+                        var items = (r && r.images && r.images.length) ? r.images : [];
+                        var frag = '';
+                        for (var ii = 0; ii < items.length; ii++) {
+                            var iv = String(items[ii] || '');
+                            if (iv) frag += '<option value="' + safe(iv) + '"></option>';
+                        }
+                        dl.innerHTML = frag;
+                    }).catch(function() {});
+                } catch (e1d) {}
+            })(paramSpecs[_psf]);
+        }
 
         if (e.install) e.install.onclick = function() {
             if (_qa.running || _qa.starting) return;
@@ -36787,7 +36818,7 @@ generate_dashboard() {
         awBind('[data-qa="app-worlds-linux-new"]', {
             action: 'app-worlds-linux-new',
             title: 'App Worlds: New standard linux box',
-            desc: 'Create a NEW distrobox and make it the linux world\'s box. The form takes an optional NAME (blank = the default, auto-suffixed -2, -3, ... when taken; a typed name must be FREE — a taken one is a clear error) and an optional IMAGE picked from the helper\'s catalog (ubuntu default; alpine/arch/debian/fedora/tumbleweed — picking an image requires a name). systemd as PID 1 (--init, services work inside), the retried create. The first run downloads the image (slow). LINUXUSE confirmation.',
+            desc: 'Create a NEW distrobox and make it the linux world\'s box. The form takes an optional NAME (blank = the default, auto-suffixed -2, -3, ... when taken; a typed name must be FREE — a taken one is a clear error) and an optional IMAGE: a SEARCH field over the official distrobox compatible-image list — pick a suggestion or type ANY image reference (picking an image requires a name). systemd as PID 1 (--init, services work inside), the retried create. The first run downloads the image (slow). LINUXUSE confirmation.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds linux new --yes',
             danger: false,
             interactive: false
@@ -81619,6 +81650,75 @@ def _windows_world_status_cached(log=None) -> tuple[dict | None, int | None]:
             pass
 
 
+# --- distrobox compatible-image list (v122.10, the user's ask) ---
+# 'distrobox create --compatibility' prints the OFFICIAL list of images
+# distrobox supports (one reference per line, ships with the installed
+# distrobox). It replaces the old hand-curated dropdown entries: the
+# linux-new image picker is populated from THIS list (served read-only by
+# /api/app-worlds/images, cached — the list is static per distrobox
+# version), and the field is a SEARCH input so the user can also type ANY
+# image reference they want (validated server-side like every param).
+_DISTROBOX_IMAGES_CACHE = {"ts": 0.0, "data": None}
+_DISTROBOX_IMAGES_TTL = 3600.0
+
+
+def _distrobox_compatible_images() -> list:
+    now = time.time()
+    try:
+        if _DISTROBOX_IMAGES_CACHE["data"] is not None and (now - _DISTROBOX_IMAGES_CACHE["ts"]) < _DISTROBOX_IMAGES_TTL:
+            return _DISTROBOX_IMAGES_CACHE["data"]
+    except Exception:
+        pass
+    out_list: list = []
+    try:
+        # Live-caught (twice): distrobox-create REFUSES any run as root
+        # ("Running distrobox-create via SUDO/DOAS is not supported") — and
+        # its own suggested fix loops (--root re-triggers the same check).
+        # The dashboard API service IS root, so the list is fetched AS THE
+        # DESKTOP USER (the same non-root context every other app-worlds
+        # podman call uses); non-root callers run it directly.
+        rc, out = 1, ""
+        _dbx_user = str(os.environ.get("DASH_API_USER", "") or "").strip()
+        if os.geteuid() == 0 and _dbx_user:
+            try:
+                rc, out = _run_cmd(
+                    ["sudo", "-H", "-n", "-u", _dbx_user, "distrobox", "create", "--compatibility"],
+                    timeout_s=20,
+                    log=None,
+                )
+            except Exception:
+                rc, out = 1, ""
+        if rc != 0:
+            try:
+                rc, out = _run_cmd(["distrobox", "create", "--compatibility"], timeout_s=20, log=None)
+            except Exception:
+                rc, out = 1, ""
+        if rc == 0 and out:
+            for ln in (out or "").splitlines():
+                s = ln.strip()
+                if s and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,120}", s):
+                    out_list.append(s)
+    except Exception:
+        out_list = []
+    if not out_list:
+        # Fallback floor so the picker is never empty (distrobox missing or
+        # an unexpected output shape).
+        out_list = [
+            "docker.io/library/ubuntu:24.04",
+            "docker.io/library/debian:latest",
+            "docker.io/library/fedora:latest",
+            "docker.io/library/archlinux:latest",
+            "docker.io/library/alpine:latest",
+            "registry.opensuse.org/opensuse/tumbleweed:latest",
+        ]
+    try:
+        _DISTROBOX_IMAGES_CACHE["data"] = out_list
+        _DISTROBOX_IMAGES_CACHE["ts"] = time.time()
+    except Exception:
+        pass
+    return out_list
+
+
 def _write_atomic_text(path: str, text: str, *, mode: int = 0o644) -> None:
     tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -85579,7 +85679,7 @@ def _quick_action_table() -> dict:
             "timeout_s": 15 * 60,
             "needs_confirm": True,
             "phrase": "LINUXUSE",
-            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the retried create — and make it the linux world's box (new .deb installs land in it). The form lets you NAME the box and PICK ITS IMAGE from the helper's own catalog (ubuntu default; alpine/arch/debian/fedora/tumbleweed). Blank name = the default name (auto-suffixed -2, -3, ... when taken); a name you TYPE must be free — a taken name is a clear error, never a silent rename. Picking an image requires a name (the image is the second CLI positional). The first run downloads the image (slow). LINUXUSE confirmation.",
+            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the retried create — and make it the linux world's box (new .deb installs land in it). The form lets you NAME the box and PICK ITS IMAGE: the image field is a SEARCH over the official distrobox compatible-image list ('distrobox create --compatibility') — pick a suggestion or type ANY image reference you want. Blank name = the default name (auto-suffixed -2, -3, ... when taken); a name you TYPE must be free — a taken name is a clear error, never a silent rename. Picking an image requires a name (the image is the second CLI positional). The first run downloads the image (slow). LINUXUSE confirmation.",
             # v122.5/v122.9 (the user's asks): the ONLY browser-supplied
             # parameters in the quick-action system — an optional box NAME
             # (free text) and an optional IMAGE (a curated select of the
@@ -85602,19 +85702,17 @@ def _quick_action_table() -> dict:
                     "error_hint": "letters, digits, dots, underscores, dashes — must START with a letter or digit, max 63 chars",
                 },
                 {
+                    # v122.10 (the user's ask): the predefined list is REPLACED
+                    # by the official 'distrobox create --compatibility' list
+                    # (served by datalist_from, cached server-side) and the
+                    # field is a SEARCH input — the user picks from the
+                    # official suggestions or TYPES ANY image reference they
+                    # want. Still strictly validated + argv-inserted.
                     "key": "box_image",
-                    "type": "select",
-                    "label": "Image (optional — what the new box is built from)",
+                    "type": "search",
+                    "label": "Image (optional — search the compatible list or type any image)",
                     "placeholder": "ubuntu:24.04 (the configured default)",
-                    "options": [
-                        "",
-                        "docker.io/library/ubuntu:24.04",
-                        "docker.io/library/debian:latest",
-                        "docker.io/library/fedora:latest",
-                        "docker.io/library/archlinux:latest",
-                        "docker.io/library/alpine:latest",
-                        "registry.opensuse.org/opensuse/tumbleweed:latest",
-                    ],
+                    "datalist_from": "/api/app-worlds/images",
                     "pattern": r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,120}$",
                     "insert_before": "--yes",
                     "requires": "box_name",
@@ -89655,6 +89753,12 @@ class Handler(BaseHTTPRequestHandler):
             if data is None:
                 return _json_response(self, 502, {"error": "windows status failed", "rc": rc}, origin)
             return _json_response(self, 200, data, origin)
+
+        if path == "/api/app-worlds/images":
+            # v122.10 (the user's ask): the OFFICIAL distrobox compatible-image
+            # list (from 'distrobox create --compatibility'), cached — feeds
+            # the linux-new image picker's search suggestions. Read-only.
+            return _json_response(self, 200, {"images": _distrobox_compatible_images()}, origin)
 
         if path == "/api/pm-bridge/discover":
             # v119 Part B7: read-only container discovery for the WebUI drawer
