@@ -1680,7 +1680,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         --version|-v|app|install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--enter|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -40515,7 +40515,7 @@ if [ "$EUID" -ne 0 ]; then
   # '--app-worlds android install' elevates via sudo or fails honestly), and
   # every other surface keeps the hard root requirement unchanged.
   case "${1:-}" in
-    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers)
+    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers|--enter)
       log_warn "Non-root invocation of the read-only '${1}' surface: proceeding (installs/state changes still require sudo)."
       ;;
     *)
@@ -52524,6 +52524,12 @@ PYUCA3
         "${SUDO_USER_HOME:-${HOME:-}}/.config/fish/completions/xbps-remove.fish" \
         "${SUDO_USER_HOME:-${HOME:-}}/.config/fish/completions/xbps-query.fish" \
         "${SUDO_USER_HOME:-${HOME:-}}/.config/fish/completions/emerge.fish" || true
+    # v123: the system-wide 'enter' picker wrapper (ours only — a foreign
+    # /usr/local/bin/enter is never touched; it is created lazily by the
+    # first root 'sudo enter' run).
+    if [ -f "/usr/local/bin/enter" ] && grep -q 'zypper-auto-helper --enter' /usr/local/bin/enter 2>/dev/null; then
+        execute_guarded "Remove the enter picker wrapper" rm -f -- /usr/local/bin/enter || true
+    fi
     # v117: PM bridge — the shims dir + the managed PATH snippets + the
     # state (the BOXES + their installed apps are KEPT, the repo convention;
     # remove them via --pm-bridge box <pm> destroy).
@@ -64224,6 +64230,187 @@ znh_app_worlds_windows_install_app() {
     return 0
 }
 
+znh_enter_spin_start() {
+    # $1 = box name — v123 (the user's ask): a container that is OFF (red)
+    # is STARTED here with an ANIMATED PROGRESS BAR while it loads — a
+    # spinner + a cycling 20-cell bar + elapsed seconds, redrawn in place
+    # with \r so the terminal shows LIVE progress instead of a frozen
+    # prompt. Piped/non-tty runs (cron, the harness, logs) get the plain
+    # one-line form instead — NEVER ANSI escape spam in a log file.
+    local _sp_box="$1" _sp_pid _sp_rc _sp_i=0 _sp_k _sp_n _sp_j _sp_bar _sp_frames='|/-\'
+    local _sp_grn='' _sp_red='' _sp_rst=''
+    if [ -t 1 ]; then
+        _sp_grn=$'\033[1;32m' _sp_red=$'\033[1;31m' _sp_rst=$'\033[0m'
+    fi
+    if [ ! -t 1 ]; then
+        log_info "Container '${_sp_box}' is OFF — starting it first..."
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start "${_sp_box}"; then
+            log_success "Container '${_sp_box}' started (now ON)."
+            return 0
+        fi
+        return 1
+    fi
+    printf '  Starting %s (it is OFF — turning it ON first; a first start can take a moment)\n' "${_sp_box}"
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start "${_sp_box}" >/dev/null 2>&1 &
+    _sp_pid=$!
+    while kill -0 "${_sp_pid}" 2>/dev/null; do
+        _sp_k=$((_sp_i % 4))
+        _sp_n=$((_sp_i % 20 + 1))
+        _sp_bar=""
+        _sp_j=0
+        while [ "${_sp_j}" -lt 20 ]; do
+            if [ "${_sp_j}" -lt "${_sp_n}" ]; then _sp_bar="${_sp_bar}#"; else _sp_bar="${_sp_bar}."; fi
+            _sp_j=$((_sp_j + 1))
+        done
+        printf '\r  %s [%s] %2ds ' "${_sp_frames:$_sp_k:1}" "${_sp_bar}" "$((_sp_i / 10))"
+        _sp_i=$((_sp_i + 1))
+        sleep 0.1
+    done
+    _sp_rc=0
+    wait "${_sp_pid}" || _sp_rc=$?
+    printf '\r%64s\r' ''
+    if [ "${_sp_rc}" -eq 0 ]; then
+        printf '  %s[OK]%s %s is ON (green) — started in %ss; entering...\n' "${_sp_grn}" "${_sp_rst}" "${_sp_box}" "$((_sp_i / 10))"
+    else
+        printf '  %s[!!]%s could NOT start %s (podman start rc=%s)\n' "${_sp_red}" "${_sp_rst}" "${_sp_box}" "${_sp_rc}"
+    fi
+    return "${_sp_rc}"
+}
+
+znh_enter_container() {
+    # Args: [name] [extra args -> distrobox enter] — v123 (the user's ask):
+    # the container ENTER picker. No name -> every container in the DESKTOP
+    # USER's rootless podman is listed (numbered; distrobox-labeled ones are
+    # enterable — plain podman containers are not), the user picks a NUMBER
+    # or a NAME, and we exec 'distrobox enter' into it — interactive (tty
+    # passthrough), run AS THE USER (rootless podman is per-user; a sudo
+    # invocation drops back with 'sudo -H -u SUDO_USER' — the
+    # nested-sudo-safe pattern fixed this round). 'sudo enter' and plain
+    # 'enter' work from ANY shell via the /usr/local/bin/enter wrapper this
+    # command installs when run as root (a foreign file is never touched).
+    local _ent_name="${1:-}"; shift || true
+    local _ent_list _ent_name2 _ent_img _ent_state _ent_labels _ent_box _ent_n=0 _ent_pick _ent_choice _ent_tries=0 _ent_inter _ent_ours
+    local _ent_grn='' _ent_red='' _ent_rst=''
+    # v123 (the user's ask): GREEN = ON/running, RED = OFF — colors are
+    # tty-gated so piped output + logs stay plain, parseable ASCII.
+    if [ -t 1 ]; then
+        _ent_grn=$'\033[1;32m' _ent_red=$'\033[1;31m' _ent_rst=$'\033[0m'
+    fi
+    [ "${_ent_name}" = "--" ] && _ent_name=""
+    command -v distrobox >/dev/null 2>&1 || { log_error "'enter' needs distrobox installed (sudo dnf install distrobox)."; return 1; }
+    command -v podman >/dev/null 2>&1 || { log_error "'enter' needs podman installed."; return 1; }
+    # v123: when run AS ROOT (e.g. 'sudo enter' the first time), also ensure
+    # the system-wide 'enter' wrapper exists so every shell gets the picker
+    # — never touching a foreign /usr/local/bin/enter (fixture-skipped).
+    if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && ! znh_app_worlds_fixture_mode; then
+        if [ ! -e /usr/local/bin/enter ] || grep -q 'zypper-auto-helper --enter' /usr/local/bin/enter 2>/dev/null; then
+            printf '#!/usr/bin/env bash\n# UNI-auto container enter picker (generated; do not edit).\n# Remove with: sudo zypper-auto-helper --uninstall-zypper\nexec zypper-auto-helper --enter "$@"\n' >/usr/local/bin/enter 2>/dev/null \
+                && chmod 755 /usr/local/bin/enter 2>/dev/null || true
+        fi
+    fi
+    # The listing AND the enter run in the DESKTOP USER's podman context.
+    znh_app_worlds_user_cmd
+    if [ -n "${_ent_name}" ]; then
+        # Direct entry: the container must exist in the user's podman.
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_ent_name}" 2>/dev/null; then
+            log_error "No container named '${_ent_name}' exists in the desktop user's podman (list them: enter)"
+            return 1
+        fi
+        _ent_box="${_ent_name}"
+    else
+        # THE PICKER: numbered list of the enterable (distrobox) containers —
+        # same 4-field ps format as the v119 discovery (name/image/state/
+        # labels) so the fixture + the live host parse identically.
+        _ent_list="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Labels}}' 2>/dev/null || true)"
+        [ -n "${_ent_list}" ] || { log_error "No containers found in the desktop user's podman (create one: distrobox create ... or 'app install <file.deb>')."; return 1; }
+        echo ""
+        echo "Containers (the desktop user's rootless podman) — pick one to enter:"
+        echo "=============================================================="
+        if [ -t 1 ]; then
+            echo "  (${_ent_grn}●${_ent_rst} ${_ent_grn}green = ON${_ent_rst}   ${_ent_red}●${_ent_rst} ${_ent_red}red = OFF${_ent_rst} — an OFF pick is started first, with an animated progress bar)"
+        else
+            echo "  (green = ON/running, red = OFF — an OFF pick is started first, with an animated progress bar)"
+        fi
+        local -a _ent_names=()
+        while IFS=$'\t' read -r _ent_name2 _ent_img _ent_state _ent_labels; do
+            [ -n "${_ent_name2}" ] || continue
+            case "${_ent_labels}" in *distrobox*) ;; *) continue ;; esac
+            _ent_ours=""
+            case "${_ent_name2}" in bridge-*) _ent_ours="  (ours)" ;; esac
+            _ent_n=$((_ent_n + 1))
+            if [ -t 1 ]; then
+                case "${_ent_state}" in
+                    running|up)
+                        printf '  %d) %-24s %s●%s %srunning%s%s\n' "${_ent_n}" "${_ent_name2}" "${_ent_grn}" "${_ent_rst}" "${_ent_grn}" "${_ent_rst}" "${_ent_ours}"
+                        ;;
+                    *)
+                        printf '  %d) %-24s %s●%s %s%s%s%s\n' "${_ent_n}" "${_ent_name2}" "${_ent_red}" "${_ent_rst}" "${_ent_red}" "${_ent_state}" "${_ent_rst}" "${_ent_ours}"
+                        ;;
+                esac
+            else
+                printf '  %d) %-24s [%s]%s\n' "${_ent_n}" "${_ent_name2}" "${_ent_state}" "${_ent_ours}"
+            fi
+            _ent_names+=("${_ent_name2}")
+        done < <(printf '%s\n' "${_ent_list}")
+        [ "${_ent_n}" -gt 0 ] || { log_error "No distrobox containers found (plain podman containers are not enterable — create one: distrobox create ...)."; return 1; }
+        _ent_inter=1
+        if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ent_inter=0; fi
+        if [ "${_ent_inter}" -eq 0 ]; then
+            log_error "FAILCHECK (no silent defaults): the enter picker is interactive — re-run in a terminal, or enter directly: enter <name>"
+            return 1
+        fi
+        while [ "${_ent_tries}" -lt 5 ]; do
+            _ent_tries=$((_ent_tries + 1))
+            read -r -p "Enter container number (1-${_ent_n}) or name: " _ent_pick || true
+            echo ""
+            [ -n "${_ent_pick}" ] || continue
+            _ent_choice=""
+            case "${_ent_pick}" in
+                ''|*[!0-9]*)
+                    _ent_choice="${_ent_pick}"   # a name
+                    ;;
+                *)
+                    if [ "${_ent_pick}" -ge 1 ] 2>/dev/null && [ "${_ent_pick}" -le "${_ent_n}" ] 2>/dev/null; then
+                        _ent_choice="${_ent_names[$((_ent_pick - 1))]}"
+                    fi
+                    ;;
+            esac
+            [ -n "${_ent_choice}" ] && break
+            log_info "Not a valid pick (1-${_ent_n} or a name from the list); try again."
+        done
+        [ -n "${_ent_choice}" ] || { log_info "Nothing picked — aborting (nothing was changed)."; return 1; }
+        _ent_box="${_ent_choice}"
+    fi
+    # v123 (the user's ask): GREEN/RED — if the picked container is OFF
+    # (not running), START it first with the animated progress bar, then
+    # enter. (distrobox enter would start it too, but this way the user
+    # SEES the load progress animated instead of a frozen prompt.)
+    _ent_state="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.State.State}}' "${_ent_box}" 2>/dev/null || true)"
+    case "${_ent_state}" in
+        running|up)
+            ;;
+        *)
+            if ! znh_enter_spin_start "${_ent_box}"; then
+                log_error "Could not start '${_ent_box}' — see why with: podman start ${_ent_box}"
+                return 1
+            fi
+            ;;
+    esac
+    log_info "Entering '${_ent_box}' (interactive; 'exit' inside leaves the box)..."
+    # THE DROP-BACK: a sudo/root invocation enters AS THE INVOKING USER
+    # ('sudo -H -u' forces their HOME — the nested-sudo-safe pattern).
+    if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
+        exec sudo -H -u "${SUDO_USER}" -- distrobox enter "${_ent_box}" "$@"
+    fi
+    exec distrobox enter "${_ent_box}" "$@"
+}
+
+run_enter_only() {
+    # v123: --enter [name] [args...] — the container picker.
+    znh_enter_container "$@"
+    return $?
+}
+
 znh_install_end_app_offers() {
     # v121+ (the suggestion list): at the END of a fresh install, OFFER the
     # first-run wizard + the pm-bridge enable in ONE prompt so a fresh box is
@@ -68098,6 +68285,11 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          container for its PM + write the shim — the bridge uses YOUR box"
     echo "                          instead of creating a twin bridge-* (its lifecycle stays yours;"
     echo "                          the bridge never destroys or creates it)."
+    echo "  --enter [name]          THE CONTAINER PICKER (v123): no name -> every container in your podman is"
+    echo "                          listed (numbered; GREEN = on/running, RED = off, ours marked), you pick a"
+    echo "                          number or a name — an OFF pick is STARTED first with an animated progress"
+    echo "                          bar — and it execs 'distrobox enter' into it, interactive, as YOUR user"
+    echo "                          (plain 'enter' and 'sudo enter' both work; sudo drops back to you)."
     echo "  --pm-bridge doctor       THE SELF-TEST: the host-PM guard, every enabled shim, a dispatch smoke"
     echo "                          ('<pm> --version' through the REAL bridge), and a tiny install/remove"
     echo "                          round-trip where the box exists + a safe test package is known —"
@@ -68457,6 +68649,20 @@ elif [[ "${1:-}" == "--register-file-handlers" || "${1:-}" == "--unregister-file
     trap - ERR
     set +e
     run_fm_register_only "${_fmreg_mode}" "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--enter" ]]; then
+    # v123 (the user's ask): the container ENTER picker — list every
+    # container in the desktop user's podman, the user picks one, and we
+    # exec 'distrobox enter' into it (interactive; a sudo invocation drops
+    # back to the invoking user; a root run also installs the system-wide
+    # /usr/local/bin/enter wrapper so 'sudo enter' works from any shell).
+    log_info "Container enter picker requested"
+    shift || true
+    trap - ERR
+    set +e
+    run_enter_only "$@"
     rc=$?
     set -e
     exit $rc
@@ -72992,6 +73198,13 @@ function pacman --wraps pacman --description "Wrapper for pacman with post-updat
     end
     command pacman $argv
 end
+
+# v123: the container ENTER picker — 'enter' lists every container and
+# lets you pick one to drop into (distrobox enter, interactive; the helper
+# drops back to the invoking user when called via sudo enter).
+function enter --description "Pick a container and enter it (the UNI-auto picker)"
+    zypper-auto-helper --enter $argv
+end
 FISHEOF
 
     # NEW: Install sudo wrapper for Fish to catch 'sudo <pm>'
@@ -73019,6 +73232,11 @@ function sudo --description "Wrapper to handle sudo aliases for package managers
         set -l _znh_pm_args $argv[2..-1]
         set -l _znh_wrapper ""
         switch $_znh_pm
+            case enter
+                # v123 (the user's ask): 'sudo enter' -> the container
+                # picker (the helper drops back to the invoking user inside).
+                command sudo zypper-auto-helper --enter $_znh_pm_args
+                return $status
             case zypper
                 set _znh_wrapper "$HOME/.local/bin/zypper-with-ps"
             case dnf
@@ -73495,7 +73713,7 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and
 
 # v113/v114/v115: the unified app dispatcher
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from app' -f -a "list install install-file install-pick uninstall remove search export import setup --output --box --dry-run --yes --json"
-complete -c zypper-auto-helper -f -a "--register-file-handlers --unregister-file-handlers"
+complete -c zypper-auto-helper -f -a "--register-file-handlers --unregister-file-handlers --enter"
 
 # v114: the systemd mesh surface
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --systemd' -f -a "status reconcile unmesh enable-all disable-all harden unharden verify"
