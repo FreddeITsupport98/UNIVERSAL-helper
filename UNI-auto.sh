@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.13"
+ZNH_VERSION="122.14"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37039,7 +37039,7 @@ generate_dashboard() {
         // v122.13 (the user's ask): live resources + the RDP credential
         // state + pod controls (start/stop + the autostart toggle).
         if (d.cpu || d.mem || d.rdp_user || d.autostart) {
-            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: ' + _znhAppWorldsEscape(String(d.cpu || 'n/a')) + ' CPU • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
+            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: ' + _znhAppWorldsEscape(String(d.cpu || 'n/a')) + ' CPU • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • RDP password: ' + (d.rdp_pass ? 'set' : '(not set — auto-filled on the next start)') + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
         }
         var autoOn = (String(d.autostart || '').toLowerCase().indexOf('on') !== -1) && (String(d.autostart || '').toLowerCase().indexOf('off') === -1) && (String(d.autostart || '') !== 'unknown');
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
@@ -64995,22 +64995,42 @@ znh_windows_ensure_rdp_user() {
     # RemoteApp launch then dies with the credentials error. This fills it
     # with the dockur default when empty (idempotent; the toml is read
     # DIRECTLY — fast, never the hangy CLI). Safe no-op when set/absent.
-    local _ewr_cmd _ewr_toml _ewr_user
+    local _ewr_cmd _ewr_toml _ewr_user _ewr_pass _ewr_fixed=""
     _ewr_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewr_cmd}" ] || return 0
     _ewr_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
     [ -f "${_ewr_toml}" ] || return 0
-    _ewr_user="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^user=/,""); print; exit}' "${_ewr_toml}" 2>/dev/null || true)"
-    [ -n "${_ewr_user}" ] && return 0
+    _ewr_user="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^user=/,""); gsub(/"/,""); print; exit}' "${_ewr_toml}" 2>/dev/null || true)"
+    # v122.14: the PASSWORD too — the second live-caught error ('Windows
+    # password is not configured (empty password)'). NOTE: password_updated
+    # (a sibling key) never matches — the regex requires '=' right after
+    # 'password' + optional spaces.
+    _ewr_pass="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*password[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^password=/,""); gsub(/"/,""); print; exit}' "${_ewr_toml}" 2>/dev/null || true)"
+    [ -n "${_ewr_user}" ] && [ -n "${_ewr_pass}" ] && return 0
     if znh_app_worlds_fixture_mode; then
-        log_info "[windows][fixture] would set rdp.user=Docker (it is empty)."
+        log_info "[windows][fixture] would fill the empty RDP credential(s) (user/password)."
         return 0
     fi
     znh_app_worlds_user_cmd
-    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.user Docker >/dev/null 2>&1 </dev/null; then
-        log_success "[windows] rdp.user was EMPTY (the live-caught 'Windows credentials are not configured' error) — set to 'Docker' (the dockur/windows unattended default user; change anytime: winpodx config set rdp.user <name>)."
+    if [ -z "${_ewr_user}" ]; then
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.user Docker >/dev/null 2>&1 </dev/null; then
+            _ewr_fixed="${_ewr_fixed:+${_ewr_fixed}, }rdp.user=Docker"
+        fi
+    fi
+    if [ -z "${_ewr_pass}" ]; then
+        # The dockur/windows unattended default password is 'admin' (VERIFIED
+        # against the official dockur/windows README + environment docs,
+        # 2026-12-24: 'a user called Docker is created and its password is
+        # admin'). A custom install-time password overrides this afterwards:
+        # winpodx config set rdp.password <pw>.
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.password admin >/dev/null 2>&1 </dev/null; then
+            _ewr_fixed="${_ewr_fixed:+${_ewr_fixed}, }rdp.password=(the dockur/windows default 'admin')"
+        fi
+    fi
+    if [ -n "${_ewr_fixed}" ]; then
+        log_success "[windows] empty RDP credential(s) filled: ${_ewr_fixed} — the live-caught 'Windows credentials/password not configured' errors. Custom values anytime: winpodx config set rdp.user <name> / rdp.password <pw>."
     else
-        log_warn "[windows] could not set rdp.user — run it yourself: winpodx config set rdp.user Docker"
+        log_warn "[windows] could not fill the empty RDP credential(s) — run: winpodx config set rdp.user Docker && winpodx config set rdp.password admin"
     fi
     return 0
 }
@@ -65220,7 +65240,7 @@ znh_app_worlds_winpodx_install_script() {
 
 znh_app_worlds_windows_status() {
     # Args: <json 0|1> — read-only: engine caps + pod state + app count.
-    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_auto _ews_stats _ews_cpu _ews_mem
+    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_rdp_pass _ews_auto _ews_stats _ews_cpu _ews_mem
     znh_app_worlds_windows_caps
     _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
     _ews_pod="(winpodx not installed)"
@@ -65246,9 +65266,12 @@ znh_app_worlds_windows_status() {
         # when the pod is actually running; all reads are direct + bounded,
         # never the hangy winpodx CLI).
         _ews_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
-        _ews_rdp=""; _ews_auto=""; _ews_cpu=""; _ews_mem=""
+        _ews_rdp=""; _ews_rdp_pass=""; _ews_auto=""; _ews_cpu=""; _ews_mem=""
         if [ -f "${_ews_toml}" ]; then
-            _ews_rdp="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^user=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            _ews_rdp="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^user=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            # v122.14: a set/not-set BOOLEAN only — the password VALUE never
+            # reaches the API or the drawer.
+            _ews_rdp_pass="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*password[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^password=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
             _ews_auto="$(awk '/^[[:space:]]*autostart[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^autostart=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
         fi
         [ -n "${_ews_auto}" ] || _ews_auto="unknown"
@@ -65267,7 +65290,7 @@ znh_app_worlds_windows_status() {
         # hand-built JSON unparseable (json.loads fails -> the endpoint
         # 502s with 'windows status failed'). Tabs/newlines are flattened
         # to spaces above (raw control chars are invalid in JSON strings).
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","autostart":"%s","cpu":"%s","mem":"%s"}\n' \
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
@@ -65276,6 +65299,7 @@ znh_app_worlds_windows_status() {
             "$([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf true || printf false)" \
             "$(printf '%s' "${_ews_pod}" | sed 's/\\/\\\\/g; s/"/\\"/g')" "${_ews_n}" \
             "$(printf '%s' "${_ews_rdp}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$([ -n "${_ews_rdp_pass}" ] && printf true || printf false)" \
             "$(printf '%s' "${_ews_auto}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_cpu}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
