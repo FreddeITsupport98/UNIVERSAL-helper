@@ -65391,11 +65391,16 @@ znh_consent_min_level() {
 
 znh_level_rank() {
     # guided < assisted < unattended (numeric so >= comparisons work).
+    # v124.2 (the user's live-caught report): an UNKNOWN value ranks -1 —
+    # BELOW guided — so it can never satisfy >= any need. The old 99 made a
+    # misspelled policy (an env / fish-universal-var typo reaching the gate
+    # without the config validator) fail OPEN to full unattended automation;
+    # now it fails CLOSED at the primitive itself, no matter who calls it.
     case "$1" in
         guided)     printf '%s' 0 ;;
         assisted)   printf '%s' 1 ;;
         unattended) printf '%s' 2 ;;
-        *)          printf '%s' 99 ;;
+        *)          printf '%s' -1 ;;
     esac
 }
 
@@ -65409,16 +65414,30 @@ znh_consent() {
     # change the INTERACTIVE default — they never invent consent for a
     # headless run that passed no --yes.
     local _zc_class="$1" _zc_phrase="$2" _zc_yes="$3" _zc_prompt="$4" _zc_abort="$5" _zc_fail="$6" _zc_yeslog="${7:-}"
-    local _zc_need _zc_inter=1 _zc_c
+    local _zc_need _zc_inter=1 _zc_c _zc_level
+    # v124.2 (the user's live-caught report): the gate is SELF-PROTECTING —
+    # an unrecognized policy value fails CLOSED to guided with a VISIBLE
+    # warning, never open to maximum. The config validator coerces too
+    # (load_config runs before every fast-path gate — live-verified), but
+    # this must hold even on a path that never runs it; together with the
+    # -1 rank primitive the comparison can never be satisfied by a typo.
+    _zc_level="${ZNH_APP_WORLDS_AUTOMATION:-guided}"
+    case "${_zc_level}" in
+        guided|assisted|unattended) ;;
+        *)
+            log_warn "[auto] unrecognized ZNH_APP_WORLDS_AUTOMATION='${_zc_level}' — failing closed to guided (allowed: guided|assisted|unattended)."
+            _zc_level="guided"
+            ;;
+    esac
     _zc_need="$(znh_consent_min_level "${_zc_class}")"
     if [ "${_zc_need}" != "never" ]; then
-        if [ "$(znh_level_rank "${ZNH_APP_WORLDS_AUTOMATION:-guided}")" -ge "$(znh_level_rank "${_zc_need}")" ] 2>/dev/null; then
-            log_info "[auto] ${_zc_class} allowed by policy (automation=${ZNH_APP_WORLDS_AUTOMATION:-guided}; the ${_zc_phrase} phrase is skipped)"
+        if [ "$(znh_level_rank "${_zc_level}")" -ge "$(znh_level_rank "${_zc_need}")" ] 2>/dev/null; then
+            log_info "[auto] ${_zc_class} allowed by policy (automation=${_zc_level}; the ${_zc_phrase} phrase is skipped)"
             # v124.1 (the suggestion round): the notice is ALSO shown in the
             # terminal — the install log alone hid WHY a prompt never
             # appeared. tty-gated so piped/captured output stays clean.
             if [ -t 1 ]; then
-                echo "[auto] ${_zc_class} allowed by policy (automation=${ZNH_APP_WORLDS_AUTOMATION:-guided}) — the ${_zc_phrase} prompt is skipped"
+                echo "[auto] ${_zc_class} allowed by policy (automation=${_zc_level}) — the ${_zc_phrase} prompt is skipped"
             fi
             return 0
         fi
