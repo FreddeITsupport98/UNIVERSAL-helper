@@ -15918,7 +15918,7 @@ generate_dashboard() {
           systemd-analyze output in the job log. CLI: zypper-auto-helper --systemd [status|reconcile|unmesh|enable-all|disable-all|harden|unharden|verify].
         </div>
         <div style="margin-top: 10px; display:flex; gap:10px; flex-wrap:wrap;">
-          <button class="pill" type="button" id="systemd-mesh-status-btn" title="Read-only fleet table: every unit's exists/enabled/active/mesh-wired state">Fleet status</button>
+          <button class="pill" type="button" id="systemd-mesh-status-btn" data-qa="systemd-mesh-status" data-qa-copy="sudo zypper-auto-helper --systemd status" title="Read-only fleet table: every unit's exists/enabled/active/mesh-wired state">Fleet status</button>
           <button class="cmd-btn" type="button" data-qa="systemd-mesh-reconcile-btn" data-qa-copy="sudo zypper-auto-helper --systemd reconcile" title="Write the slice + target + failure router + wire the managed drop-ins (idempotent; SYSTEMDMESH confirmation)">
             <span class="cmd-label">Reconcile mesh</span>
             <span class="cmd-desc">slice + target + OnFailure • idempotent</span>
@@ -23758,10 +23758,41 @@ generate_dashboard() {
         // These run allowlisted commands via the localhost API and show output in the overlay.
         var btns = [];
         try { btns = Array.prototype.slice.call(document.querySelectorAll('button.cmd-btn[data-qa]') || []); } catch (e) { btns = []; }
+        // v125.2 (live-caught by the user): a document-level DELEGATED click
+        // handler for [data-qa] buttons — the one-time querySelectorAll pass
+        // below only bound buttons that existed in the static HTML at
+        // startup, so every DYNAMICALLY rendered one (the windows drawer's
+        // 'Windows doctor' / 'Set up Windows' arrive after the API fetch,
+        // and the Fleet status pill carries data-qa now) was never wired
+        // and clicking did nothing. Delegation catches them all, at any
+        // time; the startup-bound buttons are marked _znh_bound so nothing
+        // fires twice.
+        if (!window.__znhQaDelegated) {
+            window.__znhQaDelegated = true;
+            document.addEventListener('click', function(ev) {
+                try {
+                    var btn = (ev.target && ev.target.closest) ? ev.target.closest('button[data-qa]') : null;
+                    if (!btn) return;
+                    if (btn._znh_bound) return;
+                    var action = String(btn.getAttribute('data-qa') || '').trim();
+                    if (!action) return;
+                    try { addRipple(btn, ev.clientX, ev.clientY); } catch (eR) {}
+                    if (typeof quickActionOpenFromButton === 'function') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        quickActionOpenFromButton(btn);
+                        return;
+                    }
+                    var cmd = String(btn.getAttribute('data-qa-copy') || '').trim();
+                    if (cmd) { copyCmd(cmd, btn); }
+                } catch (e0) {}
+            });
+        }
         if (!btns || btns.length === 0) return;
 
         btns.forEach(function(btn) {
             if (!btn) return;
+            btn._znh_bound = true;   // v125.2: the delegated handler skips these
             btn.addEventListener('click', function(ev) {
                 try { if (ev) addRipple(btn, ev.clientX, ev.clientY); } catch (e0) {}
                 try {
