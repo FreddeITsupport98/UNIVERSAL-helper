@@ -1193,7 +1193,7 @@ znh_distro_upgrade_send_notification() {
                     if [ -x "${helper_bin}" ]; then
                         "${helper_bin}" --dash-open >/dev/null 2>&1 || true
                     elif command -v xdg-open >/dev/null 2>&1; then
-                        xdg-open "http://127.0.0.1:$(cat "${user_home:-${HOME}}/.local/share/zypper-notify/dashboard-http.port" 2>/dev/null || echo 8765)/status.html?live=1" >/dev/null 2>&1 || true
+                        xdg-open "http://127.0.0.1:$(cat "${user_home:-${HOME}}/.local/share/zypper-notify/dashboard-http.port" 2>/dev/null || echo 8767)/status.html?live=1" >/dev/null 2>&1 || true
                     fi
                     ;;
                 changelog)
@@ -2594,9 +2594,11 @@ __znh_dashboard_port_conf_preferred() {
     # Resolution order: env DASHBOARD_PORT -> ${CONFIG_FILE:-/etc/zypper-auto.conf}
     # (peeked directly so this ALSO works in the non-root --dash-open fast path,
     # which runs before load_config; ZNH_DASHBOARD_CONF_FILE is a test override).
-    # "auto"/unset/invalid -> 8765 (the auto-pick base; a busy port is handled
-    # by the caller via __znh_pick_free_port + a user notification). A valid
-    # manual port (1024-65535) is preferred verbatim.
+    # "auto"/unset/invalid -> 8767 (the auto-pick base — NOT 8765, which the
+    # winpodx Windows pod maps on 127.0.0.1, and NOT 8766, which the root
+    # Settings API uses; a busy port is handled by the caller via
+    # __znh_pick_free_port + a user notification). A valid manual port
+    # (1024-65535) is preferred verbatim.
     local _dp_conf_file="${ZNH_DASHBOARD_CONF_FILE:-${CONFIG_FILE:-/etc/zypper-auto.conf}}"
     local _dp="${DASHBOARD_PORT:-}"
     if [ -z "${_dp}" ] && [ -r "${_dp_conf_file}" ]; then
@@ -2612,7 +2614,12 @@ __znh_dashboard_port_conf_preferred() {
         return 0
     fi
     ZNH_DASHBOARD_PORT_MODE="auto"
-    ZNH_DASHBOARD_PORT_PREFERRED="8765"
+    # v125.5 (live-caught): the auto-pick base is 8767, NOT 8765 — winpodx's
+    # Windows pod maps 127.0.0.1:8765 by default, and a dashboard that grabbed
+    # 8765 first wedges the pod's port binding (rootlessport: bind: address
+    # already in use) — exactly what killed the first winpodx setup here.
+    # 8766 is also off-limits (the root Settings API).
+    ZNH_DASHBOARD_PORT_PREFERRED="8767"
     return 0
 }
 
@@ -3091,7 +3098,7 @@ if [[ "${1:-}" == "--dash-open" ]] && [ "${EUID}" -ne 0 ] 2>/dev/null; then
         # IMPORTANT: if the port is in use by *our own validated* server, keep it.
         if __znh_port_listen_in_use "${port}" && [ "${reuse_existing_server}" -ne 1 ] 2>/dev/null; then
             port_occ="$(__znh_port_occupant_desc "${port}")"
-            port_pick="$(__znh_pick_free_port 8765 8790 2>/dev/null || true)"
+            port_pick="$(__znh_pick_free_port 8767 8790 2>/dev/null || true)"
             if [[ "${port_pick:-}" =~ ^[0-9]+$ ]]; then
                 if [ "${ZNH_DASHBOARD_PORT_MODE:-auto}" = "manual" ]; then
                     echo "WARNING: configured DASHBOARD_PORT=${port} is already in use by ${port_occ}; moving the live dashboard to port ${port_pick} (set DASHBOARD_PORT=auto or free port ${port} to pin it)." >&2
@@ -3101,7 +3108,7 @@ if [[ "${1:-}" == "--dash-open" ]] && [ "${EUID}" -ne 0 ] 2>/dev/null; then
                 __znh_dashboard_port_changed_notify "${port}" "${port_pick}" "${port_occ}"
                 port="${port_pick}"
             else
-                echo "WARNING: no free port found in the 8765-8790 dashboard range; keeping ${port} (the server may fail to bind — free a port or set DASHBOARD_PORT)." >&2
+                echo "WARNING: no free port found in the 8767-8790 dashboard range; keeping ${port} (the server may fail to bind — free a port or set DASHBOARD_PORT)." >&2
             fi
         fi
 
@@ -3428,7 +3435,7 @@ if [[ "${1:-}" == "--dash-bg" ]] && [ "${EUID}" -ne 0 ] 2>/dev/null; then
 
             mkdir -p "${dash_dir}" 2>/dev/null || true
 
-            # Choose a BG port (separate range from --dash-open's 8765-8790)
+            # Choose a BG port (separate range from --dash-open's 8767-8790)
             bg_port=8791
             reuse_existing_bg=0
             if [ -f "${bg_pid_file}" ] && [ -f "${bg_port_file}" ]; then
@@ -3841,9 +3848,10 @@ WEBHOOK_URL=""            # Remote monitoring endpoint (Discord/Slack/ntfy/etc.)
 HOOKS_ENABLED="true"      # Enable /etc/zypper-auto/hooks/{pre,post}.d
 DASHBOARD_ENABLED="true"  # Generate an HTML status page after key operations
 DASHBOARD_BROWSER=""      # Optional browser override for --dash-open (e.g. firefox)
-DASHBOARD_PORT="auto"     # v91: live dashboard port — "auto" (default; prefers 8765 and
-                          # moves to a free nearby port with a user notification when
-                          # another app has it) or a fixed 1024-65535 port to pin it
+DASHBOARD_PORT="auto"     # v91: live dashboard port — "auto" (default; prefers 8767 — never
+                          # 8765 (the winpodx Windows pod) nor 8766 (the root Settings
+                          # API) — and moves to a free nearby port with a user
+                          # notification when another app has it) or a fixed port to pin it
 # Dashboard auto-fetch interval (minutes) when Live mode is OFF (status-only).
 # Allowed values are constrained by schema/validation.
 WEBUI_AUTO_FETCH_INTERVAL_MINUTES="60"
@@ -64127,14 +64135,38 @@ znh_app_worlds_winpodx_cmd() {
         printf '%s' "${ZNH_APP_WORLDS_WINPODX_BIN}"
         return 0
     fi
-    local _wpc_bin=""
+    local _wpc_bin="" _wpc_home _wpc_gen
     _wpc_bin="$(command -v winpodx 2>/dev/null || true)"
-    [ -n "${_wpc_bin}" ] || { printf '%s' ''; return 0; }
-    if "${_wpc_bin}" --version >/dev/null 2>&1; then
+    if [ -n "${_wpc_bin}" ] && "${_wpc_bin}" --version >/dev/null 2>&1; then
         printf '%s' "${_wpc_bin}"
         return 0
     fi
-    log_warn "[windows] winpodx is present (${_wpc_bin}) but BROKEN — it fails to start (e.g. its python module was orphaned by an interpreter upgrade); treating it as missing so the engine flow repairs it."
+    # v125.5 (the GUI-job live-catch, hardened live): the upstream installer is
+    # a PER-USER install — a launcher symlink under the desktop user's
+    # ~/.local/bin pointing at a private venv. TWO generations exist (both
+    # LIVE-VERIFIED on this host): installer v2 names it winpodx -> winpodx-run
+    # -> winpodx-app/.venv; v1 named it winpods -> winpods-run -> winpods-app/.venv.
+    # The probe fires when PATH finds NOTHING (a root-context helper
+    # cannot PATH-see the desktop user's ~/.local/bin — the WebUI job wrongly
+    # reported 'needs: winpodx' while a working install existed) AND when the PATH binary
+    # smokes BROKEN (a dead native RPM shadowing a healthy user venv — this
+    # exact host: /usr/bin/winpodx python3.14-vs-3.15 while the venv works).
+    # NO root-side smoke of the launcher here — it resolves $HOME at CALL time;
+    # every caller invokes it via the desktop-user wrapper, where $HOME is right.
+    # v125.5 (live-caught, the status hang): a NOT-SET-UP winpodx drops ANY
+    # command into an INTERACTIVE 'Run setup now?' wizard — every helper-side
+    # winpodx invocation therefore closes stdin (</dev/null) and the read-only
+    # probes (pod status / app list / doctor) run under timeout(1).
+    [ -n "${_wpc_bin}" ] && log_warn "[windows] the PATH winpodx (${_wpc_bin}) is missing or BROKEN (e.g. its python module was orphaned by an interpreter upgrade) — trying the desktop user's private venv install before giving up."
+    for _wpc_home in "${SUDO_USER_HOME:-}" "${HOME:-}"; do
+        [ -n "${_wpc_home}" ] || continue
+        for _wpc_gen in winpodx winpods; do
+            if [ -x "${_wpc_home}/.local/bin/${_wpc_gen}" ] && [ -d "${_wpc_home}/.local/bin/${_wpc_gen}-app/.venv" ]; then
+                printf '%s' "${_wpc_home}/.local/bin/${_wpc_gen}"
+                return 0
+            fi
+        done
+    done
     printf '%s' ''
     return 0
 }
@@ -64172,8 +64204,8 @@ znh_app_worlds_ensure_engine_windows() {
     echo ""
     echo "The Windows world needs: ${_ew_need}"
     echo "  Real Windows in a Podman/KVM container (WinPodX + dockur) — every dependency is installed"
-    echo "  for you (Podman backend, never Docker); the first provision downloads ~7.5 GB of Windows"
-    echo "  ISO + needs ~30 GB disk and takes 5-10 minutes. Licensing is yours."
+    echo "  for you (Podman backend, never Docker); the first provision downloads the edition's ISO"
+    echo "  (~3.8 GB Tiny 11 … ~7.5 GB official 11) + needs ~30 GB disk and takes 5-10 minutes. Licensing is yours."
     if [ "${ZNH_AW_WIN_KVM}" -ne 1 ] || [ "${ZNH_AW_WIN_VIRT}" -ne 1 ]; then
         log_error "[windows] hardware virtualization is not available — enable VT-x/SVM in your firmware/BIOS first (nothing the helper can fix)."
         return 1
@@ -64211,10 +64243,22 @@ znh_app_worlds_ensure_engine_windows() {
     if [ "${ZNH_AW_WIN_WINPODX}" -ne 1 ]; then
         case "${SYSTEM_PKG_MANAGER}" in
             dnf|zypper)
+                # v125.5 (the GUI-job live-catch): addrepo is NOT idempotent —
+                # on a re-run host it dies with 'repo already exists' and the
+                # scary EXECUTE_GUDED FAILURE block even though everything is
+                # fine. Skip when the repo is already configured.
                 if [ "${SYSTEM_PKG_MANAGER}" = "dnf" ]; then
-                    execute_guarded "Add the WinPodX OBS repo" dnf config-manager addrepo --from-repofile="${ZNH_APP_WORLDS_WINPODX_REPO}" || true
+                    if [ -f /etc/yum.repos.d/home:Kernalix7.repo ]; then
+                        log_info "[windows] the WinPodX OBS repo is already configured — skipping addrepo."
+                    else
+                        execute_guarded "Add the WinPodX OBS repo" dnf config-manager addrepo --from-repofile="${ZNH_APP_WORLDS_WINPODX_REPO}" || true
+                    fi
                 else
-                    execute_guarded "Add the WinPodX OBS repo" zypper addrepo "${ZNH_APP_WORLDS_WINPODX_REPO}" || true
+                    if env LC_ALL=C zypper lr 2>/dev/null | grep -q "home:Kernalix7"; then
+                        log_info "[windows] the WinPodX OBS repo is already configured — skipping addrepo."
+                    else
+                        execute_guarded "Add the WinPodX OBS repo" zypper addrepo "${ZNH_APP_WORLDS_WINPODX_REPO}" || true
+                    fi
                 fi
                 if znh_install_package_via_system_pm winpodx; then
                     log_success "[windows] winpodx installed from the native package."
@@ -64250,7 +64294,8 @@ znh_app_worlds_ensure_engine_windows() {
     if ! command -v podman-compose >/dev/null 2>&1 && ! podman compose version >/dev/null 2>&1; then
         log_warn "[windows] podman-compose is STILL missing — winpodx setup will FAIL until it is installed (dnf install podman-compose)."
     fi
-    _ew_fv="$(env LC_ALL=C xfreerdp3 --version 2>/dev/null || env LC_ALL=C xfreerdp --version 2>/dev/null | head -n1 || true)"
+    # v125.5 (the cosmetic nit): head -n1 now binds to BOTH probes
+    _ew_fv="$( { env LC_ALL=C xfreerdp3 --version 2>/dev/null || env LC_ALL=C xfreerdp --version 2>/dev/null; } | head -n1 || true)"
     case "${_ew_fv}" in
         *version\ 3*|*version\ 4*) log_info "[windows] FreeRDP 3 verified (${_ew_fv})." ;;
         "") : ;;
@@ -64258,7 +64303,7 @@ znh_app_worlds_ensure_engine_windows() {
     esac
     # FORCE the Podman backend (config exists or not — set after setup too).
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_winpodx_cmd)" config set pod.backend podman >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_winpodx_cmd)" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
     log_success "[windows] engine ready (Podman backend; Docker is never used)."
     update_status "SUCCESS: windows engine provisioned"
     return 0
@@ -64276,7 +64321,11 @@ znh_app_worlds_winpodx_install_script() {
         log_error "[windows] could not fetch the winpodx installer."
         return 1
     fi
-    if ! head -n 1 "${_ewis_tmp}" | grep -q '^#!.*/bin/bash' \
+    # v125.5 (the GUI-job live-catch): the upstream installer v2 uses
+    # '#!/usr/bin/env bash' — the old '^#!.*/bin/bash' pattern rejected it,
+    # so the fallback "failed the sanity check" and was never run. ANY
+    # shebang + bash -n + size is the honest gate.
+    if ! head -n 1 "${_ewis_tmp}" | grep -q '^#!' \
        || ! bash -n "${_ewis_tmp}" 2>/dev/null \
        || [ "$(wc -c <"${_ewis_tmp}")" -lt 2000 ]; then
         rm -f -- "${_ewis_tmp}" 2>/dev/null || true
@@ -64285,7 +64334,7 @@ znh_app_worlds_winpodx_install_script() {
     fi
     znh_app_worlds_user_cmd
     _ewis_bin="$(znh_app_worlds_winpodx_cmd)"
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} bash "${_ewis_tmp}"
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} bash "${_ewis_tmp}" </dev/null
     local _ewis_rc=$?
     rm -f -- "${_ewis_tmp}" 2>/dev/null || true
     return "${_ewis_rc}"
@@ -64300,8 +64349,8 @@ znh_app_worlds_windows_status() {
     _ews_apps=""
     if [ -n "${_ews_cmd}" ]; then
         znh_app_worlds_user_cmd
-        _ews_pod="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status 2>/dev/null | head -n 2 | tr '\n' ' ' || true)"
-        _ews_apps="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" app list 2>/dev/null || true)"
+        _ews_pod="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" pod status </dev/null 2>/dev/null | head -n 2 | tr '\n' ' ' || true)"
+        _ews_apps="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" app list </dev/null 2>/dev/null || true)"
     fi
     _ews_n="$(printf '%s\n' "${_ews_apps}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
     [ -n "${_ews_apps}" ] || _ews_n=0
@@ -64367,6 +64416,14 @@ WSZ
         fi
         return 0
     fi
+    # v125.5 (the user-reported bug): capture FRESHNESS BEFORE ANY writer —
+    # not only the edition 'config set pod.win_version' below, but ALSO the
+    # ensure_engine call right after this block (its tail runs 'config set
+    # pod.backend podman', which CREATES winpodx.toml on a fresh install).
+    # Checking after either writer made the host-aware sizing silently
+    # NO-OP on the exact fresh installs it exists for.
+    local _ewsu_fresh=0
+    [ ! -f "${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml" ] && _ewsu_fresh=1
     znh_app_worlds_ensure_engine_windows "${_ewsu_yes}" || return 1
     _ewsu_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewsu_cmd}" ] || { log_error "[windows] winpodx is not available."; return 1; }
@@ -64393,21 +64450,21 @@ WSZ
         "Not confirmed (expected WINSETUP); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive windows setup requires --yes." || return 1
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ed}" >/dev/null 2>&1 || true
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.backend podman >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.win_version "${_ewsu_ed}" >/dev/null 2>&1 </dev/null || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
     # W2: host-aware sizing on a FRESH setup only (an existing toml + volume
     # keep their config — changing it is the explicit reprovision path).
-    if [ ! -f "${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml" ]; then
+    if [ "${_ewsu_fresh}" -eq 1 ]; then
         read -r _ewsu_ram _ewsu_cpu <<WSZ2
 $(znh_windows_autosize)
 WSZ2
         log_info "[windows] host-aware sizing: RAM=${_ewsu_ram}G, CPU=${_ewsu_cpu} cores (half the host; override via winpodx config set pod.ram_gb / pod.cpu_cores)."
-        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.ram_gb "${_ewsu_ram}" >/dev/null 2>&1 || true
-        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.cpu_cores "${_ewsu_cpu}" >/dev/null 2>&1 || true
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.ram_gb "${_ewsu_ram}" >/dev/null 2>&1 </dev/null || true
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.cpu_cores "${_ewsu_cpu}" >/dev/null 2>&1 </dev/null || true
     fi
     znh_app_worlds_state_set windows edition "${_ewsu_ed}"
     znh_app_worlds_state_set windows progress "provisioning ${_ewsu_ed}"
-    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" setup; then
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" setup </dev/null; then
         znh_app_worlds_windows_menu_hygiene
         znh_app_registry_build
         # W3: drive to completion with LIVE progress — wait-ready --logs
@@ -64415,7 +64472,7 @@ WSZ2
         # a closed terminal never aborts the pod. Best-effort: a timeout is
         # a warn, never a failed provision (the pod keeps installing).
         log_info "[windows] driving to completion — live install progress (re-attaches if setup already waited)..."
-        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" pod wait-ready --logs --timeout 600; then
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" pod wait-ready --logs --timeout 600 </dev/null; then
             log_warn "[windows] wait-ready did not confirm within 600s — the pod keeps installing; re-attach with: $(basename "${_ewsu_cmd}") pod wait-ready --logs"
         fi
         znh_app_worlds_state_set windows progress "ready"
@@ -64426,7 +64483,7 @@ WSZ2
     fi
     znh_app_worlds_state_set windows progress "setup failed"
     log_error "[windows] the winpodx setup failed — running the doctor for the exact cause..."
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" doctor || true
+    timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" doctor </dev/null || true
     update_status "FAILED: windows world setup"
     return 1
 }
@@ -64459,13 +64516,13 @@ znh_app_worlds_windows_reprovision() {
         "Not confirmed (expected WINREPROVISION); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive reprovision requires --yes." || return 1
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod stop >/dev/null 2>&1 || true
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.win_version "${_ewrp_ed}" >/dev/null 2>&1 || true
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.backend podman >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod stop >/dev/null 2>&1 </dev/null || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.win_version "${_ewrp_ed}" >/dev/null 2>&1 </dev/null || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
     znh_app_worlds_state_set windows edition "${_ewrp_ed}"
     znh_app_worlds_state_set windows progress "reprovisioning ${_ewrp_ed}"
-    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage; then
-        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 || true
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage </dev/null; then
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 </dev/null || true
         znh_app_worlds_windows_menu_hygiene
         znh_app_registry_build
         znh_app_worlds_state_set windows progress "ready"
@@ -64476,7 +64533,7 @@ znh_app_worlds_windows_reprovision() {
     fi
     znh_app_worlds_state_set windows progress "reprovision failed"
     log_error "[windows] the reprovision failed — running the doctor for the exact cause..."
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" doctor || true
+    timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" doctor </dev/null || true
     update_status "FAILED: windows reprovision"
     return 1
 }
@@ -64486,7 +64543,7 @@ znh_app_worlds_windows_list() {
     _ewl_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewl_cmd}" ] || { echo "(winpodx not installed — run: --app-worlds windows setup)"; return 0; }
     znh_app_worlds_user_cmd
-    _ewl_out="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewl_cmd}" app list 2>/dev/null || true)"
+    _ewl_out="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewl_cmd}" app list </dev/null 2>/dev/null || true)"
     echo ""
     echo "Windows world — apps (WinPodX RemoteApp)"
     echo "========================================="
@@ -64507,7 +64564,7 @@ znh_app_worlds_windows_run() {
     _ewr_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewr_cmd}" ] || { log_error "[windows] winpodx is not installed — run: zypper-auto-helper --app-worlds windows setup"; return 1; }
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" app run "${_ewr_app}" "$@"
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" app run "${_ewr_app}" "$@" </dev/null
     return $?
 }
 
@@ -64534,9 +64591,9 @@ znh_app_worlds_windows_pod() {
     [ -n "${_ewp_cmd}" ] || { log_error "[windows] winpodx is not installed — run: --app-worlds windows setup."; return 1; }
     znh_app_worlds_user_cmd
     case "${1:-status}" in
-        start|stop|status|wait-ready) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" ;;
-        autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" ;;
-        refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
+        start|stop|status|wait-ready) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null ;;
+        autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null ;;
+        refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh </dev/null; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
         *) log_error "pod actions: start|stop|status|wait-ready|autostart on|off|refresh"; return 1 ;;
     esac
     return $?
@@ -64547,7 +64604,7 @@ znh_app_worlds_windows_doctor() {
     _ewd_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewd_cmd}" ] || { log_error "[windows] winpodx is not installed — run: --app-worlds windows setup."; return 1; }
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewd_cmd}" doctor
+    timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewd_cmd}" doctor </dev/null
     return $?
 }
 
@@ -64591,7 +64648,7 @@ znh_app_worlds_windows_apps_feed() {
         _ewaf_name="$(printf '%s' "${_ewaf_line}" | sed 's/^[[:space:]*-]*[[:space:]]*//' | awk '{print $1}')"
         [ -n "${_ewaf_name}" ] || continue
         printf '%s\t%s\n' "${_ewaf_name}" "$(printf '%s' "${_ewaf_line}" | sed 's/^[[:space:]*-]*[[:space:]]*//' | cut -c1-40)"
-    done < <(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewaf_cmd}" app list 2>/dev/null || true)
+    done < <(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewaf_cmd}" app list </dev/null 2>/dev/null || true)
     return 0
 }
 
