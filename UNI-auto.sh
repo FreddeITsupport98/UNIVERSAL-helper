@@ -64406,6 +64406,15 @@ znh_app_worlds_winpodx_cmd() {
     # command into an INTERACTIVE 'Run setup now?' wizard — every helper-side
     # winpodx invocation therefore closes stdin (</dev/null) and the read-only
     # probes (pod status / app list / doctor) run under timeout(1).
+    # v125.11: flag the broken PATH binary so the engine repair can fire
+    # even when the venv answers — a broken native in /usr/bin SHADOWS the
+    # working ~/.local/bin venv in every interactive shell (the user's exact
+    # report: typing 'winpodx' hit ModuleNotFoundError from /usr/bin while
+    # the venv worked — /usr/bin precedes ~/.local/bin on PATH).
+    if [ -n "${_wpc_bin}" ]; then
+        ZNH_AW_WIN_NATIVE_BROKEN=1
+        ZNH_AW_WIN_NATIVE_PATH="${_wpc_bin}"
+    fi
     [ -n "${_wpc_bin}" ] && log_warn "[windows] the PATH winpodx (${_wpc_bin}) is missing or BROKEN (e.g. its python module was orphaned by an interpreter upgrade) — trying the desktop user's private venv install before giving up."
     for _wpc_home in "${SUDO_USER_HOME:-}" "${HOME:-}"; do
         [ -n "${_wpc_home}" ] || continue
@@ -64529,10 +64538,37 @@ znh_app_worlds_ensure_engine_windows() {
     # package and use the upstream installer, whose PRIVATE VENV carries
     # its own interpreter (immune to system-python upgrades).
     znh_app_worlds_windows_caps
-    if [ "${ZNH_AW_WIN_WINPODX}" -ne 1 ] && rpm -q winpodx >/dev/null 2>&1; then
-        log_warn "[windows] the native winpodx package is installed but BROKEN (interpreter mismatch) — removing it and switching to the self-contained upstream install (private venv under ~/.local/bin/winpods-app)."
+    # v125.11 (live-caught TWICE in one day — the solved disappearing-venv
+    # mystery): the winpodx RPM's scriptlets DELETE the user-side venv
+    # (~/.local/bin/winpods-app) AND stop the running Windows pod — on 'dnf
+    # install' (the 13:13 venv disappearance right after the GUI job's
+    # native install) AND on 'dnf remove' (the 20:29 kill of the running
+    # ISO download). The repair therefore: (a) fires ALSO when the broken
+    # native merely SHADOWS a working venv (every interactive shell resolved
+    # 'winpodx' to the dead /usr/bin one), and (b) follows the STRICT ORDER:
+    # stop the pod (storage preserved — the install resumes) -> remove the
+    # RPM -> RE-RUN the venv installer (mandatory: the scriptlet deleted it)
+    # -> restart the pod.
+    local _ew_pod_was_running=0
+    if command -v podman >/dev/null 2>&1; then
+        znh_app_worlds_user_cmd
+        if env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
+            _ew_pod_was_running=1
+        fi
+    fi
+    if rpm -q winpodx >/dev/null 2>&1 \
+       && { [ "${ZNH_AW_WIN_WINPODX}" -ne 1 ] || [ "${ZNH_AW_WIN_NATIVE_BROKEN:-0}" -eq 1 ]; }; then
+        if [ "${_ew_pod_was_running}" -eq 1 ]; then
+            log_warn "[windows] stopping the pod first (storage preserved — the Windows install resumes right after): the broken native RPM's removal scriptlet would otherwise KILL the running pod (live-caught)."
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman stop -t 30 winpodx-windows >/dev/null 2>&1 || true
+        fi
+        log_warn "[windows] the native winpodx package is installed but BROKEN (interpreter mismatch) and SHADOWS the working user-side install in every shell — removing it and (re)installing the self-contained upstream venv (~/.local/bin/winpods-app). NOTE: the RPM's scriptlets DELETE that venv on both install and remove (live-caught twice) — the venv reinstall is mandatory, and the pod is restarted right after."
         execute_guarded "Remove the broken native winpodx package" dnf remove -y winpodx || true
         znh_app_worlds_winpodx_install_script || true
+        if [ "${_ew_pod_was_running}" -eq 1 ]; then
+            log_info "[windows] restarting the pod (the Windows install resumes; storage preserved)."
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start winpodx-windows >/dev/null 2>&1 || true
+        fi
     fi
     znh_app_worlds_windows_caps
     [ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] || { log_error "[windows] winpodx is still not available — see the messages above."; return 1; }
@@ -64583,7 +64619,14 @@ znh_app_worlds_winpodx_install_script() {
     fi
     znh_app_worlds_user_cmd
     _ewis_bin="$(znh_app_worlds_winpodx_cmd)"
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} bash "${_ewis_tmp}" </dev/null
+    # v125.11: --skip-deps keeps the installer fully NON-INTERACTIVE — its
+    # optional-build-deps prompt reads the TTY DIRECTLY (read < "$TTY_DEV"),
+    # so a piped answer never reaches it and a non-tty context makes the
+    # read ERROR (EIO) with the empty answer falling to the default 'yes'
+    # (a host sudo dnf of -devel packages). The helper's own engine flow
+    # installs the REAL deps (podman-compose + FreeRDP 3 — W0-verified),
+    # so skipping the installer's distro-deps phase loses nothing.
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} bash "${_ewis_tmp}" --skip-deps </dev/null
     local _ewis_rc=$?
     rm -f -- "${_ewis_tmp}" 2>/dev/null || true
     return "${_ewis_rc}"
