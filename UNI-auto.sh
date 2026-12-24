@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122"
+ZNH_VERSION="122.1"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30290,6 +30290,7 @@ generate_dashboard() {
         confirm: null,
         required_phrase: '',
         job_id: '',
+        starting: false,
         running: false,
         poll_timer: null
     };
@@ -30306,6 +30307,7 @@ generate_dashboard() {
         _qa.confirm = null;
         _qa.required_phrase = '';
         _qa.job_id = '';
+        _qa.starting = false;
         _qa.running = false;
         if (_qa.poll_timer) {
             try { clearTimeout(_qa.poll_timer); } catch (e) {}
@@ -30542,7 +30544,7 @@ generate_dashboard() {
         if (e.install) e.install.textContent = needsConfirm ? 'Run' : 'Run';
 
         if (e.cancel) e.cancel.onclick = function(ev) {
-            if (_qa.running) return;
+            if (_qa.running || _qa.starting) return;
             try { if (ev) { ev.preventDefault(); ev.stopPropagation(); } } catch (e0) {}
             _suShow(false);
         };
@@ -30566,7 +30568,7 @@ generate_dashboard() {
                 show_next: false,
                 show_install: true,
                 show_close: false,
-                install_disabled: !ok,
+                install_disabled: !ok || _qa.starting || _qa.running,
                 footer_center: true
             });
         }
@@ -30576,7 +30578,7 @@ generate_dashboard() {
         updateRunEnabled();
 
         if (e.install) e.install.onclick = function() {
-            if (_qa.running) return;
+            if (_qa.running || _qa.starting) return;
 
             var body = { action: _qa.action };
             if (_qa.ai_triggered) body.ai_triggered = true;
@@ -30590,9 +30592,17 @@ generate_dashboard() {
                 body.confirm_phrase = got2;
             }
 
+            _qa.starting = true;
+            if (e.install) { e.install.disabled = true; e.install.textContent = 'Starting…'; }
+            _qaSetHeader('Starting', 'Contacting localhost API', _qa.title);
+            _suUpdateProgress('Starting…', 0);
+            _suSetLog('Requesting Quick Action: ' + _qa.action);
             toast('Starting…', _qa.title, 'ok');
-            _api('/api/quick/start', { method: 'POST', body: JSON.stringify(body) }).then(function(r) {
+            Promise.resolve().then(function() {
+                return _api('/api/quick/start', { method: 'POST', body: JSON.stringify(body) });
+            }).then(function(r) {
                 if (!r || !r.job_id) throw new Error('missing job_id');
+                _qa.starting = false;
                 var aiTrig = false;
                 var aiSrc = '';
                 try { aiTrig = !!r.ai_triggered; } catch (e4) { aiTrig = false; }
@@ -30601,7 +30611,13 @@ generate_dashboard() {
                 if (!aiSrc && _qa.ai_source) aiSrc = String(_qa.ai_source || '');
                 _qaPollJob(String(r.job_id), _qa.action, _qa.title, aiTrig, aiSrc);
             }).catch(function(err) {
+                _qa.starting = false;
                 var msg = (err && err.message) ? err.message : 'start failed';
+                _qaSetHeader('Failed to start', 'See output below', _qa.title);
+                _suUpdateProgress('Failed to start', 0);
+                _suSetLog('ERROR: ' + msg);
+                if (e.install) e.install.textContent = 'Run';
+                updateRunEnabled();
                 toast('Quick Action failed to start', msg, 'err');
                 try { _settingsClientLog('warn', 'quick action start failed', { action: _qa.action, error: msg }); } catch (e3) {}
             });
@@ -36574,7 +36590,12 @@ generate_dashboard() {
         var awBind = function(sel, conf) {
             var btn = el.querySelector(sel);
             if (!btn) return;
+            // This button has its own metadata-aware handler; delegation must not reopen it.
+            btn._znh_bound = true;
+            // Match the API allowlist: only these two App Worlds actions are read-only.
+            conf.danger = conf.action !== 'app-worlds-linux-boxes' && conf.action !== 'app-worlds-macos-check';
             btn.addEventListener('click', function(ev) {
+                try { if (ev) { ev.preventDefault(); ev.stopPropagation(); } } catch (eStop) {}
                 try { if (ev) addRipple(btn, ev.clientX, ev.clientY); } catch (eR) {}
                 if (typeof quickActionOpen === 'function') {
                     quickActionOpen(conf);
