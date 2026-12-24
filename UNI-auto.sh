@@ -36409,6 +36409,7 @@ generate_dashboard() {
                 + ' • waydroid ' + (caps.waydroid ? (caps.waydroid_initialized ? '✓ init' : '✗ uninit') : '✗')
                 + ' • darling ' + (caps.darling ? '✓' : '✗')
                 + (caps.free_mb ? ' • ' + String(caps.free_mb) + 'MB free' : '')
+                + ' • automation: <strong>' + (d.automation ? d.automation : 'guided') + '</strong>'
                 + ' — app install auto-provisions the engine it needs (v115).</div>');
         }
         // --- v124 Phase 6: the PHYSICAL ACTIONS card (only what a human can do) ---
@@ -61481,8 +61482,11 @@ znh_app_worlds_status_json() {
     # ACTIONS card.
     local _awsj_phys
     _awsj_phys="$(znh_app_worlds_physical_json)"
-    printf '{"module":"app-worlds","android":%s,"macos":%s,"linux":%s,"flatpak":%s,"capabilities":%s,"physical":[%s]}\n' \
-        "${_awsj_android}" "${_awsj_macos}" "${_awsj_linux}" "${_awsj_flatpak}" "${_awsj_caps}" "${_awsj_phys}"
+    # v124.9 (the gap round): the ACTIVE automation policy rides along so
+    # the WebUI strip can show it (the settings drawer edits the key; the
+    # app-worlds strip is where you LOOK at a glance).
+    printf '{"module":"app-worlds","automation":"%s","android":%s,"macos":%s,"linux":%s,"flatpak":%s,"capabilities":%s,"physical":[%s]}\n' \
+        "${ZNH_APP_WORLDS_AUTOMATION:-guided}" "${_awsj_android}" "${_awsj_macos}" "${_awsj_linux}" "${_awsj_flatpak}" "${_awsj_caps}" "${_awsj_phys}"
     return 0
 }
 
@@ -64585,7 +64589,10 @@ znh_enter_container() {
             [ -n "${_ent_dsk}" ] || continue
             _ent_id="$(basename "${_ent_dsk}" .desktop)"
             log_info "[enter] '${_ent_id}' was installed inside '${_ent_box}' — exporting it to your menu..."
-            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_ent_box}" -- distrobox-export --app "${_ent_dsk}" >/dev/null 2>&1; then
+            # v124.9 (the gap round): the export gets one retry — a transient
+            # distrobox-enter hiccup previously dropped the icon with only a
+            # warn (seen live: one of xterm's two launchers failed once).
+            if znh_retry 2 3 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_ent_box}" -- distrobox-export --app "${_ent_dsk}" >/dev/null 2>&1; then
                 _ent_exp="${_ent_exp:+${_ent_exp},}${_ent_id}"
             else
                 log_warn "[enter] could not export '${_ent_id}' — run it yourself inside the box: distrobox-export --app ${_ent_dsk}"
@@ -64825,6 +64832,7 @@ run_app_command() {
             echo ""
             echo "  Install anything with: zypper-auto-helper app install <file.deb | file.apk | org.example.App | name>"
             echo "  Automation policy: ZNH_APP_WORLDS_AUTOMATION=${ZNH_APP_WORLDS_AUTOMATION:-guided} (assisted = the safe classes run silently; destructive + physical never)"
+            echo "  Pre-warm: ${ZNH_APP_WORLDS_PREWARM:-off} (common = the deb image pulls in the background; first installs instant)"
             # v124 Phase 6: the PHYSICAL ACTIONS panel (only what a human can do).
             znh_app_worlds_physical_print
             if [ "${_su_el_rc}" -eq 0 ] && [ "${_su_ef_rc}" -eq 0 ]; then
@@ -66677,18 +66685,31 @@ znh_app_worlds_heal() {
     # non-distrobox launcher never match; a stopped box still EXISTS and is
     # never touched).
     if command -v podman >/dev/null 2>&1; then
-        local _hl_f _hl_box _hl_orph=0
-        znh_app_worlds_user_cmd
-        for _hl_f in "$(znh_app_worlds_apps_dir)"/*.desktop; do
-            [ -f "${_hl_f}" ] || continue
-            case "$(basename "${_hl_f}")" in uni-auto-*|*aydroid*) continue ;; esac
-            _hl_box="$(sed -n -e 's/^Exec=.*distrobox-enter[[:space:]]\+-n[[:space:]]\+\([^[:space:]]*\).*/\1/p' -e 's/^Exec=.*distrobox[[:space:]]\+enter[[:space:]]\+\([^[:space:]]*\).*/\1/p' "${_hl_f}" 2>/dev/null | head -n1)"
-            [ -n "${_hl_box}" ] || continue
-            if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_hl_box}" 2>/dev/null; then
-                rm -f -- "${_hl_f}"
-                _hl_orph=$((_hl_orph + 1))
-            fi
-        done
+        local _hl_f _hl_box _hl_orph=0 _hl_appsdir
+        _hl_appsdir="$(znh_app_worlds_apps_dir)"
+        case "${_hl_appsdir}" in
+            /root/*)
+                # v124.9 (the gap round): a root heal with NO graphical
+                # session yet resolves the apps dir to root's home — scanning
+                # it would silently miss the real user's orphans. Skip this
+                # pass with a clear reason instead (the next heal after the
+                # session appears sweeps them).
+                log_warn "[app-worlds] heal: no desktop session yet — the orphan sweep skips this pass (it sweeps again once you are logged in)."
+                ;;
+            *)
+                znh_app_worlds_user_cmd
+                for _hl_f in "${_hl_appsdir}"/*.desktop; do
+                    [ -f "${_hl_f}" ] || continue
+                    case "$(basename "${_hl_f}")" in uni-auto-*|*aydroid*) continue ;; esac
+                    _hl_box="$(sed -n -e 's/^Exec=.*distrobox-enter[[:space:]]\+-n[[:space:]]\+\([^[:space:]]*\).*/\1/p' -e 's/^Exec=.*distrobox[[:space:]]\+enter[[:space:]]\+\([^[:space:]]*\).*/\1/p' "${_hl_f}" 2>/dev/null | head -n1)"
+                    [ -n "${_hl_box}" ] || continue
+                    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_hl_box}" 2>/dev/null; then
+                        rm -f -- "${_hl_f}"
+                        _hl_orph=$((_hl_orph + 1))
+                    fi
+                done
+                ;;
+        esac
         if [ "${_hl_orph}" -gt 0 ]; then
             _hl_fixed="${_hl_fixed:+${_hl_fixed}; }removed ${_hl_orph} dead launcher(s)"
             log_info "[app-worlds] heal: removed ${_hl_orph} dead launcher(s) whose boxes no longer exist."
@@ -66753,6 +66774,10 @@ znh_app_worlds_heal() {
     znh_app_registry_build
     # 4) Report through the session-aware notifier (P1) — only when
     #    something was actually fixed.
+    # v124.9 (the gap round): the outcome is ALSO echoed to stdout — the
+    # log_* lines are invisible on a user-run heal (the root-owned /var/log
+    # rejects them), which made a successful heal look like it did nothing.
+    echo "  Outcome: ${_hl_fixed:-nothing to repair}"
     if [ -n "${_hl_fixed}" ]; then
         log_success "[app-worlds] heal: ${_hl_fixed}"
         znh_app_worlds_notify "App Worlds self-heal" "Repaired: ${_hl_fixed}" "normal"
@@ -74730,6 +74755,7 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and
 # v113/v114/v115: the unified app dispatcher
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from app' -f -a "list install install-file install-pick uninstall remove search export import setup --output --box --dry-run --yes --json"
 complete -c zypper-auto-helper -f -a "--register-file-handlers --unregister-file-handlers --enter"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --enter' -f -a "--all"
 
 # v114: the systemd mesh surface
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --systemd' -f -a "status reconcile unmesh enable-all disable-all harden unharden verify"
