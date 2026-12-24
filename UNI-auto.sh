@@ -62257,7 +62257,11 @@ znh_app_worlds_linux_ensure_box() {
     # v124 Phase 5: one retry with backoff on the create (the image pull is
     # the transient-failure point — a network blip should never bounce here).
     if ! znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes --name "${_aweb_box}" --image "${_aweb_image}"; then
-        log_error "'distrobox create' failed for '${_aweb_box}' (network? image pull?)."
+        # v124.1 (the suggestion round): a failed create can leave a HALF-BUILT
+        # container that the next attempt would then treat as 'exists' — clean
+        # it up best-effort so the retry/next run starts from zero.
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman rm --force --ignore "${_aweb_box}" >/dev/null 2>&1 || true
+        log_error "'distrobox create' failed for '${_aweb_box}' (network? image pull?) — any partial container was removed."
         return 1
     fi
     znh_app_worlds_state_boxes_add "${_aweb_box}"
@@ -64297,7 +64301,9 @@ znh_enter_spin_start() {
     # one-line form instead — NEVER ANSI escape spam in a log file.
     local _sp_box="$1" _sp_pid _sp_rc _sp_i=0 _sp_k _sp_n _sp_j _sp_bar _sp_frames='|/-\'
     local _sp_grn='' _sp_red='' _sp_rst=''
-    if [ -t 1 ]; then
+    # v124.1 (the suggestion round): CLICOLOR_FORCE (non-'0') keeps the
+    # colors through pipes ('enter | tee') — tty-gated by default.
+    if [ -t 1 ] || { [ -n "${CLICOLOR_FORCE:-}" ] && [ "${CLICOLOR_FORCE}" != "0" ]; }; then
         _sp_grn=$'\033[1;32m' _sp_red=$'\033[1;31m' _sp_rst=$'\033[0m'
     fi
     if [ ! -t 1 ]; then
@@ -64347,14 +64353,23 @@ znh_enter_container() {
     # 'enter' work from ANY shell via the /usr/local/bin/enter wrapper this
     # command installs when run as root (a foreign file is never touched).
     local _ent_name="${1:-}"; shift || true
-    local _ent_list _ent_name2 _ent_img _ent_state _ent_labels _ent_box _ent_n=0 _ent_pick _ent_choice _ent_tries=0 _ent_inter _ent_ours
-    local _ent_grn='' _ent_red='' _ent_rst=''
-    # v123 (the user's ask): GREEN = ON/running, RED = OFF — colors are
-    # tty-gated so piped output + logs stay plain, parseable ASCII.
-    if [ -t 1 ]; then
+    local _ent_list _ent_name2 _ent_img _ent_state _ent_labels _ent_box _ent_n=0 _ent_pick _ent_choice _ent_tries=0 _ent_inter _ent_ours _ent_p
+    local _ent_grn='' _ent_red='' _ent_rst='' _ent_color=0 _ent_all=0
+    # v123 (the user's ask): GREEN = ON/running, RED = OFF. v124.1 (the
+    # suggestion round): still tty-gated by default, but CLICOLOR_FORCE
+    # (non-'0') turns the colors on for piped-through-a-terminal runs
+    # ('enter | tee') — logs stay plain, parseable ASCII.
+    if [ -t 1 ] || { [ -n "${CLICOLOR_FORCE:-}" ] && [ "${CLICOLOR_FORCE}" != "0" ]; }; then
+        _ent_color=1
         _ent_grn=$'\033[1;32m' _ent_red=$'\033[1;31m' _ent_rst=$'\033[0m'
     fi
     [ "${_ent_name}" = "--" ] && _ent_name=""
+    # v124.1 (the suggestion round): --all ALSO lists the plain podman
+    # containers (clearly marked not enterable) — the full picture in one list.
+    if [ "${_ent_name}" = "--all" ]; then
+        _ent_all=1
+        _ent_name=""
+    fi
     command -v distrobox >/dev/null 2>&1 || { log_error "'enter' needs distrobox installed (sudo dnf install distrobox)."; return 1; }
     command -v podman >/dev/null 2>&1 || { log_error "'enter' needs podman installed."; return 1; }
     # v123: when run AS ROOT (e.g. 'sudo enter' the first time), also ensure
@@ -64374,6 +64389,17 @@ znh_enter_container() {
             log_error "No container named '${_ent_name}' exists in the desktop user's podman (list them: enter)"
             return 1
         fi
+        # v124.1 (the suggestion round): a PLAIN podman container is not
+        # enterable — distrobox enter would fail confusingly; refuse honestly
+        # with the right command instead.
+        _ent_labels="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.Config.Labels}}' "${_ent_name}" 2>/dev/null || true)"
+        case "${_ent_labels}" in
+            *distrobox*) ;;
+            *)
+                log_error "'${_ent_name}' is a plain podman container (no distrobox label) — not enterable. Use: podman exec -it ${_ent_name} <cmd> (or create a distrobox: distrobox create ...)."
+                return 1
+                ;;
+        esac
         _ent_box="${_ent_name}"
     else
         # THE PICKER: numbered list of the enterable (distrobox) containers —
@@ -64384,19 +64410,29 @@ znh_enter_container() {
         echo ""
         echo "Containers (the desktop user's rootless podman) — pick one to enter:"
         echo "=============================================================="
-        if [ -t 1 ]; then
+        if [ "${_ent_color}" -eq 1 ]; then
             echo "  (${_ent_grn}●${_ent_rst} ${_ent_grn}green = ON${_ent_rst}   ${_ent_red}●${_ent_rst} ${_ent_red}red = OFF${_ent_rst} — an OFF pick is started first, with an animated progress bar)"
         else
             echo "  (green = ON/running, red = OFF — an OFF pick is started first, with an animated progress bar)"
         fi
-        local -a _ent_names=()
+        local -a _ent_names=() _ent_plain=()
         while IFS=$'\t' read -r _ent_name2 _ent_img _ent_state _ent_labels; do
             [ -n "${_ent_name2}" ] || continue
-            case "${_ent_labels}" in *distrobox*) ;; *) continue ;; esac
+            case "${_ent_labels}" in
+                *distrobox*) ;;
+                *)
+                    # v124.1 (--all): plain containers are collected + shown as
+                    # NOT enterable — never numbered, never pickable.
+                    if [ "${_ent_all}" -eq 1 ]; then
+                        _ent_plain+=("${_ent_name2}|${_ent_state}")
+                    fi
+                    continue
+                    ;;
+            esac
             _ent_ours=""
             case "${_ent_name2}" in bridge-*) _ent_ours="  (ours)" ;; esac
             _ent_n=$((_ent_n + 1))
-            if [ -t 1 ]; then
+            if [ "${_ent_color}" -eq 1 ]; then
                 case "${_ent_state}" in
                     running|up)
                         printf '  %d) %-24s %s●%s %srunning%s%s\n' "${_ent_n}" "${_ent_name2}" "${_ent_grn}" "${_ent_rst}" "${_ent_grn}" "${_ent_rst}" "${_ent_ours}"
@@ -64410,7 +64446,14 @@ znh_enter_container() {
             fi
             _ent_names+=("${_ent_name2}")
         done < <(printf '%s\n' "${_ent_list}")
-        [ "${_ent_n}" -gt 0 ] || { log_error "No distrobox containers found (plain podman containers are not enterable — create one: distrobox create ...)."; return 1; }
+        if [ "${#_ent_plain[@]}" -gt 0 ]; then
+            echo ""
+            echo "  Not enterable (plain podman containers — no distrobox label; start one yourself: podman start <name>):"
+            for _ent_p in "${_ent_plain[@]}"; do
+                printf '    %-26s [%s]\n' "${_ent_p%%|*}" "${_ent_p#*|}"
+            done
+        fi
+        [ "${_ent_n}" -gt 0 ] || { log_error "No distrobox containers found (plain podman containers are not enterable — see them all: enter --all; create one: distrobox create ...)."; return 1; }
         _ent_inter=1
         if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _ent_inter=0; fi
         if [ "${_ent_inter}" -eq 0 ]; then
@@ -65371,6 +65414,12 @@ znh_consent() {
     if [ "${_zc_need}" != "never" ]; then
         if [ "$(znh_level_rank "${ZNH_APP_WORLDS_AUTOMATION:-guided}")" -ge "$(znh_level_rank "${_zc_need}")" ] 2>/dev/null; then
             log_info "[auto] ${_zc_class} allowed by policy (automation=${ZNH_APP_WORLDS_AUTOMATION:-guided}; the ${_zc_phrase} phrase is skipped)"
+            # v124.1 (the suggestion round): the notice is ALSO shown in the
+            # terminal — the install log alone hid WHY a prompt never
+            # appeared. tty-gated so piped/captured output stays clean.
+            if [ -t 1 ]; then
+                echo "[auto] ${_zc_class} allowed by policy (automation=${ZNH_APP_WORLDS_AUTOMATION:-guided}) — the ${_zc_phrase} prompt is skipped"
+            fi
             return 0
         fi
     fi
@@ -65419,13 +65468,33 @@ znh_ambiguity_auto() {
 
 znh_ambiguity_pick_box() {
     # Args: <candidates-csv> — the Phase 3 heuristic for duplicate PM boxes:
-    # a box this tool created (bridge-*) > first alphabetical. Prints the
-    # pick (empty when none). The pick is RECORDED + NOTIFIED by the caller
-    # — reversible with one command (--pm-bridge use <pm> <box>).
-    local _apb_b
+    # a box this tool created (bridge-*) > MOST-RECENTLY-USED (the v124.1
+    # last_used_at field, stamped on every bridge run — the box you used
+    # last wins; ISO timestamps compare lexically) > first alphabetical.
+    # Prints the pick (empty when none). The pick is RECORDED + NOTIFIED by
+    # the caller — reversible with one command (--pm-bridge use <pm> <box>).
+    local _apb_b _apb_c _apb_best="" _apb_ts _apb_best_ts=""
+    # 1) ours first — the tool knows its own boxes best.
     _apb_b="$(printf '%s' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | sort | grep '^bridge-' | head -n1)"
-    [ -n "${_apb_b}" ] || _apb_b="$(printf '%s' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | sort | head -n1)"
-    printf '%s' "${_apb_b}"
+    if [ -n "${_apb_b}" ]; then
+        printf '%s' "${_apb_b}"
+        return 0
+    fi
+    # 2) most recently used (no mru yet -> fall through to alphabetical).
+    while IFS= read -r _apb_c; do
+        [ -n "${_apb_c}" ] || continue
+        _apb_ts="$(znh_pm_bridge_state_read "box:${_apb_c}" last_used_at)"
+        if [ -n "${_apb_ts}" ] && { [ -z "${_apb_best_ts}" ] || [[ "${_apb_ts}" > "${_apb_best_ts}" ]]; }; then
+            _apb_best="${_apb_c}"
+            _apb_best_ts="${_apb_ts}"
+        fi
+    done < <(printf '%s' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//')
+    if [ -n "${_apb_best}" ]; then
+        printf '%s' "${_apb_best}"
+        return 0
+    fi
+    # 3) first alphabetical.
+    printf '%s' "$(printf '%s' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | sort | head -n1)"
 }
 
 znh_retry() {
@@ -65722,17 +65791,28 @@ znh_app_worlds_prewarm() {
 }
 
 znh_app_worlds_write_prewarm_unit() {
-    # v124 Phase 2: the oneshot prewarm unit (niced; root-run — the helper
-    # drops back to the desktop user for the pulls). Written when
-    # ZNH_APP_WORLDS_PREWARM != off and started --no-block at setup (the
-    # wizard never waits); a change back to off REMOVES the stale unit.
+    # v124 Phase 2: the oneshot prewarm unit (niced). v124.1 (the suggestion
+    # round): it runs AS THE DESKTOP USER with the XDG_RUNTIME_DIR baked in
+    # at write time — the root shape needed a live graphical session to
+    # discover the user at BOOT time, so a headless boot no-op'ed; as the
+    # user with the runtime dir set, rootless podman just works. When no
+    # user is discoverable at write time it falls back to the root shape.
+    # Written when ZNH_APP_WORLDS_PREWARM != off and started --no-block at
+    # setup (the wizard never waits); a change back to off REMOVES the unit.
     local _pw_unit="/etc/systemd/system/zypper-auto-prewarm.service"
+    local _pw_user _pw_uid _pw_userlines=""
     if [ "${ZNH_APP_WORLDS_PREWARM:-off}" = "off" ]; then
         if [ -e "${_pw_unit}" ]; then
             execute_guarded "Remove the prewarm unit (PREWARM=off)" rm -f -- "${_pw_unit}" || true
             execute_guarded "systemd daemon-reload (prewarm off)" systemctl daemon-reload || true
         fi
         return 0
+    fi
+    _pw_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    _pw_uid="$(znh_app_worlds_desktop_user | cut -d'|' -f2)"
+    if [ -n "${_pw_user}" ] && [ -n "${_pw_uid}" ] && [ -d "/run/user/${_pw_uid}" ]; then
+        _pw_userlines="User=${_pw_user}
+Environment=XDG_RUNTIME_DIR=/run/user/${_pw_uid}"
     fi
     write_atomic "${_pw_unit}" <<EOF
 [Unit]
@@ -65742,6 +65822,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+${_pw_userlines}
 ExecStart=/usr/local/bin/zypper-auto-helper --app-worlds prewarm
 Nice=19
 IOSchedulingClass=idle
@@ -65787,7 +65868,10 @@ try:
         name = str(hit.get("name") or "")
         if not app_id:
             continue
-        verified = bool(hit.get("verified") or hit.get("is_verified") or False)
+        # LIVE-VERIFIED 2026-12-24: the flathub v2 search hit carries
+        # 'verification_verified' (NOT 'verified') — the old name never
+        # matched, so the verified-priority was dead code.
+        verified = bool(hit.get("verification_verified") or hit.get("verified") or False)
         exact = (name.strip().lower() == q) or (app_id.rsplit(".", 1)[-1].lower() == q)
         score = (8 if verified else 0) + (4 if exact else 0)
         if score > best_score:
@@ -65809,6 +65893,7 @@ znh_elevation_enabled() {
 }
 
 znh_elevation_status() {
+    local _es_pm
     echo ""
     echo "Passwordless host .rpm elevation (the zero-input plan Phase 4 — OPT-IN, narrow)"
     echo "==============================================================================="
@@ -65817,6 +65902,13 @@ znh_elevation_status() {
         echo "  Scope: %wheel, ONE fixed wrapper (a single readable *.rpm path -> the system PM)."
         echo "  A NOPASSWD rule on the general helper would be full root — this is NOT that."
         echo "  Disable anytime: sudo zypper-auto-helper --app-worlds elevation disable"
+        # v124.1 (the suggestion round): the wrapper BAKES the PM binary at
+        # enable time — if it moved (a dnf5 switch, a distro change), say so
+        # honestly here instead of failing at install time.
+        _es_pm="$(sed -n 's/^exec \([^ ]*\) install -y.*/\1/p' "${ZNH_ELEVATION_WRAPPER}" 2>/dev/null | tail -n1)"
+        if [ -n "${_es_pm}" ] && [ ! -x "${_es_pm}" ]; then
+            echo "  WARNING: the baked PM binary '${_es_pm}' no longer exists — re-run: sudo zypper-auto-helper --app-worlds elevation disable && sudo zypper-auto-helper --app-worlds elevation enable"
+        fi
     else
         echo "  disabled (the default). Enable (needs automation=unattended):"
         echo "    sudo zypper-auto-helper --app-worlds elevation enable"
@@ -67332,6 +67424,10 @@ znh_pm_bridge_run() {
     # --yes first use died in the FAILCHECK; the run_pm_bridge_only 'run'
     # dispatch sets ZNH_PM_BRIDGE_ASSUME_YES=1 from its own --yes).
     znh_pm_bridge_ensure_box "${_pbrun_pm}" "${_pbrun_box}" "${_pbrun_image}" "${ZNH_PM_BRIDGE_ASSUME_YES:-0}" || return 1
+    # v124.1 (the suggestion round): stamp MOST-RECENTLY-USED per box — the
+    # Phase 3 auto-pick ranks ours > mru > alphabetical (ISO timestamps
+    # compare lexically).
+    znh_pm_bridge_state_set "box:${_pbrun_box}" last_used_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' 'unknown')"
     # The in-box script: snapshot .desktop ids -> run the real pm (sudo, the
     # distrobox passwordless path) -> snapshot again -> export NEW ids /
     # delete GONE ids (distrobox-export runs INSIDE the box) -> markers.
@@ -69020,6 +69116,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          number or a name — an OFF pick is STARTED first with an animated progress"
     echo "                          bar — and it execs 'distrobox enter' into it, interactive, as YOUR user"
     echo "                          (plain 'enter' and 'sudo enter' both work; sudo drops back to you)."
+    echo "                          'enter --all' also shows the plain podman containers (marked not enterable);"
+    echo "                          CLICOLOR_FORCE=1 keeps the green/red colors through pipes (enter | tee)."
     echo "  --app-worlds prewarm    v124 (zero-input): pull the PREWARM-configured images in the background (niced;"
     echo "                          the Windows image is never pre-pulled). Runs automatically after app setup."
     echo "  --app-worlds elevation [status|enable|disable]"
