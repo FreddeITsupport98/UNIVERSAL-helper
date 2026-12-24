@@ -15915,7 +15915,9 @@ generate_dashboard() {
           timer (zypper-auto.target), and OnFailure routing — a failed run becomes a visible desktop notification instead
           of silent timer rot. Reconcile wires it idempotently (user drop-ins untouched, reversible via unmesh); the opt-in
           harden drop-in applies the safe trio only (PrivateTmp / NoNewPrivileges / ProtectHome=read-only) per unit, with
-          systemd-analyze output in the job log. CLI: zypper-auto-helper --systemd [status|reconcile|unmesh|enable-all|disable-all|harden|unharden|verify].
+          systemd-analyze output in the job log. The mesh is applied automatically at install (slice + target + wiring;
+          the target is not enabled — enable-all is the explicit opt-in); unmesh removes it. CLI:
+          zypper-auto-helper --systemd [status|reconcile|unmesh|enable-all|disable-all|harden|unharden|verify].
         </div>
         <div style="margin-top: 10px; display:flex; gap:10px; flex-wrap:wrap;">
           <button class="pill" type="button" id="systemd-mesh-status-btn" data-qa="systemd-mesh-status" data-qa-copy="sudo zypper-auto-helper --systemd status" title="Read-only fleet table: every unit's exists/enabled/active/mesh-wired state">Fleet status</button>
@@ -72931,6 +72933,20 @@ elif [ -e "${APP_WORLDS_TIMER_FILE}" ] || [ -e "${APP_WORLDS_SERVICE_FILE}" ]; t
     execute_guarded "Remove App Worlds update units" rm -f "${APP_WORLDS_SERVICE_FILE}" "${APP_WORLDS_TIMER_FILE}" "${APP_FAILURE_UNIT_FILE}" || true
     execute_guarded "systemd daemon-reload (App Worlds watchdog removal)" systemctl daemon-reload || true
     log_info "App Worlds update watchdog removed (set ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS > 0 and re-run install to re-enable)."
+fi
+
+# v125.3 (the user's ask): the mesh lands FULLY-FORMED at install. The
+# installer already wrote the failure router above (half the mesh), which
+# used to leave fresh installs in the confusing half-meshed state (slice +
+# target missing, nothing wired — the exact fleet-status the user asked
+# about). One idempotent reconcile call finishes it: slice + target + the
+# managed Slice=/OnFailure= drop-ins. The target is deliberately NOT
+# enabled here (the timers are individually enabled above; enable-all stays
+# the explicit opt-in). Fully reversible with --systemd unmesh; the
+# uninstaller already removes all mesh artifacts.
+if command -v systemctl >/dev/null 2>&1; then
+    log_info ">>> Finishing the systemd mesh (slice + target + wiring; idempotent)..."
+    znh_systemd_mesh_reconcile || true
 fi
 
 # --- 7. Create User Directories ---
