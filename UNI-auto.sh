@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.7"
+ZNH_VERSION="122.8"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -18375,55 +18375,80 @@ generate_dashboard() {
         var ex = document.getElementById('znh-panic');
         if (ex) return ex;
 
+        // v122.8 (the user's bug report: 'Open report' blurred the whole
+        // WebUI but showed no report and no close): the old custom full-screen
+        // div had NO CSS rule of its own — hand-rolled inline styling whose
+        // content could end up invisible while its tint/blur covered the
+        // page, with no reachable close. The modal now rides the PROVEN
+        // .overlay / .overlay-card machinery (the same one the self-update
+        // dialog uses — fixed, dimmed, blurred, FLEX-CENTERED, scrollable
+        // when the viewport is short), above every other layer, plus a Close
+        // button, Esc-to-close, and click-outside-to-close.
         var d = document.createElement('div');
         d.id = 'znh-panic';
-        d.style.display = 'none';
-        d.style.position = 'fixed';
-        d.style.inset = '0';
-        d.style.zIndex = '25000';
-        d.style.overflow = 'auto';
-        d.style.background = 'linear-gradient(180deg, rgba(2,132,199,0.25), rgba(15,23,42,0.92))';
-        d.style.backdropFilter = 'blur(2px)';
-        d.style.webkitBackdropFilter = 'blur(2px)';
+        d.className = 'overlay hidden';
+        d.style.zIndex = '25000'; /* above the standard overlay (20000) + toasts */
+        d.style.background = 'rgba(2,132,199,0.30)'; /* the blue-screen tint on the proven dim layer */
 
         d.innerHTML = [
-            '<div class="container" style="padding-top: 26px; padding-bottom: 26px;">',
-            '  <div class="card" style="border-color: rgba(59,130,246,0.35); background: rgba(2,132,199,0.10);">',
-            '    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap: 12px; flex-wrap: wrap;">',
-            '      <div style="min-width: 260px;">',
-            '        <div style="font-weight: 950; font-size: 1.45rem;">WebUI freeze/crash detected</div>',
-            '        <div id="znh-panic-sub" style="margin-top:6px; color: rgba(226,232,240,0.92); font-weight: 850;">Close other tabs, then reload. If this happened during Snapper/scrub, attach the report below to a GitHub issue.</div>',
-            '        <div id="znh-panic-meta" style="margin-top:10px; color: rgba(226,232,240,0.82); font-weight: 800; font-size: 0.92rem;"></div>',
-            '      </div>',
-            '      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:flex-end;">',
-            '        <button class="pill" type="button" id="znh-panic-reload">Reload tab</button>',
-            '        <button class="pill" type="button" id="znh-panic-download">Download diagnostics (JSON)</button>',
-            '        <button class="pill" type="button" id="znh-panic-download-txt" style="border-color: rgba(255,255,255,0.14);">Download report (.txt)</button>',
-            '        <button class="pill" type="button" id="znh-panic-close" style="border-color: rgba(255,255,255,0.14);">Close</button>',
-            '      </div>',
-            '    </div>',
-            '    <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">',
+            '<div class="overlay-card" style="border-color: rgba(59,130,246,0.35);">',
+            '  <div class="overlay-head">',
+            '    <div class="overlay-title">WebUI freeze/crash report</div>',
+            '    <div class="overlay-step" id="znh-panic-meta"></div>',
+            '  </div>',
+            '  <div class="overlay-body">',
+            '    <div id="znh-panic-sub" style="font-weight: 850;">Close other tabs, then reload. If this happened during Snapper/scrub, attach the report below to a GitHub issue.</div>',
+            '    <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">',
+            '      <button class="pill" type="button" id="znh-panic-reload">Reload tab</button>',
+            '      <button class="pill" type="button" id="znh-panic-download">Download diagnostics (JSON)</button>',
+            '      <button class="pill" type="button" id="znh-panic-download-txt" style="border-color: rgba(255,255,255,0.14);">Download report (.txt)</button>',
             '      <button class="pill" type="button" id="znh-panic-copy-min">Copy quick report</button>',
             '      <button class="pill" type="button" id="znh-panic-copy">Copy full report</button>',
             '      <button class="pill" type="button" id="znh-panic-issues">Open GitHub issues</button>',
             '      <button class="pill" type="button" id="znh-panic-clear-last" style="border-color: rgba(255,255,255,0.14);">Clear saved report</button>',
             '    </div>',
-            '    <div style="margin-top: 14px; color: rgba(226,232,240,0.92); font-weight: 850;">',
+            '    <div style="margin-top: 14px;">',
             '      <details open style="border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; background: rgba(255,255,255,0.03); padding: 10px 12px;">',
-            '        <summary style="cursor:pointer; font-weight: 950; color: rgba(226,232,240,0.98);">Quick report (recommended)</summary>',
+            '        <summary style="cursor:pointer; font-weight: 950;">Quick report (recommended)</summary>',
             '        <pre id="znh-panic-report-min" style="max-height: 260px; margin-top: 10px;">(collecting…)</pre>',
             '      </details>',
             '      <details style="margin-top: 10px; border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; background: rgba(255,255,255,0.03); padding: 10px 12px;">',
-            '        <summary style="cursor:pointer; font-weight: 950; color: rgba(226,232,240,0.98);">Full report (logs)</summary>',
+            '        <summary style="cursor:pointer; font-weight: 950;">Full report (logs)</summary>',
             '        <pre id="znh-panic-report" style="max-height: 420px; margin-top: 10px;">(collecting…)</pre>',
             '      </details>',
-            '      <div style="margin-top:10px; color: rgba(226,232,240,0.82); font-weight: 800; font-size: 0.90rem;">Tip: also attach the downloaded JSON diagnostics file to your issue.</div>',
+            '      <div style="margin-top:10px; color: var(--muted); font-weight: 800; font-size: 0.90rem;">Tip: also attach the downloaded JSON diagnostics file to your issue.</div>',
             '    </div>',
+            '  </div>',
+            '  <div class="overlay-footer center">',
+            '    <button class="pill" type="button" id="znh-panic-close" style="border-color: rgba(255,255,255,0.14);">Close</button>',
             '  </div>',
             '</div>'
         ].join('\n');
 
         document.body.appendChild(d);
+
+        // v122.8: dismiss paths — a click on the dimmed backdrop (outside the
+        // card) closes, and so does Esc. Registered here once (the element
+        // is cached at the top of this function).
+        d.addEventListener('click', function(ev) {
+            try {
+                if (ev && ev.target === d) { znhPanicHide(); }
+            } catch (eC0) {}
+        });
+        if (!_znhPanic.esc_bound) {
+            _znhPanic.esc_bound = true;
+            try {
+                document.addEventListener('keydown', function(ev) {
+                    try {
+                        if (!ev) return;
+                        if (String(ev.key || '') !== 'Escape') return;
+                        var pd = document.getElementById('znh-panic');
+                        if (!pd || !pd.classList || pd.classList.contains('hidden')) return;
+                        znhPanicHide();
+                    } catch (eK0) {}
+                });
+            } catch (eK1) {}
+        }
 
         function _znhPanicCopyText(text, btn, labelOk) {
             var txt = '';
@@ -18779,6 +18804,21 @@ generate_dashboard() {
         try { localStorage.removeItem(_znhPanic.storage_key); } catch (e) {}
     }
 
+    function _znhPanicShowEl() {
+        // v122.8 (the user's bug report): the GUARDED show. The modal must
+        // exist AND have its content + close control — otherwise we REFUSE
+        // to dim the page (fail without blurring) and say so, instead of the
+        // old bare stuck overlay.
+        var d = document.getElementById('znh-panic');
+        if (!d || !d.querySelector('#znh-panic-report') || !d.querySelector('#znh-panic-close')) {
+            toast('Report viewer failed', 'The report modal could not be built — use Download diagnostics (JSON) instead', 'err');
+            return false;
+        }
+        try { d.classList.remove('hidden'); } catch (eS0) { return false; }
+        try { document.body.classList.add('overlay-open'); } catch (eS1) {}
+        return true;
+    }
+
     function znhPanicShowLast() {
         var last = _znhPanicLoadLast();
         if (!last) {
@@ -18814,8 +18854,14 @@ generate_dashboard() {
         var pre = document.getElementById('znh-panic-report');
         if (pre) pre.textContent = String(last.report_full || '(no full report stored)');
 
-        d.style.display = 'block';
-        try { document.body.classList.add('overlay-open'); } catch (e2) {}
+        // v122.8: guarded + exception-safe show — any failure surfaces a
+        // toast instead of a bare blurred page.
+        try {
+            if (!_znhPanicShowEl()) return;
+        } catch (eS2) {
+            try { toast('Report viewer failed', 'Could not show the saved report — use Download diagnostics (JSON)', 'err'); } catch (eS3) {}
+            return;
+        }
     }
 
     function znhPanicAftermathInit() {
@@ -18919,14 +18965,21 @@ generate_dashboard() {
 
         try { _znhPanicSaveLast(_znhPanic.last_reason, _znhPanic.last_meta, rMin, rFull); } catch (e4) {}
 
-        d.style.display = 'block';
-        try { document.body.classList.add('overlay-open'); } catch (e1) {}
+        // v122.8: the same guarded show as the aftermath viewer.
+        try {
+            if (!_znhPanicShowEl()) return;
+        } catch (eS4) {
+            try { toast('Report viewer failed', 'Could not show the panic report', 'err'); } catch (eS5) {}
+            return;
+        }
     }
 
     function znhPanicHide() {
         _znhPanic.active = false;
         var d = document.getElementById('znh-panic');
-        if (d) d.style.display = 'none';
+        // v122.8: class-based hide on the .overlay machinery — the blur and
+        // the scroll-lock ALWAYS clear together.
+        if (d) { try { d.classList.add('hidden'); } catch (eH0) {} }
         try { document.body.classList.remove('overlay-open'); } catch (e0) {}
     }
 
