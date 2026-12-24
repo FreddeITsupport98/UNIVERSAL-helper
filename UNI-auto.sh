@@ -66939,6 +66939,112 @@ znh_box_launchers_cleanup() {
     return 0
 }
 
+znh_box_launchers_bin_dir() {
+    # v125.6: the HOST ~/.local/bin holding distrobox-export wrappers — the
+    # same LAZY resolution as znh_app_worlds_apps_dir (sandbox hook first,
+    # then SUDO_USER_HOME, the discovered desktop user, HOME last) so a
+    # root-context run finds the REAL user's wrappers. Sandbox hook:
+    # ZNH_APP_WORLDS_LAUNCHERS_BIN_DIR (never set in production).
+    if [ -n "${ZNH_APP_WORLDS_LAUNCHERS_BIN_DIR:-}" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_LAUNCHERS_BIN_DIR}"
+        return 0
+    fi
+    if [ -n "${SUDO_USER_HOME:-}" ]; then
+        printf '%s' "${SUDO_USER_HOME}/.local/bin"
+        return 0
+    fi
+    local _lbd_user _lbd_home
+    _lbd_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    if [ -n "${_lbd_user}" ]; then
+        _lbd_home="$(getent passwd "${_lbd_user}" 2>/dev/null | cut -d: -f6 || true)"
+        if [ -n "${_lbd_home}" ]; then
+            printf '%s' "${_lbd_home}/.local/bin"
+            return 0
+        fi
+    fi
+    printf '%s' "${HOME:-}/.local/bin"
+    return 0
+}
+
+znh_box_launchers_pkexec_repair() {
+    # v125.6 (live-caught: synaptic on bridge-debian): GUI apps DESIGNED to
+    # elevate via pkexec (Debian/Ubuntu ships synaptic-pkexec; same pattern
+    # family as gparted & co) are SILENTLY DEAD as menu entries once
+    # distrobox-exported: the exported Exec runs the pkexec helper INSIDE
+    # the box, where (1) pkexec's setuid SHELL validation rejects the
+    # host-passthrough SHELL (verbatim live: 'The value for the SHELL
+    # variable was not found in the /etc/shells file') and (2) even past
+    # that there is no polkitd / authentication agent in a container while
+    # the action policy needs auth_admin for every session state ('Error
+    # getting authority ... Could not connect') — and Terminal=false
+    # swallows it all, so the menu icon 'just does nothing'.
+    # The distrobox-native elevation is the box's OWN passwordless sudo:
+    # rootless podman maps container-root to the host user (no host
+    # privilege escalation) and the box's sudo keeps DISPLAY/XAUTHORITY, so
+    # the GUI renders (LIVE-VERIFIED: 'distrobox-enter -n bridge-debian --
+    # sudo -n synaptic' starts the root GUI). This sweep rewrites every
+    # pkexec-style exported launcher (the <box>-<id>.desktop Exec AND the
+    # ~/.local/bin wrapper) to 'sudo -n <real-binary>' with GTK_MODULES
+    # stripped (the KDE session's GTK integration modules do not exist in
+    # the box — the harmless 'Failed to load module' noise, silenced too).
+    # Idempotent (a repaired launcher no longer matches) and wired into the
+    # heal pass + every post-export menu-hygiene call, so re-exports
+    # self-heal. Sandbox hooks: ZNH_APP_WORLDS_APPS_DIR +
+    # ZNH_APP_WORLDS_LAUNCHERS_BIN_DIR.
+    local _blp_apps _blp_bin _blp_f _blp_exec _blp_box _blp_helper _blp_target _blp_wrap _blp_n=0
+    command -v sed >/dev/null 2>&1 || return 0
+    command -v podman >/dev/null 2>&1 || return 0
+    _blp_apps="$(znh_app_worlds_apps_dir)"
+    _blp_bin="$(znh_box_launchers_bin_dir)"
+    [ -d "${_blp_apps}" ] || return 0
+    znh_app_worlds_user_cmd
+    for _blp_f in "${_blp_apps}"/*.desktop; do
+        [ -f "${_blp_f}" ] || continue
+        _blp_exec="$(sed -n 's/^Exec=//p' "${_blp_f}" 2>/dev/null | head -n1)"
+        # only distrobox-exported launchers whose command chain ends in a
+        # pkexec helper — an already-repaired launcher (sudo -n) never
+        # matches, which IS the idempotence.
+        case "${_blp_exec}" in
+            /usr/bin/distrobox-enter*|distrobox-enter*) ;; *) continue ;; esac
+        case "${_blp_exec}" in
+            *pkexec*) ;; *) continue ;; esac
+        _blp_box="$(printf '%s' "${_blp_exec}" | sed -n 's/.*-n[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/p')"
+        _blp_helper="$(printf '%s' "${_blp_exec}" | awk '{print $NF}' | tr -d '[:space:]')"
+        [ -n "${_blp_box}" ] && [ -n "${_blp_helper}" ] || continue
+        case "${_blp_helper}" in */*|*sudo*|*distrobox*) continue ;; esac
+        # the box must still exist — a dead launcher is the orphan sweep's
+        # business, never this pass's.
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_blp_box}" 2>/dev/null || continue
+        # resolve the REAL binary from the pkexec helper inside the box
+        # (timeout-guarded; the helper is a two-line sh script:
+        #  pkexec "/usr/sbin/synaptic" "$@")
+        _blp_target="$(env LC_ALL=C timeout 10 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_blp_box}" cat "/usr/bin/${_blp_helper}" 2>/dev/null \
+            | sed -n -e 's/.*pkexec[[:space:]]\{1,\}"\([^"]*\)".*/\1/p' -e 's/.*pkexec[[:space:]]\{1,\}\([^"[:space:]]*\).*/\1/p' | head -n1)"
+        case "${_blp_target}" in
+            /*) : ;;
+            *)  # could not resolve the helper — leave the launcher alone (honest)
+                continue ;;
+        esac
+        sed -i "s|^Exec=.*|Exec=env -u GTK_MODULES /usr/bin/distrobox-enter -n ${_blp_box} -- sudo -n ${_blp_target}|" "${_blp_f}" 2>/dev/null || true
+        _blp_n=$((_blp_n + 1))
+        # the matching ~/.local/bin wrapper (distrobox_binary), when one was
+        # exported — both name candidates are tried (binary basename first).
+        for _blp_wrap in "${_blp_target##*/}" "${_blp_helper%-pkexec}"; do
+            [ -n "${_blp_wrap}" ] || continue
+            [ -f "${_blp_bin}/${_blp_wrap}" ] || continue
+            sed -i -e "s|--[[:space:]]\{1,\}'${_blp_target}'|-- sudo -n '${_blp_target}'|" \
+                   -e "s|exec[[:space:]]\{1,\}'${_blp_target}'|exec sudo -n '${_blp_target}'|" \
+                   "${_blp_bin}/${_blp_wrap}" 2>/dev/null || true
+        done
+        log_info "[app-worlds] launcher '$(basename "${_blp_f}" .desktop)' elevated the distrobox way (in-box sudo -n; pkexec cannot authorize inside a container) — the menu entry works now."
+    done
+    if [ "${_blp_n}" -gt 0 ]; then
+        log_info "[app-worlds] pkexec-launcher repair: ${_blp_n} launcher(s) rewritten to the box-native sudo elevation."
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_blp_apps}" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
 znh_app_worlds_menu_hygiene() {
     # Args: <ids csv> — post-export .desktop touch-ups (idempotent).
     local _mh_ids="$1" _mh_id _mh_f _mh_n=0 _mh_dir
@@ -66967,6 +67073,11 @@ znh_app_worlds_menu_hygiene() {
     done
     unset IFS
     [ "${_mh_n}" -eq 0 ] || log_info "[app-worlds] menu hygiene: ${_mh_n} launcher(s) tagged with the X-AppWorlds category."
+    # v125.6: every export batch is followed by the pkexec-launcher repair —
+    # a freshly exported pkexec-style app would otherwise be a dead menu
+    # icon (pkexec cannot authorize inside a container; the repair switches
+    # it to the box's own passwordless sudo).
+    znh_box_launchers_pkexec_repair
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "${_mh_dir}" >/dev/null 2>&1 || true
     fi
@@ -67122,6 +67233,11 @@ znh_app_worlds_heal() {
         fi
     done
     unset IFS
+    # v125.6: pkexec-style exported launchers are dead entries in a box
+    # (pkexec cannot authorize inside a container) — rewrite them to the
+    # box-native sudo elevation BEFORE the registry rebuild so what the UI
+    # shows actually works.
+    znh_box_launchers_pkexec_repair
     # 3) Registry rebuild so the UI reflects reality.
     znh_app_registry_build
     # 4) Report through the session-aware notifier (P1) — only when
