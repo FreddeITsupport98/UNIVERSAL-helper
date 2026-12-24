@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.12"
+ZNH_VERSION="122.13"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37036,6 +37036,17 @@ generate_dashboard() {
             }
         }
         html.push('<div style="margin-top:6px;"><button class="cmd-btn" type="button" data-qa="windows-doctor" data-qa-copy="sudo zypper-auto-helper --app-worlds windows doctor" title="Read-only winpodx health diagnostic"><span class="cmd-label">Windows doctor</span><span class="cmd-desc">read-only health checks</span><div class="cmd-copy-feedback">Running…</div></button></div>');
+        // v122.13 (the user's ask): live resources + the RDP credential
+        // state + pod controls (start/stop + the autostart toggle).
+        if (d.cpu || d.mem || d.rdp_user || d.autostart) {
+            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: ' + _znhAppWorldsEscape(String(d.cpu || 'n/a')) + ' CPU • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
+        }
+        var autoOn = (String(d.autostart || '').toLowerCase().indexOf('on') !== -1) && (String(d.autostart || '').toLowerCase().indexOf('off') === -1) && (String(d.autostart || '') !== 'unknown');
+        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
+        html.push('<button class="pill" type="button" data-qa="windows-pod-start" data-qa-copy="sudo zypper-auto-helper --app-worlds windows pod start" title="Start the Windows VM pod (winpodx pod start). Also auto-fills the RDP username when it is empty. The state + live CPU/RAM refresh in the drawer.">Start pod</button>');
+        html.push('<button class="pill" type="button" data-qa="windows-pod-stop" data-qa-copy="sudo zypper-auto-helper --app-worlds windows pod stop" style="border-color: rgba(239,68,68,0.45);" title="Stop the Windows VM pod (winpodx pod stop; graceful). Unsaved work inside Windows may be lost — save first.">Stop pod</button>');
+        html.push('<button class="pill" type="button" data-qa="' + (autoOn ? 'windows-autostart-off' : 'windows-autostart-on') + '" data-qa-copy="sudo zypper-auto-helper --app-worlds windows pod autostart ' + (autoOn ? 'off' : 'on') + '" style="border-color: rgba(148,163,184,0.35);" title="Toggle winpodx autostart — the Windows pod starts automatically at login. Current: ' + (autoOn ? 'ON' : 'OFF') + '.">Autostart: ' + (autoOn ? 'ON' : 'OFF') + '</button>');
+        html.push('</div>');
         el.innerHTML = html.join('');
     }
     var _znhWinWorldInFlight = false;
@@ -64974,6 +64985,36 @@ znh_app_worlds_winpodx_cmd() {
     return 0
 }
 
+znh_windows_ensure_rdp_user() {
+    # v122.13 (the user's live report: 'Windows credentials are not
+    # configured (empty username). Run winpodx setup ... or set one with
+    # winpodx config set rdp.user <name>'): dockur/windows's unattended
+    # answer files ALWAYS create the 'Docker' user, but winpodx's rdp.user
+    # can stay empty (an existing pre-setup config skips that step — exactly
+    # this host: 'Existing config found ... skipping setup'), and every
+    # RemoteApp launch then dies with the credentials error. This fills it
+    # with the dockur default when empty (idempotent; the toml is read
+    # DIRECTLY — fast, never the hangy CLI). Safe no-op when set/absent.
+    local _ewr_cmd _ewr_toml _ewr_user
+    _ewr_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_ewr_cmd}" ] || return 0
+    _ewr_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
+    [ -f "${_ewr_toml}" ] || return 0
+    _ewr_user="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^user=/,""); print; exit}' "${_ewr_toml}" 2>/dev/null || true)"
+    [ -n "${_ewr_user}" ] && return 0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][fixture] would set rdp.user=Docker (it is empty)."
+        return 0
+    fi
+    znh_app_worlds_user_cmd
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewr_cmd}" config set rdp.user Docker >/dev/null 2>&1 </dev/null; then
+        log_success "[windows] rdp.user was EMPTY (the live-caught 'Windows credentials are not configured' error) — set to 'Docker' (the dockur/windows unattended default user; change anytime: winpodx config set rdp.user <name>)."
+    else
+        log_warn "[windows] could not set rdp.user — run it yourself: winpodx config set rdp.user Docker"
+    fi
+    return 0
+}
+
 znh_app_worlds_windows_caps() {
     # The Windows-world capability probe (the P4 pattern): KVM reachable,
     # CPU virt extensions, podman + a compose provider, FreeRDP 3+, winpodx.
@@ -65179,7 +65220,7 @@ znh_app_worlds_winpodx_install_script() {
 
 znh_app_worlds_windows_status() {
     # Args: <json 0|1> — read-only: engine caps + pod state + app count.
-    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc
+    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_auto _ews_stats _ews_cpu _ews_mem
     znh_app_worlds_windows_caps
     _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
     _ews_pod="(winpodx not installed)"
@@ -65199,6 +65240,24 @@ znh_app_worlds_windows_status() {
             _ews_pod="(winpodx CLI unresponsive — probe timed out; the Windows VM is likely still installing/booting)"
         fi
         _ews_apps="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ews_cmd}" app list </dev/null 2>/dev/null || true)"
+        # v122.13 (the user's asks): the RDP username state (the live-caught
+        # empty-credentials error, surfaced in the drawer), the autostart
+        # state, and LIVE pod resources (CPU/RAM via podman stats — only
+        # when the pod is actually running; all reads are direct + bounded,
+        # never the hangy winpodx CLI).
+        _ews_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
+        _ews_rdp=""; _ews_auto=""; _ews_cpu=""; _ews_mem=""
+        if [ -f "${_ews_toml}" ]; then
+            _ews_rdp="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^user=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            _ews_auto="$(awk '/^[[:space:]]*autostart[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^autostart=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+        fi
+        [ -n "${_ews_auto}" ] || _ews_auto="unknown"
+        if command -v podman >/dev/null 2>&1 \
+           && env LC_ALL=C timeout 8 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
+            _ews_stats="$(env LC_ALL=C timeout 12 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman stats --no-stream --format '{{.CPU}}|{{.MemUsage}}' winpodx-windows 2>/dev/null | head -n1 || true)"
+            _ews_cpu="${_ews_stats%%|*}"
+            case "${_ews_stats}" in *'|'*) _ews_mem="${_ews_stats#*|}" ;; esac
+        fi
     fi
     _ews_n="$(printf '%s\n' "${_ews_apps}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
     [ -n "${_ews_apps}" ] || _ews_n=0
@@ -65208,14 +65267,18 @@ znh_app_worlds_windows_status() {
         # hand-built JSON unparseable (json.loads fails -> the endpoint
         # 502s with 'windows status failed'). Tabs/newlines are flattened
         # to spaces above (raw control chars are invalid in JSON strings).
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s}\n' \
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","autostart":"%s","cpu":"%s","mem":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_COMPOSE}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_FREERDP}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf true || printf false)" \
-            "$(printf '%s' "${_ews_pod}" | sed 's/\\/\\\\/g; s/"/\\"/g')" "${_ews_n}"
+            "$(printf '%s' "${_ews_pod}" | sed 's/\\/\\\\/g; s/"/\\"/g')" "${_ews_n}" \
+            "$(printf '%s' "${_ews_rdp}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_auto}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_cpu}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         return 0
     fi
     echo ""
@@ -65319,6 +65382,9 @@ WSZ2
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.ram_gb "${_ewsu_ram}" >/dev/null 2>&1 </dev/null || true
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.cpu_cores "${_ewsu_cpu}" >/dev/null 2>&1 </dev/null || true
     fi
+    # v122.13: an existing pre-setup config can carry an EMPTY rdp.user —
+    # fill it before the provision so the first RemoteApp launch works.
+    znh_windows_ensure_rdp_user
     znh_app_worlds_state_set windows edition "${_ewsu_ed}"
     znh_app_worlds_state_set windows progress "provisioning ${_ewsu_ed}"
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" setup </dev/null; then
@@ -65452,7 +65518,12 @@ znh_app_worlds_windows_pod() {
     [ -n "${_ewp_cmd}" ] || { log_error "[windows] winpodx is not installed — run: --app-worlds windows setup."; return 1; }
     znh_app_worlds_user_cmd
     case "${1:-status}" in
-        start|stop|status|wait-ready) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null ;;
+        start|stop|status|wait-ready)
+            # v122.13: starting also auto-fills an EMPTY RDP username (the
+            # live-caught credentials error) before the pod comes up.
+            [ "${1:-status}" = "start" ] && znh_windows_ensure_rdp_user
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null
+            ;;
         autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null ;;
         refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh </dev/null; znh_win_install_stage_prune >/dev/null; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
         *) log_error "pod actions: start|stop|status|wait-ready|autostart on|off|refresh"; return 1 ;;
@@ -85902,6 +85973,38 @@ def _quick_action_table() -> dict:
             "needs_confirm": False,
             "phrase": "",
             "explain": "Read-only winpodx health diagnostic: deps, compose provider, pod, host ports, RDP, agent, disk, config — with per-check fix hints.",
+        },
+        "windows-pod-start": {
+            "title": "Windows world: start the Windows pod",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "pod", "start"],
+            "timeout_s": 5 * 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Start the Windows VM pod (winpodx pod start). Also auto-fills the RDP username when it is empty (the live-caught credentials error). The pod state + live CPU/RAM show in the drawer.",
+        },
+        "windows-pod-stop": {
+            "title": "Windows world: stop the Windows pod",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "pod", "stop"],
+            "timeout_s": 5 * 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Stop the Windows VM pod (winpodx pod stop; graceful). Unsaved work inside Windows may be lost — save first. Start it again any time from the drawer.",
+        },
+        "windows-autostart-on": {
+            "title": "Windows world: enable autostart",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "pod", "autostart", "on"],
+            "timeout_s": 120,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Enable winpodx autostart — the Windows pod starts automatically at login (the login warm-up; winpodx autostart on).",
+        },
+        "windows-autostart-off": {
+            "title": "Windows world: disable autostart",
+            "cmd": [HELPER_BIN, "--app-worlds", "windows", "pod", "autostart", "off"],
+            "timeout_s": 120,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Disable winpodx autostart (winpodx autostart off). Start the pod manually from the drawer whenever you want Windows.",
         },
         "windows-setup": {
             "title": "Windows world: set up Windows (unattended, Podman)",
