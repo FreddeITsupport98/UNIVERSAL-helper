@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.37"
+ZNH_VERSION="122.38"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -62515,10 +62515,18 @@ znh_app_worlds_darling_install() {
     # 4) Stop a running Darling (best-effort; upstream's documented pre-step).
     _awmi_cur="$(znh_app_worlds_darling_cmd)"
     if [ -n "${_awmi_cur}" ]; then
-        if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
-            execute_guarded "Stop running Darling (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awmi_cur}" shutdown || true
+        # v122.38: only stop what is actually RUNNING — a fresh install has
+        # no live darling (the old unconditional shutdown failed rc=1 with
+        # 'container is not running' and CREATED the ~/.darling prefix as a
+        # side effect).
+        if znh_darling_running; then
+            if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+                execute_guarded "Stop running Darling (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awmi_cur}" shutdown || true
+            else
+                execute_guarded "Stop running Darling" "${_awmi_cur}" shutdown || true
+            fi
         else
-            execute_guarded "Stop running Darling" "${_awmi_cur}" shutdown || true
+            log_info "[app-worlds] Darling is not running — nothing to stop (the ~/.darling prefix is created at your first 'darling shell', not at install time)."
         fi
     fi
     # 5) Replace the install (the documented update path) — path-guarded.
@@ -62577,6 +62585,24 @@ znh_app_worlds_darling_install() {
     return 0
 }
 
+znh_darling_running() {
+    # v122.38 (the user's pasted install log): 'darling shutdown' on a FRESH
+    # install (nothing running) exits 1 AND creates the ~/.darling prefix
+    # as a side effect — the scary EXECUTE_GUARDED FAILURE block in an
+    # otherwise-clean install + a prefix created at install time instead of
+    # at the first 'darling shell'. TRUE only when a LIVE darling process
+    # exists (exact process name, scoped to the desktop user when known);
+    # no pgrep = unknown (TRUE — the caller keeps the old best-effort stop).
+    if ! command -v pgrep >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -n "${SUDO_USER:-}" ]; then
+        pgrep -u "${SUDO_USER}" -x darling >/dev/null 2>&1 && return 0
+        return 1
+    fi
+    pgrep -x darling >/dev/null 2>&1
+}
+
 znh_app_worlds_darling_remove() {
     # Args: <dry> <yes> — darling shutdown + remove /opt/darling + the
     # command link; the USER PREFIX (~/.darling — the user's macOS data) is
@@ -62607,10 +62633,15 @@ znh_app_worlds_darling_remove() {
         "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     znh_app_worlds_need_root "remove the Darling install" || return 1
     if [ -n "${_awmr_cmd}" ]; then
-        if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
-            execute_guarded "Stop running Darling (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awmr_cmd}" shutdown || true
+        # v122.38: the same live-process gate (see znh_darling_running).
+        if znh_darling_running; then
+            if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+                execute_guarded "Stop running Darling (as ${SUDO_USER})" sudo -u "${SUDO_USER}" "${_awmr_cmd}" shutdown || true
+            else
+                execute_guarded "Stop running Darling" "${_awmr_cmd}" shutdown || true
+            fi
         else
-            execute_guarded "Stop running Darling" "${_awmr_cmd}" shutdown || true
+            log_info "[app-worlds] Darling is not running — nothing to stop."
         fi
     fi
     case "${ZNH_APP_WORLDS_DARLING_ROOT}" in
