@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.32"
+ZNH_VERSION="122.36"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -64492,18 +64492,136 @@ znh_pkg_fmt_from_pe() {
     return 0
 }
 
+znh_app_install_file_detect_box() {
+    # Args: <file> <pm> <candidates csv> — v122.33 (the user's ask): the
+    # DYNAMIC, content-aware box detector for install-file. NO hardcoded
+    # container list — the candidates are whatever the discovery registry
+    # holds, and every probe runs LIVE against the actual package file and
+    # the actual containers:
+    #   * ARCHITECTURE (disqualifying): the package's own declared arch
+    #     (dpkg-deb -f / the .PKGINFO) vs the container's arch (uname -m for
+    #     running boxes; the image architecture otherwise). A foreign-arch
+    #     box is never picked.
+    #   * DEPENDENCY DRY-RUN (the ubuntu-vs-debian discriminator): the PM's
+    #     own simulate verb runs IN each RUNNING candidate against the REAL
+    #     file — apt-get install -s (deb), apk add --simulate (alpine),
+    #     pacman -U --print (arch pkg) — all LIVE-VERIFIED in real boxes. A
+    #     box where dependency resolution FAILS scores below one where it
+    #     resolves. xbps has no verified local dry-run verb: arch/name-only.
+    #   * TIES: our managed bridge-* box > the most-recently-started >
+    #     name-sorted (deterministic; the pick is RECORDED as default_box,
+    #     NOTIFIED, and reversible with --pm-bridge use).
+    # Prints "box|reason" on a confident pick; empty when inconclusive.
+    # Read-only (simulations only — nothing is installed); every probe
+    # timeout-bounded; non-fatal everywhere.
+    local _ifd_file="$1" _ifd_pm="$2" _ifd_cands="$3"
+    local _ifd_box _ifd_cand _ifd_pkgarch="" _ifd_carch _ifd_running _ifd_started _ifd_score
+    local _ifd_best="" _ifd_best_score=-1 _ifd_best_started=0 _ifd_sim_ok _ifd_ours _ifd_arch_ok _ifd_reason
+    [ -n "${_ifd_file}" ] && [ -n "${_ifd_pm}" ] && [ -n "${_ifd_cands}" ] || return 0
+    command -v podman >/dev/null 2>&1 || return 0
+    znh_app_worlds_user_cmd
+    _ifd_file="$(readlink -f "${_ifd_file}" 2>/dev/null || printf '%s' "${_ifd_file}")"
+    # 1) the package's declared architecture (best-effort, from ANY running
+    #    candidate — the metadata is a property of the FILE, not the box).
+    for _ifd_cand in ${_ifd_cands//,/ }; do
+        [ -n "${_ifd_cand}" ] || continue
+        case "${_ifd_pm}" in
+            apt)
+                _ifd_pkgarch="$(env LC_ALL=C timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ifd_cand}" dpkg-deb -f "${_ifd_file}" Architecture 2>/dev/null | head -n1 || true)"
+                ;;
+            pacman)
+                _ifd_pkgarch="$(env LC_ALL=C timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ifd_cand}" bsdtar -xOf "${_ifd_file}" .PKGINFO 2>/dev/null | sed -n 's/^arch[[:space:]]*=[[:space:]]*//p' | head -n1 || true)"
+                ;;
+        esac
+        [ -n "${_ifd_pkgarch}" ] && break
+    done
+    # 2) score every candidate.
+    for _ifd_box in ${_ifd_cands//,/ }; do
+        [ -n "${_ifd_box}" ] || continue
+        _ifd_sim_ok=0 _ifd_ours=0 _ifd_arch_ok=1
+        case "${_ifd_box}" in bridge-*) _ifd_ours=1 ;; esac
+        # v122.34 (live-caught): a RECORDED candidate whose container is
+        # GONE (removed by the user) is a ghost — never scored.
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_ifd_box}" 2>/dev/null || continue
+    _ifd_running="$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Running}}' "${_ifd_box}" 2>/dev/null || true)"
+        _ifd_started="$(env LC_ALL=C date -d "$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.StartedAt}}' "${_ifd_box}" 2>/dev/null || true)" +%s 2>/dev/null || printf '%s' 0)"
+        # the container arch: uname -m when running; the image arch otherwise.
+        _ifd_carch=""
+        if [ "${_ifd_running}" = "true" ]; then
+            _ifd_carch="$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ifd_box}" uname -m 2>/dev/null | head -n1 || true)"
+        fi
+        if [ -z "${_ifd_carch}" ]; then
+            _ifd_carch="$(env LC_ALL=C timeout 20 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.Image}}' "${_ifd_box}" 2>/dev/null | head -n1 | xargs -r podman image inspect --format '{{.Architecture}}' 2>/dev/null | head -n1 || true)"
+        fi
+        # arch compat (all/any packages match every box).
+        if [ -n "${_ifd_pkgarch}" ] && [ "${_ifd_pkgarch}" != "all" ] && [ "${_ifd_pkgarch}" != "any" ] && [ -n "${_ifd_carch}" ]; then
+            local _ifd_pa="${_ifd_pkgarch}"
+            case "${_ifd_pa}" in amd64) _ifd_pa=x86_64 ;; aarch64|arm64) _ifd_pa=aarch64 ;; esac
+            [ "${_ifd_pa}" = "${_ifd_carch}" ] || _ifd_arch_ok=0
+        fi
+        [ "${_ifd_arch_ok}" -eq 1 ] || continue
+        # the dependency dry-run (running boxes only — a stopped box cannot
+        # exec; it stays in the running on name/ours/recency alone).
+        if [ "${_ifd_running}" = "true" ]; then
+            case "${_ifd_pm}" in
+                apt)
+                    env LC_ALL=C timeout 90 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ifd_box}" apt-get install -s -y "${_ifd_file}" >/dev/null 2>&1 </dev/null && _ifd_sim_ok=1
+                    ;;
+                apk)
+                    env LC_ALL=C timeout 40 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ifd_box}" apk add --simulate --allow-untrusted "${_ifd_file}" >/dev/null 2>&1 </dev/null && _ifd_sim_ok=1
+                    ;;
+                pacman)
+                    env LC_ALL=C timeout 40 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ifd_box}" pacman -U --noconfirm --print "${_ifd_file}" >/dev/null 2>&1 </dev/null && _ifd_sim_ok=1
+                    ;;
+            esac
+        fi
+        _ifd_score=$(( _ifd_sim_ok * 4 + _ifd_ours * 2 ))
+        if [ "${_ifd_score}" -gt "${_ifd_best_score}" ] \
+           || { [ "${_ifd_score}" -eq "${_ifd_best_score}" ] && [ "${_ifd_started:-0}" -gt "${_ifd_best_started}" ]; }; then
+            _ifd_best="${_ifd_box}"
+            _ifd_best_score="${_ifd_score}"
+            _ifd_best_started="${_ifd_started:-0}"
+            _ifd_reason=""
+            [ "${_ifd_sim_ok}" -eq 1 ] && _ifd_reason="${_ifd_reason:+${_ifd_reason}; }the dependency dry-run resolved in this container"
+            [ "${_ifd_ours}" -eq 1 ] && _ifd_reason="${_ifd_reason:+${_ifd_reason}; }our managed bridge box"
+            [ -z "${_ifd_reason}" ] && _ifd_reason="architecture compatible; no dry-run distinction (deterministic tie-break: newest-started, then name)"
+            [ -n "${_ifd_pkgarch}" ] && _ifd_reason="package arch ${_ifd_pkgarch} matched; ${_ifd_reason}"
+        fi
+    done
+    [ -n "${_ifd_best}" ] || return 0
+    printf '%s|%s' "${_ifd_best}" "${_ifd_reason}"
+    return 0
+}
+
 znh_app_install_file_resolve_box() {
-    # Args: <pm> — prints the box that should run this PM for an install-file
-    # flow (v120): default_box > the single discovered candidate > the catalog
-    # bridge-* default (auto-provisioned). On AMBIGUOUS (2+ candidates, no
-    # default) a GUI picker shows the real containers and REMEMBERS the
-    # choice as default_box; with no GUI the never-guess refusal applies.
-    local _ifrb_pm="$1" _ifrb_pair _ifrb_cand _ifrb_pick _ifrb_args=()
+    # Args: <pm> [<file>] — prints the box that should run this PM for an
+    # install-file flow (v120): default_box > the single discovered candidate
+    # > the catalog bridge-* default (auto-provisioned). v122.33 (the user's
+    # ask): on AMBIGUOUS (2+ candidates, no default) the DYNAMIC content
+    # detector runs FIRST (package arch + the per-PM dependency dry-run in
+    # each candidate — see znh_app_install_file_detect_box); a confident pick
+    # is recorded + notified, NO picker. The GUI picker remains only as the
+    # fallback when detection is inconclusive; with no GUI the never-guess
+    # refusal applies.
+    local _ifrb_pm="$1" _ifrb_pair _ifrb_cand _ifrb_pick _ifrb_args=() _ifrb_detect _ifrb_why
     _ifrb_pair="$(znh_pm_bridge_box_for "${_ifrb_pm}")"
     case "${_ifrb_pair}" in
         AMBIGUOUS:*)
             _ifrb_cand="${_ifrb_pair#AMBIGUOUS:}"
-            log_warn "[app] '${_ifrb_pm}' is provided by MULTIPLE containers (${_ifrb_cand}) — pick one."
+            # v122.33: the DYNAMIC content-aware detection FIRST — arch +
+            # dependency dry-run, live, no hardcoded list (see the detector).
+            _ifrb_detect="$(znh_app_install_file_detect_box "${2:-}" "${_ifrb_pm}" "${_ifrb_cand}")"
+            if [ -n "${_ifrb_detect}" ]; then
+                _ifrb_pick="${_ifrb_detect%%|*}"
+                _ifrb_why="${_ifrb_detect#*|}"
+                znh_pm_bridge_state_set "${_ifrb_pm}" default_box "${_ifrb_pick}"
+                znh_pm_bridge_state_set "${_ifrb_pm}" ambiguous false
+                log_success "[app] auto-detected the install target: '${_ifrb_pick}' for ${_ifrb_pm} (${_ifrb_why}) — recorded as the default; change with: zypper-auto-helper --pm-bridge use ${_ifrb_pm} <box>"
+                znh_notify_desktop "Install target auto-detected" "${_ifrb_pm} package → container '${_ifrb_pick}' (${_ifrb_why}). Change with: zypper-auto-helper --pm-bridge use ${_ifrb_pm} <box>" normal >/dev/null 2>&1 || true
+                printf '%s' "${_ifrb_pick}"
+                return 0
+            fi
+            log_warn "[app] '${_ifrb_pm}' is provided by MULTIPLE containers (${_ifrb_cand}) and detection was inconclusive — pick one."
             _ifrb_args=("${_ifrb_pm} is provided by several containers — which should install it?")
             local _ifrb_b
             local IFS=','
@@ -64571,7 +64689,9 @@ znh_app_install_file() {
         alpine-apk)  _iff_pm="apk" ;;
     esac
     if [ -n "${_iff_pm}" ]; then
-        _iff_box="$(znh_app_install_file_resolve_box "${_iff_pm}")" || return 1
+        # v122.33: the FILE travels to the resolver — the dynamic detector
+        # needs the actual package for its arch + dependency probes.
+        _iff_box="$(znh_app_install_file_resolve_box "${_iff_pm}" "${_iff_f}")" || return 1
     fi
     _iff_msg="Install $(basename "${_iff_f}") now?"
     case "${_iff_fmt}" in
@@ -69642,6 +69762,18 @@ except Exception:
     except Exception:
         pass
 PYBTS
+    # v122.35 (live-caught in the insync detection test): the atomic
+    # tmp+rename re-creates the state file with the WRITER's ownership —
+    # every root-context write flipped this USER-surface file to root:root,
+    # silently breaking user-context bridge runs (they could never persist
+    # state: PermissionError, swallowed by the best-effort || true). Restore
+    # the desktop user's ownership after every root write (fixture-gated).
+    if [ "$(id -u)" -eq 0 ] 2>/dev/null && ! znh_pm_bridge_fixture_mode; then
+        local _pbt_owner=""
+        [ -n "${SUDO_USER:-}" ] && _pbt_owner="${SUDO_USER}"
+        [ -z "${_pbt_owner}" ] && _pbt_owner="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+        [ -n "${_pbt_owner}" ] && chown "${_pbt_owner}:" "${ZNH_PM_BRIDGE_STATE_FILE}" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -69757,6 +69889,23 @@ znh_pm_bridge_box_for() {
     _pbbf_image="$(printf '%s' "${_pbbf_spec}" | cut -d'|' -f3)"
     _pbbf_def="$(znh_pm_bridge_state_read "${_pbbf_pm}" default_box)"
     if [ -n "${_pbbf_def}" ]; then
+        # v122.34 (live-caught in the v122.33 detection test): a stale
+        # default_box pointing at a REMOVED container must never win — the
+        # resolver returned the ghost 'bridge-debian' for a real install.
+        # Validate existence (fast podman probe, desktop-user context;
+        # fixture-gated) and CLEAR the stale choice so the candidate set or
+        # the catalog default resolves honestly.
+        if command -v podman >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+            znh_app_worlds_user_cmd
+            if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_pbbf_def}" 2>/dev/null; then
+                log_warn "[pm-bridge] the recorded default box '${_pbbf_def}' for ${_pbbf_pm} no longer exists — clearing the stale choice and re-resolving."
+                znh_pm_bridge_state_set "${_pbbf_pm}" default_box "" >/dev/null 2>&1 || true
+                znh_pm_bridge_state_set "${_pbbf_pm}" ambiguous true >/dev/null 2>&1 || true
+                _pbbf_def=""
+            fi
+        fi
+    fi
+    if [ -n "${_pbbf_def}" ]; then
         _pbbf_cimg="$(znh_pm_bridge_state_read "box:${_pbbf_def}" image)"
         [ -n "${_pbbf_cimg}" ] || _pbbf_cimg="${_pbbf_image}"
         printf '%s|%s' "${_pbbf_def}" "${_pbbf_cimg}"
@@ -69828,6 +69977,30 @@ znh_pm_bridge_refresh_candidates() {
     # the per-PM ambiguous flag (>=2 candidates AND no default_box chosen).
     local _pbrc_rows _pbrc_pm _pbrc_cand _pbrc_def
     _pbrc_rows="$(znh_pm_bridge_state_boxes)"
+    # v122.34 (live-caught): prune GHOST boxes from the candidate sets — a
+    # container removed by the user must stop being a candidate (the stale
+    # 'bridge-debian' default was exactly this class). Fixture-gated.
+    if command -v podman >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_user_cmd
+        # v122.36 (live-caught): the first draft joined the surviving rows
+        # with a literal backslash-n STRING (bash double quotes never
+        # interpret it) — every row after the first was destroyed and the
+        # candidates came out EMPTY. Join with an array + printf instead.
+        local _pbrc_r _pbrc_b
+        local -a _pbrc_live=()
+        while IFS= read -r _pbrc_r; do
+            [ -n "${_pbrc_r}" ] || continue
+            _pbrc_b="${_pbrc_r%%|*}"
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_pbrc_b}" 2>/dev/null; then
+                _pbrc_live+=("${_pbrc_r}")
+            fi
+        done <<<"${_pbrc_rows}"
+        if [ "${#_pbrc_live[@]}" -gt 0 ]; then
+            _pbrc_rows="$(printf '%s\n' "${_pbrc_live[@]}")"
+        else
+            _pbrc_rows=""
+        fi
+    fi
     while IFS= read -r _pbrc_pm; do
         [ -n "${_pbrc_pm}" ] || continue
         _pbrc_cand="$(printf '%s\n' "${_pbrc_rows}" | env LC_ALL=C awk -F'|' -v pm="${_pbrc_pm}" '$2==pm {print $1}' | paste -sd, -)"
