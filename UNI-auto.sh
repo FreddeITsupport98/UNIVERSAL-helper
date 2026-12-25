@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.43"
+ZNH_VERSION="122.44"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -67081,7 +67081,16 @@ znh_app_worlds_windows_reprovision() {
     znh_app_worlds_state_set windows fastlaunch "" >/dev/null 2>&1 || true
     # v122.40: the boot-identity companion too (the drift detector).
     znh_app_worlds_state_set windows fastlaunch_pod "" >/dev/null 2>&1 || true
-    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage </dev/null; then
+    # v122.44 (the user's live-caught reprovision failure): winpodx's own
+    # 'Type WIPE' second prompt cannot pass non-interactively (stdin was
+    # closed -> EOF -> 'Aborted (no confirmation)' -> the recreate failed
+    # AFTER our WINREPROVISION consent was already given — the double
+    # prompt killed every reprovision at the last step). The CLI has no
+    # --yes for 'pod recreate' (the handler's assume_yes is only set by the
+    # internal 'pod reset'), so the WIPE is fed through STDIN — ONE
+    # confirmation (ours) is the gate; asking twice just trains people to
+    # type past it (winpodx's own rationale in _recreate's assume_yes).
+    if printf "WIPE\n" | ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage; then
         # v125.10: a recreate can leave the pod 'Created' the same way —
         # ensure it is RUNNING before waiting (the wait would otherwise hit
         # the same nobody-starts-it deadlock).
