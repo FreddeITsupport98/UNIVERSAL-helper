@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.39"
+ZNH_VERSION="122.40"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -66227,20 +66227,37 @@ znh_windows_apply_desktop_ergonomics() {
             fi
         fi
     fi
-    # 4) The FAST-RELAUNCH standard (v122.28, the user's ask): winpodx's
-    #    provisioner sets the guest MaxDisconnectionTime=30000 — the Windows
-    #    session ENDS 30s after the last RemoteApp window closes, so the
-    #    next launch pays the full cold autologon (60-90s on this VM) + the
-    #    45s interactive wait. Set to 0 (never end a disconnected session —
-    #    the same never-terminate pattern the provisioner already uses for
-    #    MaxIdleTime/MaxConnectionTime) the session stays WARM and the next
-    #    launch attaches instantly. Applied via the guest AGENT (the venv
-    #    python API — the CLI exposes no verb), ONCE per provision
-    #    (state-gated; the reprovision flow clears the marker), NEVER in the
-    #    1-minute timer mode (an agent round-trip must not run every
-    #    minute). Idempotent; non-fatal when the agent is unreachable.
-    if [ -z "${ZNH_AW_HEAL_TIMER:-}" ] \
-       && [ "$(znh_app_worlds_state_read windows fastlaunch 2>/dev/null || true)" != "28" ]; then
+    # 4) The FAST-RELAUNCH standard (v122.28, the user's ask; v122.40 the
+    #    drift-detection rework): winpodx's provisioner sets the guest
+    #    MaxDisconnectionTime=30000 — the Windows session ENDS 30s after
+    #    the last RemoteApp window closes, so the next launch pays the full
+    #    cold autologon (60-90s on this VM) + the 45s interactive wait. Set
+    #    to 0 the session stays WARM and the next launch attaches instantly.
+    #    v122.40 (the live-caught GUI round): a winpodx GUI reconfigure
+    #    (cores/RAM) RECREATES the pod — the fresh guest re-runs the
+    #    provisioner and RESETS the value to 30000 while the one-shot
+    #    marker blocked the re-apply (the user's 'very slow / not opening'
+    #    report was exactly this: every launch cold). The fix is DRIFT
+    #    DETECTION: the pod's boot identity (StartedAt) is stored WITH the
+    #    marker; ANY pod restart/recreate (GUI, reprovision, manual)
+    #    changes it and the very next heal re-verifies via the agent and
+    #    re-applies. The StartedAt probe is ONE cheap podman inspect, so
+    #    the 1-MINUTE TIMER also catches drift — the agent round-trip only
+    #    fires ONCE per pod boot (when the identity changed or the marker
+    #    is missing), never as every-minute spam. Applied via the guest
+    #    AGENT (the venv python API — the CLI exposes no verb). Idempotent;
+    #    non-fatal when the agent is unreachable (retried next cycle).
+    znh_app_worlds_user_cmd
+    _ewe_pstart="$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.StartedAt}}' winpodx-windows 2>/dev/null || true)"
+    _ewe_flmark="$(znh_app_worlds_state_read windows fastlaunch 2>/dev/null || true)"
+    _ewe_flpod="$(znh_app_worlds_state_read windows fastlaunch_pod 2>/dev/null || true)"
+    _ewe_fldrift=0
+    [ "${_ewe_flmark}" != "28" ] && _ewe_fldrift=1 || true
+    if [ -n "${_ewe_pstart}" ] && [ "${_ewe_flpod}" != "${_ewe_pstart}" ]; then
+        _ewe_fldrift=1
+        [ -z "${ZNH_AW_HEAL_TIMER:-}" ] && log_info "[windows] fastlaunch drift: the pod booted at ${_ewe_pstart} but the standard was applied at ${_ewe_flpod:-never} — re-verifying (a winpodx GUI reconfigure / recreate resets the guest; this is the smart reapply)." || true
+    fi
+    if [ "${_ewe_fldrift}" -eq 1 ]; then
         local _ewl_py="" _ewl_out=""
         _ewl_py="$(znh_windows_remoteapp_python)"
         if [ -n "${_ewl_py}" ]; then
@@ -66259,9 +66276,10 @@ print((r.stdout or "").strip())
             if printf '%s' "${_ewl_out}" | grep -q "MAXDISC=0"; then
                 ZNH_WINDOWS_FASTLAUNCH=1
                 znh_app_worlds_state_set windows fastlaunch 28 >/dev/null 2>&1 || true
-                log_success "[windows] fast-relaunch standard applied: the Windows session now stays warm after the last RemoteApp closes (guest MaxDisconnectionTime 30s → never) — the next app launch attaches instantly instead of paying the 60-90s cold autologon + the 45s wait. Revert in the guest: Set-ItemProperty the WinStations RDP-Tcp MaxDisconnectionTime back to 30000."
+                znh_app_worlds_state_set windows fastlaunch_pod "${_ewe_pstart}" >/dev/null 2>&1 || true
+                log_success "[windows] fast-relaunch standard applied (pod boot ${_ewe_pstart}): the Windows session stays warm after the last RemoteApp closes (guest MaxDisconnectionTime → never) — launches attach instantly instead of the 60-90s cold autologon + 45s wait. The standard re-verifies itself after every winpodx reconfigure/recreate."
             else
-                log_warn "[windows] could not apply the fast-relaunch standard (agent unreachable — normal while the VM is off or mid-install; guest replied: ${_ewl_out:-nothing}); retried on the next heal/pod-start."
+                log_warn "[windows] could not apply the fast-relaunch standard (agent unreachable — normal while the VM is off or mid-install; guest replied: ${_ewl_out:-nothing}); retried on the next cycle."
             fi
         fi
     fi
@@ -66903,6 +66921,8 @@ znh_app_worlds_windows_reprovision() {
     # default (30s) — clear the fastlaunch marker so the next heal re-applies
     # the warm-session standard.
     znh_app_worlds_state_set windows fastlaunch "" >/dev/null 2>&1 || true
+    # v122.40: the boot-identity companion too (the drift detector).
+    znh_app_worlds_state_set windows fastlaunch_pod "" >/dev/null 2>&1 || true
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage </dev/null; then
         # v125.10: a recreate can leave the pod 'Created' the same way —
         # ensure it is RUNNING before waiting (the wait would otherwise hit
