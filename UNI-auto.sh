@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.22"
+ZNH_VERSION="122.23"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -53012,6 +53012,7 @@ run_uninstall_helper_only() {
         /etc/systemd/system/zypper-auto-fm-heal.timer \
         /etc/systemd/system/zypper-auto-app-heal.service \
         /etc/systemd/system/zypper-auto-app-heal.timer \
+        /etc/systemd/system-preset/90-zypper-auto.preset \
         /usr/local/bin/zypper-download-with-progress \
         /usr/local/bin/zypper-auto-helper \
         /usr/local/bin/zypper-auto-diag-follow \
@@ -65187,6 +65188,71 @@ EOF
     fi
     execute_guarded "systemd daemon-reload (app-heal units)" systemctl daemon-reload || true
     execute_guarded "Enable + start zypper-auto-app-heal.timer" systemctl enable --now zypper-auto-app-heal.timer || true
+    return 0
+}
+
+znh_install_ensure_timers() {
+    # v122.23 (the user's ask): the install-end TIMER FLEET GUARANTEE —
+    # every default-on timer is ENABLED + ACTIVE when the install
+    # finishes, and a systemd PRESET file keeps 'systemctl preset' /
+    # preset-refresh from silently turning them off again (the
+    # 'preset: disabled' line in systemctl status is exactly that trap:
+    # the default preset policy is disable). Opt-in units (the app-worlds
+    # update watchdog, the arch-repos health watchdog, the dashboard API,
+    # prewarm) are NOT forced — they stay module-gated by design and are
+    # listed as opt-in in the summary instead. Fixture-gated; root-only.
+    local _iet_t _iet_preset="/etc/systemd/system-preset/90-zypper-auto.preset"
+    local _iet_on="" _iet_off="" _iet_optin="app-worlds watchdog / arch-repos health / dashboard API / prewarm (module-gated, not forced)"
+    local -a _iet_fleet=(zypper-autodownload.timer zypper-cache-cleanup.timer zypper-auto-verify.timer zypper-auto-fm-heal.timer zypper-auto-app-heal.timer)
+    if znh_app_worlds_fixture_mode; then
+        log_info "[timers][fixture] would write the preset file + ensure the default-on timer fleet."
+        return 0
+    fi
+    [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null || { log_info "[timers] the fleet ensure needs root (skipped)."; return 0; }
+    # 1) the preset (mkdir -p: the dir does not exist on a stock Fedora).
+    mkdir -p /etc/systemd/system-preset 2>/dev/null || true
+    write_atomic "${_iet_preset}" <<EOF
+# zypper-auto-helper default-on units (v122.23): keep 'systemctl preset'
+# from disabling the install's timer fleet.
+enable zypper-autodownload.timer
+enable zypper-autodownload.service
+enable zypper-cache-cleanup.timer
+enable zypper-cache-cleanup.service
+enable zypper-auto-verify.timer
+enable zypper-auto-verify.service
+enable zypper-auto-fm-heal.timer
+enable zypper-auto-fm-heal.service
+enable zypper-auto-app-heal.timer
+enable zypper-auto-app-heal.service
+EOF
+    chmod 644 "${_iet_preset}" 2>/dev/null || true
+    # 2) ensure every fleet unit: existing -> enable --now (idempotent);
+    #    missing unit file -> the honest off-list (the earlier install
+    #    steps write them; a missing one is a real anomaly worth showing).
+    for _iet_t in "${_iet_fleet[@]}"; do
+        if [ -e "/etc/systemd/system/${_iet_t}" ] || [ -e "/usr/lib/systemd/system/${_iet_t}" ]; then
+            execute_guarded "Ensure ${_iet_t} enabled + active" systemctl enable --now "${_iet_t}" || true
+            if systemctl is-active --quiet "${_iet_t}" 2>/dev/null; then
+                _iet_on="${_iet_on:+${_iet_on} }${_iet_t}"
+            else
+                _iet_off="${_iet_off:+${_iet_off} }${_iet_t}"
+            fi
+        else
+            _iet_off="${_iet_off:+${_iet_off} }${_iet_t}(unit file missing)"
+        fi
+    done
+    # 3) the VISIBLE summary — the user SEES the fleet is alive right at
+    #    the end of the install (the point: nobody thinks it is broken).
+    echo "" | tee -a "${LOG_FILE:-/dev/null}" >/dev/null 2>&1 || true
+    echo "  Timer fleet after install (all default-on timers forced ON):" | tee -a "${LOG_FILE:-/dev/null}" >/dev/null 2>&1 || true
+    echo "    ON:  ${_iet_on:-none}" | tee -a "${LOG_FILE:-/dev/null}" >/dev/null 2>&1 || true
+    [ -n "${_iet_off}" ] && echo "    OFF (needs a look): ${_iet_off}" | tee -a "${LOG_FILE:-/dev/null}" >/dev/null 2>&1 || true
+    echo "    Opt-in: ${_iet_optin}" | tee -a "${LOG_FILE:-/dev/null}" >/dev/null 2>&1 || true
+    if [ -n "${_iet_off}" ]; then
+        log_warn "[timers] not every default-on timer could be ensured: ${_iet_off}"
+    else
+        log_success "[timers] the default-on timer fleet is fully enabled + active (preset file: ${_iet_preset})."
+    fi
     return 0
 }
 
@@ -95489,6 +95555,10 @@ znh_fm_heal_write_units || true
 # v122.22 (the user's ask): the 1-minute App Worlds auto-fix/auto-heal
 # timer (quiet when healthy) — written + enabled at every install.
 znh_app_heal_write_units || true
+# v122.23 (the user's ask): the TIMER FLEET GUARANTEE — every default-on
+# timer is enabled + active right at the end of the install (plus the
+# preset file + the visible ON/OFF summary; nobody thinks it is broken).
+znh_install_ensure_timers || true
 
 # v121+ (the suggestion list): the out-of-the-box offers — app setup + the
 # pm-bridge enable, ONE prompt, skipped automatically when non-interactive.
