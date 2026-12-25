@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.19"
+ZNH_VERSION="122.20"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36818,7 +36818,7 @@ generate_dashboard() {
         awBind('[data-qa="app-worlds-linux-new"]', {
             action: 'app-worlds-linux-new',
             title: 'App Worlds: New standard linux box',
-            desc: 'Create a NEW distrobox and make it the linux world\'s box. The form takes an optional NAME (blank = the default, auto-suffixed -2, -3, ... when taken; a typed name must be FREE — a taken one is a clear error) and an optional IMAGE: a SEARCH field over the official distrobox compatible-image list — pick a suggestion or type ANY image reference (picking an image requires a name). systemd as PID 1 (--init, services work inside), the retried create. The first run downloads the image (slow). LINUXUSE confirmation.',
+            desc: 'Create a NEW distrobox and make it the linux world\'s box. The form takes an optional NAME (blank = the default, auto-suffixed -2, -3, ... when taken; a typed name must be FREE — a taken one is a clear error) and an optional IMAGE: a SEARCH field over the official distrobox compatible-image list — pick a suggestion or type ANY image reference (picking an image requires a name). Init is DETECTED PER IMAGE (images with systemd/openrc inside get --init + services; bare images get none). The first run downloads the image (slow). LINUXUSE confirmation.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds linux new --yes',
             danger: false,
             interactive: false
@@ -62755,164 +62755,131 @@ except Exception:
     return 0
 }
 
-# --- v122.19: the universal per-image INIT-SYSTEM detection (the ---
-# --- user's ask: no blanket --init, and no hardcoded name table as the ---
-# --- ONLY truth — the image's OWN CONTENT decides). ---
+# --- v122.20: PURE per-image init detection (the user's final spec: ---
+# --- PROBE the image, never match its name — ZERO hardcoded image-name ---
+# --- lists, not even a fallback tier; the PUREST mode is the default). ---
 ZNH_DISTROBOX_CREATE_INIT_FLAGS=()
 ZNH_DISTROBOX_CREATE_INIT_WHY=""
 ZNH_BOX_INIT_PROBE_DIR="${ZNH_BOX_INIT_PROBE_DIR:-/var/lib/zypper-auto/box-init-probe}"
+# v122.20: the PM-install fallback gate. 0 (default) = the PUREST mode:
+# HAVE_INIT -> --init, EVERYTHING ELSE -> no init (100% detection, zero
+# maps — a bare image simply gets no init; bridge boxes never need one,
+# and for the linux world you pick a toolbox/init image when you want
+# services). 1 = a bare image auto-gets the init package its DETECTED
+# package manager provides. Config/env key: ZNH_APP_WORLDS_LINUX_FORCE_INIT.
+ZNH_APP_WORLDS_LINUX_FORCE_INIT="${ZNH_APP_WORLDS_LINUX_FORCE_INIT:-0}"
 
-znh_distrobox_probe_image_init() {
-    # Args: <image> — the UNIVERSAL detector: runs a tiny read-only probe
-    # INSIDE the image (podman run --rm --entrypoint /bin/sh) and reports
-    # what init ecosystem + package manager the image ACTUALLY carries —
-    # never trusting the image name. Prints one line "init=<x> pm=<y>"
-    # (x: systemd|openrc|runit|none; y: apk|apt|pacman|dnf|zypper|xbps|none);
-    # empty + rc 1 on any failure (the caller falls back to the name tier).
-    # Cached per image ref (images are immutable for our purposes; the cache
-    # write is best-effort — a user-run without the root state dir just
-    # re-probes next time). The probe PULLS the image when not local — the
-    # same pull the create would do anyway, so the total cost is unchanged.
-    local _dpi_img="$1" _dpi_cache _dpi_key _dpi_out
-    _dpi_key="$(printf '%s' "${_dpi_img}" | tr -c 'A-Za-z0-9._-' '_')"
-    _dpi_cache="${ZNH_BOX_INIT_PROBE_DIR}/${_dpi_key}"
-    if [ -s "${_dpi_cache}" ]; then
-        cat "${_dpi_cache}" 2>/dev/null || true
+znh_detect_image_init() {
+    # Args: <image> — ONE throwaway rootless probe INSIDE the image (as the
+    # desktop user; pulls the image once when not local — the create then
+    # reuses the cached image) that prints EXACTLY ONE TOKEN, a fact about
+    # the image's CONTENTS, never its name:
+    #   HAVE_INIT  an init ecosystem is already present (any of: systemd
+    #              binaries/paths, systemctl, openrc / rc-service, runsvdir,
+    #              /sbin/runit)
+    #   PM_apk | PM_apt | PM_dnf | PM_pacman | PM_zypper | PM_xbps
+    #              no init found, but this package manager is present
+    #   UNKNOWN   no init, no known PM, or the probe could not run at all
+    #              (no /bin/sh in the image, offline, timeout, image
+    #              unreachable) — the SAFE answer, never a crash and never
+    #              a name guess.
+    # Cached per image ref (one probe per image, ever; the cache write is
+    # best-effort — a user-run without the root state dir just re-probes).
+    local _dii_img="$1" _dii_cache _dii_key _dii_out
+    _dii_key="$(printf '%s' "${_dii_img}" | tr -c 'A-Za-z0-9._-' '_')"
+    _dii_cache="${ZNH_BOX_INIT_PROBE_DIR}/${_dii_key}"
+    if [ -s "${_dii_cache}" ]; then
+        cat "${_dii_cache}" 2>/dev/null || true
         return 0
     fi
     znh_app_worlds_user_cmd
-    _dpi_out="$(timeout 90 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman run --rm --entrypoint /bin/sh -- "${_dpi_img}" -c '
-i=none
-for x in /lib/systemd/systemd /usr/lib/systemd/systemd /sbin/systemd /usr/sbin/systemd; do
-    [ -x "$x" ] && i=systemd
-done
-command -v systemctl >/dev/null 2>&1 && i=systemd
-[ -x /sbin/openrc ] && i=openrc
-for x in /usr/bin/runit /sbin/runit /bin/runit; do
-    [ -x "$x" ] && i=runit
-done
-p=none
-command -v apk >/dev/null 2>&1 && p=apk
-command -v apt-get >/dev/null 2>&1 && p=apt
-command -v pacman >/dev/null 2>&1 && p=pacman
-command -v dnf >/dev/null 2>&1 && p=dnf
-command -v yum >/dev/null 2>&1 && p=dnf
-command -v zypper >/dev/null 2>&1 && p=zypper
-command -v xbps-install >/dev/null 2>&1 && p=xbps
-printf "init=%s pm=%s\n" "$i" "$p"
+    _dii_out="$(timeout 90 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman run --rm --entrypoint /bin/sh -- "${_dii_img}" -c '
+if [ -x /usr/lib/systemd/systemd ] || [ -x /lib/systemd/systemd ] \
+   || command -v systemctl >/dev/null 2>&1 \
+   || command -v openrc >/dev/null 2>&1 || command -v rc-service >/dev/null 2>&1 \
+   || [ -x /sbin/openrc ] \
+   || command -v runsvdir >/dev/null 2>&1 || [ -x /sbin/runit ]; then
+    printf "HAVE_INIT\n"
+    exit 0
+fi
+if command -v apk >/dev/null 2>&1; then printf "PM_apk\n"; exit 0; fi
+if command -v apt-get >/dev/null 2>&1; then printf "PM_apt\n"; exit 0; fi
+if command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then printf "PM_dnf\n"; exit 0; fi
+if command -v pacman >/dev/null 2>&1; then printf "PM_pacman\n"; exit 0; fi
+if command -v zypper >/dev/null 2>&1; then printf "PM_zypper\n"; exit 0; fi
+if command -v xbps-install >/dev/null 2>&1; then printf "PM_xbps\n"; exit 0; fi
+printf "UNKNOWN\n"
 ' 2>/dev/null || true)"
-    case "${_dpi_out}" in
-        init=*)
-            printf '%s\n' "${_dpi_out}"
+    case "${_dii_out}" in
+        HAVE_INIT|PM_apk|PM_apt|PM_dnf|PM_pacman|PM_zypper|PM_xbps|UNKNOWN)
+            printf '%s\n' "${_dii_out}"
             mkdir -p "${ZNH_BOX_INIT_PROBE_DIR}" 2>/dev/null || true
-            printf '%s\n' "${_dpi_out}" >"${_dpi_cache}" 2>/dev/null || true
+            printf '%s\n' "${_dii_out}" >"${_dii_cache}" 2>/dev/null || true
             return 0
             ;;
     esac
-    return 1
-}
-
-znh_distrobox_init_flags_by_name() {
-    # Args: <image> — the FALLBACK tier: name-shape heuristics for when the
-    # live probe cannot run (no /bin/sh in the image, offline, timeout).
-    # Tier-2 only — the live probe is the primary source. Sets the FLAGS
-    # array + the WHY string.
-    local _nif_img="$1"
-    ZNH_DISTROBOX_CREATE_INIT_FLAGS=()
-    case "${_nif_img}" in
-        *-toolbox*|*-init*)
-            ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init)
-            ZNH_DISTROBOX_CREATE_INIT_WHY="toolbox/-init image (name tier) — init pre-baked"
-            ;;
-        *alpine*)
-            ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "openrc")
-            ZNH_DISTROBOX_CREATE_INIT_WHY="alpine family (name tier) -> openrc"
-            ;;
-        *debian*|*ubuntu*|*mint*|*pop*|*neon*)
-            ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd libpam-systemd")
-            ZNH_DISTROBOX_CREATE_INIT_WHY="debian family (name tier) -> systemd + libpam-systemd"
-            ;;
-        # NOTE: *suse* covers opensuse too (the substring matches) — a
-        # separate *opensuse* pattern would be unreachable (SC2221/2222).
-        *arch*|*fedora*|*rhel*|*centos*|*rocky*|*alma*|*oracle*|*suse*)
-            ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd")
-            ZNH_DISTROBOX_CREATE_INIT_WHY="rpm/arch family (name tier) -> systemd"
-            ;;
-        *void*)
-            ZNH_DISTROBOX_CREATE_INIT_WHY="void (name tier): runit — distrobox --init support limited, UNTESTED -> skipped"
-            ;;
-        *)
-            # The documented default (systemd is the common case across the
-            # distrobox ecosystem); only an unknown name + a failed probe
-            # ever lands here.
-            ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd")
-            ZNH_DISTROBOX_CREATE_INIT_WHY="unknown image (name-tier default) -> systemd"
-            ;;
-    esac
+    # The probe itself could not run (podman error / no sh / timeout /
+    # unreachable image): the safe UNKNOWN — never a crash, never a guess.
+    printf 'UNKNOWN\n'
     return 0
 }
 
-znh_distrobox_init_flags() {
-    # Args: <image> — THE decision function (v122.19). Tier 0: a
-    # toolbox/-init NAME short-circuits (init pre-baked — a packaging
-    # convention, not a guess). Tier 1: the LIVE probe — what the image
-    # actually contains decides. Tier 2: the name table (probe
-    # unavailable). Tier 3: the documented systemd default. Sets
-    # ZNH_DISTROBOX_CREATE_INIT_FLAGS (an ARRAY — the additional-packages
-    # list is ONE argv element, never a split string) + _WHY (the reason,
-    # always logged so the choice is visible and auditable). NOTE: init
-    # cannot be toggled after creation — EXISTING boxes keep their setup;
-    # only NEW boxes and the recreate paths (pm-bridge box recreate,
-    # linux destroy + new, the autorepair) pick this up.
-    local _dif_img="$1" _dif_probe="" _dif_init="" _dif_pm=""
+znh_image_init_flags() {
+    # Args: <image> — maps the DETECTED token (a fact about the image, NOT
+    # its name) to the distrobox create flags in the
+    # ZNH_DISTROBOX_CREATE_INIT_FLAGS ARRAY (the additional-packages list is
+    # ONE argv element, never a split string) + _WHY (always logged, so
+    # every create's init choice is visible and auditable).
+    # THE PUREST MODE (the default, ZNH_APP_WORLDS_LINUX_FORCE_INIT=0):
+    #   HAVE_INIT -> (--init);  EVERYTHING ELSE -> ()  — 100% detection,
+    #   zero maps. A bare image simply gets no init: bridge boxes never
+    #   need one, and for the linux world you pick a toolbox/init image
+    #   when you want services inside the box.
+    # The opt-in PM-install fallback (ZNH_APP_WORLDS_LINUX_FORCE_INIT=1)
+    # makes a bare image auto-get the init package its DETECTED PM provides:
+    #   PM_apk -> openrc; PM_apt -> "systemd libpam-systemd";
+    #   PM_dnf|PM_pacman|PM_zypper -> systemd;
+    #   PM_xbps (void/runit) and UNKNOWN stay init-less (runit support is
+    #   limited/UNTESTED; unknown is the safe no).
+    # NOTE: init cannot be toggled after creation — EXISTING boxes keep
+    # their original setup; only NEW boxes (and the recreate paths:
+    # pm-bridge box recreate, linux destroy + new, the autorepair) get it.
+    local _iif_img="$1" _iif_tok
     ZNH_DISTROBOX_CREATE_INIT_FLAGS=()
     ZNH_DISTROBOX_CREATE_INIT_WHY=""
-    case "${_dif_img}" in
-        *-toolbox*|*-init*)
+    _iif_tok="$(znh_detect_image_init "${_iif_img}" 2>/dev/null || true)"
+    case "${_iif_tok:-UNKNOWN}" in
+        HAVE_INIT)
             ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init)
-            ZNH_DISTROBOX_CREATE_INIT_WHY="toolbox/-init image — init pre-baked"
-            return 0
+            ZNH_DISTROBOX_CREATE_INIT_WHY="probe: init already in the image -> --init"
+            ;;
+        PM_xbps)
+            ZNH_DISTROBOX_CREATE_INIT_WHY="probe: PM_xbps (void/runit) — distrobox --init support limited (UNTESTED) -> no init"
+            ;;
+        UNKNOWN)
+            ZNH_DISTROBOX_CREATE_INIT_WHY="probe: UNKNOWN (no init, no known PM / probe failed) -> no init (the safe default)"
+            ;;
+        *)
+            if [ "${ZNH_APP_WORLDS_LINUX_FORCE_INIT}" = "1" ]; then
+                case "${_iif_tok}" in
+                    PM_apk)
+                        ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "openrc")
+                        ZNH_DISTROBOX_CREATE_INIT_WHY="probe: PM_apk + FORCE_INIT -> install openrc"
+                        ;;
+                    PM_apt)
+                        ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd libpam-systemd")
+                        ZNH_DISTROBOX_CREATE_INIT_WHY="probe: PM_apt + FORCE_INIT -> install systemd libpam-systemd"
+                        ;;
+                    PM_dnf|PM_pacman|PM_zypper)
+                        ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd")
+                        ZNH_DISTROBOX_CREATE_INIT_WHY="probe: ${_iif_tok} + FORCE_INIT -> install systemd"
+                        ;;
+                esac
+            else
+                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: ${_iif_tok}, no init in image (purest mode; ZNH_APP_WORLDS_LINUX_FORCE_INIT=1 would install it) -> no init"
+            fi
             ;;
     esac
-    _dif_probe="$(znh_distrobox_probe_image_init "${_dif_img}" 2>/dev/null || true)"
-    if [ -n "${_dif_probe}" ]; then
-        _dif_init="${_dif_probe#init=}"
-        _dif_init="${_dif_init%% *}"
-        _dif_pm="${_dif_probe#*pm=}"
-        case "${_dif_init}:${_dif_pm}" in
-            systemd:*)
-                ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init)
-                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: systemd already in the image"
-                return 0
-                ;;
-            openrc:*)
-                ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init)
-                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: openrc already in the image"
-                return 0
-                ;;
-            runit:*|*:xbps)
-                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: runit/void — distrobox --init support limited (UNTESTED) -> skipped"
-                return 0
-                ;;
-            none:apt)
-                ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd libpam-systemd")
-                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: no init, apt image -> install systemd + libpam-systemd"
-                return 0
-                ;;
-            none:apk)
-                ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "openrc")
-                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: no init, apk image -> install openrc"
-                return 0
-                ;;
-            none:pacman|none:dnf|none:zypper)
-                ZNH_DISTROBOX_CREATE_INIT_FLAGS=(--init --additional-packages "systemd")
-                ZNH_DISTROBOX_CREATE_INIT_WHY="probe: no init, ${_dif_pm} image -> install systemd"
-                return 0
-                ;;
-        esac
-        # A probe answer we do not model -> fall through to the name tier.
-    fi
-    znh_distrobox_init_flags_by_name "${_dif_img}"
     return 0
 }
 
@@ -62985,10 +62952,10 @@ znh_app_worlds_box_autorepair() {
     fi
     log_warn "[app-worlds] '${_ar_box}' starts then dies: its requested package(s) '${_ar_bad}' cannot be installed in ${_ar_img} (the entrypoint init fails, ExitCode ${_ar_ec}). The box never initialized, so nothing is lost — recreating it WITHOUT that package (same name + image)..."
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman rm -f "${_ar_box}" >/dev/null 2>&1 || true
-    # v122.19: the recreate uses the SAME per-image init flags as a fresh
-    # create (the universal detector — recreating with a blanket --init
-    # would repeat the exact bug the repair just removed).
-    znh_distrobox_init_flags "${_ar_img}"
+    # v122.20: the recreate uses the SAME pure per-image detection as a
+    # fresh create (recreating with a blanket --init would repeat the exact
+    # bug the repair just removed).
+    znh_image_init_flags "${_ar_img}"
     if znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes ${ZNH_DISTROBOX_CREATE_INIT_FLAGS[@]+"${ZNH_DISTROBOX_CREATE_INIT_FLAGS[@]}"} --name "${_ar_box}" --image "${_ar_img}"; then
         log_success "[app-worlds] '${_ar_box}' was recreated from ${_ar_img} without '${_ar_bad}' (init: ${ZNH_DISTROBOX_CREATE_INIT_WHY}) — its first 'enter' completes the setup."
         update_status "SUCCESS: App Worlds box auto-repaired (${_ar_box}; dropped ${_ar_bad})"
@@ -63001,13 +62968,14 @@ znh_app_worlds_box_autorepair() {
 znh_app_worlds_linux_ensure_box() {
     # Args: <box> [image] [init-mode auto|none] — create the distrobox when
     # missing (in the DESKTOP USER's rootless podman via
-    # znh_app_worlds_user_cmd). Idempotent. v122.19 (the user's ask): the
-    # init system is picked PER IMAGE by the universal detector
-    # (znh_distrobox_init_flags — a live content probe of the image first,
-    # the name shape only as fallback) instead of the old blanket --init;
-    # mode 'none' (the pm-bridge) creates WITHOUT an init system — bridge
-    # boxes only install packages and export .desktop apps, they never run
-    # services.
+    # znh_app_worlds_user_cmd). Idempotent. v122.20 (the user's final
+    # spec): the init system is decided by PURE PER-IMAGE DETECTION
+    # (znh_image_init_flags — ONE content probe INSIDE the image, ZERO name
+    # matching, the PUREST mode by default) instead of the old blanket
+    # --init: an image that already carries an init gets --init, everything
+    # else gets none; mode 'none' (the pm-bridge) skips the probe entirely
+    # and creates WITHOUT an init system — bridge boxes only install
+    # packages and export .desktop apps, they never run services.
     local _aweb_box="$1" _aweb_image="${2:-${ZNH_APP_WORLDS_LINUX_IMAGE}}" _aweb_initmode="${3:-auto}"
     local _aweb_initargs=() _aweb_initwhy="no init system (none mode)"
     command -v distrobox >/dev/null 2>&1 || { log_error "[app-worlds] distrobox is not installed (sudo dnf install distrobox)."; return 1; }
@@ -63026,12 +62994,12 @@ znh_app_worlds_linux_ensure_box() {
         log_error "[app-worlds] a PLAIN podman container named '${_aweb_box}' already exists (no distrobox label — not enterable, apps could never launch through 'distrobox enter'). The linux world cannot use it: remove it (podman rm -f ${_aweb_box}) or create the box under a different name: zypper-auto-helper --app-worlds linux new <name>"
         return 1
     fi
-    # v122.19: build the init flags PER IMAGE (the universal detector);
-    # 'none' mode (pm-bridge) skips any init system entirely.
+    # v122.20: build the init flags by PURE PER-IMAGE DETECTION; 'none'
+    # mode (pm-bridge) skips the probe and any init system entirely.
     if [ "${_aweb_initmode}" = "none" ]; then
-        _aweb_initwhy="no init system (bridge mode: packages + app exports only, never services)"
+        _aweb_initwhy="no init system, no probe (bridge mode: packages + app exports only, never services)"
     else
-        znh_distrobox_init_flags "${_aweb_image}"
+        znh_image_init_flags "${_aweb_image}"
         _aweb_initargs=(${ZNH_DISTROBOX_CREATE_INIT_FLAGS[@]+"${ZNH_DISTROBOX_CREATE_INIT_FLAGS[@]}"})
         _aweb_initwhy="${ZNH_DISTROBOX_CREATE_INIT_WHY}"
     fi
@@ -63041,15 +63009,15 @@ znh_app_worlds_linux_ensure_box() {
     fi
     log_info "[app-worlds] creating the '${_aweb_box}' distrobox from ${_aweb_image} — init: ${_aweb_initwhy} (the first run downloads the image — slow)..."
     update_status "Creating the ${_aweb_box} distrobox..."
-    # v122.19 (replaces the v124.7 blanket): every NEW box gets the init
-    # system its IMAGE actually supports (the detector above; boxes that get
-    # --init have services + systemd session units inside, matching the
-    # zero-input direction — alpine boxes get openrc, debian/ubuntu get
-    # systemd+libpam-systemd, rpm/arch images that already carry systemd get
-    # --init alone, void gets none). init cannot be toggled after creation,
-    # so EXISTING boxes keep their original setup; a rebuild via
-    # '--pm-bridge box <pm> recreate' / 'linux destroy' + re-create (and the
-    # autorepair) picks this up.
+    # v122.20 (replaces the v124.7 blanket AND the v122.19 name tier):
+    # every NEW box gets --init ONLY when its image ALREADY CARRIES an init
+    # system (the pure content probe above — systemd, openrc, runit all
+    # count); every other image gets NO init (the PUREST mode: bare images
+    # simply have no services inside; set ZNH_APP_WORLDS_LINUX_FORCE_INIT=1
+    # to auto-install the matching init package instead). init cannot be
+    # toggled after creation, so EXISTING boxes keep their original setup;
+    # a rebuild via '--pm-bridge box <pm> recreate' / 'linux destroy' +
+    # re-create (and the autorepair) picks this up.
     # v124 Phase 5: one retry with backoff on the create (the image pull is
     # the transient-failure point — a network blip should never bounce here).
     if ! znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes ${_aweb_initargs[@]+"${_aweb_initargs[@]}"} --name "${_aweb_box}" --image "${_aweb_image}"; then
@@ -63123,10 +63091,11 @@ znh_app_worlds_linux_use() {
 
 znh_app_worlds_linux_new() {
     # Args: [name] [image] <dry> <yes> — v125.9 (the user's ask): create a
-    # NEW box to this helper's standard (systemd init enabled by default,
-    # the retried create, the boxes state) and make it the linux world's
-    # box. Name defaults to the configured box name; image defaults to the
-    # configured linux image.
+    # NEW box to this helper's standard (the init system detected PER IMAGE
+    # by a content probe — v122.20, never a blanket --init; the retried
+    # create, the boxes state) and make it the linux world's box. Name
+    # defaults to the configured box name; image defaults to the configured
+    # linux image.
     # v125.12 (the user's bug report): the name may COLLIDE — with an
     # existing distrobox or a PLAIN podman container (NEVER adopted — not
     # enterable). Collisions resolve by RENAME, never by silently pointing
@@ -63149,7 +63118,7 @@ znh_app_worlds_linux_new() {
     if [ -n "${1:-}" ]; then _awln_explicit=1; fi
     [ -n "${_awln_image}" ] || _awln_image="${ZNH_APP_WORLDS_LINUX_IMAGE}"
     if [ "${_awln_dry}" -eq 1 ]; then
-        echo "[dry-run] Would: create the '${_awln_name}' distrobox from ${_awln_image} (systemd init) and make it the"
+        echo "[dry-run] Would: create the '${_awln_name}' distrobox from ${_awln_image} (init: per-image content detection) and make it the"
         echo "           linux world's box. 'new' NEVER selects an existing box: on a name collision it creates a"
         echo "           fresh one — interactively the prompt SUGGESTS the first free '<name>-2, -3, ...' name (a bare"
         echo "           Enter accepts it); non-interactively (--yes) the first free variant is created and reported."
@@ -63160,7 +63129,7 @@ znh_app_worlds_linux_new() {
     fi
     # v124 Phase 0: creating a box is a SANDBOX-PROVISION (the engine class).
     znh_consent sandbox-provision LINUXUSE "${_awln_yes}" \
-        "to create the '${_awln_name}' distrobox (the standard: systemd init, ${_awln_image}) and make it the linux world's box" \
+        "to create the '${_awln_name}' distrobox (the standard: per-image init detection, ${_awln_image}) and make it the linux world's box" \\
         "Not confirmed (expected LINUXUSE); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive new requires --yes." || return 1
     znh_app_worlds_user_cmd
@@ -86344,7 +86313,7 @@ def _quick_action_table() -> dict:
             "timeout_s": 15 * 60,
             "needs_confirm": True,
             "phrase": "LINUXUSE",
-            "explain": "Create a NEW distrobox to this helper's standard — systemd as PID 1 (--init, so services + session units work inside), the retried create — and make it the linux world's box (new .deb installs land in it). The form lets you NAME the box and PICK ITS IMAGE: the image field is a SEARCH over the official distrobox compatible-image list ('distrobox create --compatibility') — pick a suggestion or type ANY image reference you want. Blank name = the default name (auto-suffixed -2, -3, ... when taken); a name you TYPE must be free — a taken name is a clear error, never a silent rename. Picking an image requires a name (the image is the second CLI positional). The first run downloads the image (slow). LINUXUSE confirmation.",
+            "explain": "Create a NEW distrobox to this helper's standard — the init system is DETECTED PER IMAGE (a one-shot content probe: images that already carry systemd/openrc get --init and have services inside; bare images get none — set ZNH_APP_WORLDS_LINUX_FORCE_INIT=1 to auto-install the init package) — the retried create — and make it the linux world's box (new .deb installs land in it). The form lets you NAME the box and PICK ITS IMAGE: the image field is a SEARCH over the official distrobox compatible-image list ('distrobox create --compatibility') — pick a suggestion or type ANY image reference you want. Blank name = the default name (auto-suffixed -2, -3, ... when taken); a name you TYPE must be free — a taken name is a clear error, never a silent rename. Picking an image requires a name (the image is the second CLI positional). The first run downloads the image (slow). LINUXUSE confirmation.",
             # v122.5/v122.9 (the user's asks): the ONLY browser-supplied
             # parameters in the quick-action system — an optional box NAME
             # (free text) and an optional IMAGE (a curated select of the
