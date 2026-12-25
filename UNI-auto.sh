@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.23"
+ZNH_VERSION="122.27"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65460,6 +65460,14 @@ znh_windows_apply_desktop_ergonomics() {
     #      with /dynamic-resolution. The v122.18 default value this script
     #      wrote itself is MIGRATED back to empty; any other value is the
     #      user's and is never touched.
+    #   3) rdp.freerdp_source = auto (v122.27, the user's decision —
+    #      'default to wayland'): winpodx's OWN default is the standard;
+    #      on Wayland sessions its 'auto' picks the SDL3 client for
+    #      RemoteApp. The x11 levers of v122.24-v122.26 are retired — the
+    #      live X11 capture (fresh pod, the 3.35.0 client) proved the RAIL
+    #      window resize-CAPABLE (allowed actions + size hints) but MWM
+    #      DECOR_NONE: no local frame, no edges to grab. See the step-3
+    #      block.
     # Idempotent; fixture-gated; safe no-op when winpodx is absent.
     # v122.21: reports a completed v122.18-default migration via this global
     # (the ZNH_ARCH_REPOS_SYNC_RC pattern) so the heal Outcome can count it.
@@ -65469,11 +65477,11 @@ znh_windows_apply_desktop_ergonomics() {
     # keep-alive must not spam the log every 60s when all is the standard.
     local _ewe_say=log_info
     [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _ewe_say=log_debug || true
-    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags
+    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags _ewe_fsrc
     _ewe_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewe_cmd}" ] || return 0
     if znh_app_worlds_fixture_mode; then
-        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + the EMPTY per-mode rdp.extra_flags standard)."
+        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + EMPTY per-mode rdp.extra_flags + winpodx's default wayland RemoteApp client)."
         return 0
     fi
     # USER-surface (kwinrc + the winpodx config live in the desktop user's
@@ -65526,6 +65534,38 @@ znh_windows_apply_desktop_ergonomics() {
         fi
     else
         "${_ewe_say}" "[windows] rdp.extra_flags is a custom value (${_ewe_flags}) — kept."
+    fi
+    # 3) rdp.freerdp_source — v122.27 (the user's decision: 'default to
+    #    wayland'): the standard is winpodx's OWN default ('auto' — on
+    #    Wayland sessions it picks the SDL3 client for RemoteApp). The
+    #    x11-client levers of v122.24-v122.26 are RETIRED: the live X11
+    #    capture (fresh pod, the 3.35.0 Flatpak client) proved the RAIL
+    #    window fully resize-CAPABLE (_NET_WM_ALLOWED_ACTIONS includes
+    #    RESIZE; size hints min 161x243 / max 4116x2180 / increment 1x1)
+    #    but MWM DECOR_NONE — KWin draws NO local frame, so there are no
+    #    edges to grab: 'resize impossible' is the frameless shape, not a
+    #    version bug. Only values this script wrote itself (the earlier
+    #    native/flatpak defaults) migrate back to auto — ONCE, state-gated
+    #    (freerdp_lever 27); a user-set value afterwards is never fought.
+    _ewe_fsrc=""
+    [ -f "${_ewe_toml}" ] && _ewe_fsrc="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*freerdp_source[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^freerdp_source=/,""); gsub(/"/,""); print; exit}' "${_ewe_toml}" 2>/dev/null || true)"
+    if [ "${_ewe_fsrc}" = "native" ] || [ "${_ewe_fsrc}" = "flatpak" ]; then
+        if [ "$(znh_app_worlds_state_read windows freerdp_lever 2>/dev/null || true)" != "27" ]; then
+            # the script-written x11-era default — migrate back to the
+            # wayland-default standard, one-shot.
+            if timeout 30 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewe_cmd}" config set rdp.freerdp_source auto >/dev/null 2>&1 </dev/null; then
+                znh_app_worlds_state_set windows freerdp_lever 27 >/dev/null 2>&1 || true
+                log_success "[windows] RemoteApp ergonomics: rdp.freerdp_source ${_ewe_fsrc} → auto (the v122.27 standard — the user's 'default to wayland' decision; winpodx's own default picks the SDL3/Wayland RemoteApp client on Wayland sessions). Override anytime: winpodx config set rdp.freerdp_source native|flatpak."
+            else
+                log_warn "[windows] could not set rdp.freerdp_source=auto — run: winpodx config set rdp.freerdp_source auto (the wayland-default standard)."
+            fi
+        else
+            "${_ewe_say}" "[windows] rdp.freerdp_source is ${_ewe_fsrc} — kept (a user choice; the v122.27 standard is auto/wayland)."
+        fi
+    elif [ -z "${_ewe_fsrc}" ] || [ "${_ewe_fsrc}" = "auto" ]; then
+        "${_ewe_say}" "[windows] rdp.freerdp_source is auto — the standard (winpodx picks the SDL3/Wayland RemoteApp client on Wayland sessions)."
+    else
+        "${_ewe_say}" "[windows] rdp.freerdp_source is a custom value (${_ewe_fsrc}) — kept."
     fi
     return 0
 }
