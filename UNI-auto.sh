@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.27"
+ZNH_VERSION="122.29"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65468,10 +65468,20 @@ znh_windows_apply_desktop_ergonomics() {
     #      window resize-CAPABLE (allowed actions + size hints) but MWM
     #      DECOR_NONE: no local frame, no edges to grab. See the step-3
     #      block.
+    #   4) The FAST-RELAUNCH standard (v122.28): the guest's
+    #      MaxDisconnectionTime 30s → never (a warm session after the last
+    #      RemoteApp closes — the next launch attaches instantly instead of
+    #      the 60-90s cold autologon + the 45s interactive wait); see the
+    #      step-4 block.
     # Idempotent; fixture-gated; safe no-op when winpodx is absent.
     # v122.21: reports a completed v122.18-default migration via this global
     # (the ZNH_ARCH_REPOS_SYNC_RC pattern) so the heal Outcome can count it.
     ZNH_WINDOWS_ERGO_MIGRATED=0
+    # v122.29: the same reporting pattern for every lever that actually
+    # CHANGED something this run — the heal Outcome aggregates them.
+    ZNH_WINDOWS_KWIN_SET=0
+    ZNH_WINDOWS_CLIENT_LEVER=0
+    ZNH_WINDOWS_FASTLAUNCH=0
     # v122.22: in the 1-minute timer mode (run_app_heal_only sets
     # ZNH_AW_HEAL_TIMER=1) the pure informational lines drop to debug — a
     # keep-alive must not spam the log every 60s when all is the standard.
@@ -65509,6 +65519,7 @@ znh_windows_apply_desktop_ergonomics() {
               || ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="${_ewe_rt}" DBUS_SESSION_BUS_ADDRESS="unix:path=${_ewe_rt}/bus" \
                 qdbus org.kde.KWin /KWin reconfigure >/dev/null 2>&1 \
               || true
+            ZNH_WINDOWS_KWIN_SET=1
             log_success "[windows] RemoteApp ergonomics: KWin window borders set to Large (easy edge grabbing; live-applied)."
             ;;
     esac
@@ -65554,6 +65565,7 @@ znh_windows_apply_desktop_ergonomics() {
             # the script-written x11-era default — migrate back to the
             # wayland-default standard, one-shot.
             if timeout 30 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewe_cmd}" config set rdp.freerdp_source auto >/dev/null 2>&1 </dev/null; then
+                ZNH_WINDOWS_CLIENT_LEVER=1
                 znh_app_worlds_state_set windows freerdp_lever 27 >/dev/null 2>&1 || true
                 log_success "[windows] RemoteApp ergonomics: rdp.freerdp_source ${_ewe_fsrc} → auto (the v122.27 standard — the user's 'default to wayland' decision; winpodx's own default picks the SDL3/Wayland RemoteApp client on Wayland sessions). Override anytime: winpodx config set rdp.freerdp_source native|flatpak."
             else
@@ -65566,6 +65578,44 @@ znh_windows_apply_desktop_ergonomics() {
         "${_ewe_say}" "[windows] rdp.freerdp_source is auto — the standard (winpodx picks the SDL3/Wayland RemoteApp client on Wayland sessions)."
     else
         "${_ewe_say}" "[windows] rdp.freerdp_source is a custom value (${_ewe_fsrc}) — kept."
+    fi
+    # 4) The FAST-RELAUNCH standard (v122.28, the user's ask): winpodx's
+    #    provisioner sets the guest MaxDisconnectionTime=30000 — the Windows
+    #    session ENDS 30s after the last RemoteApp window closes, so the
+    #    next launch pays the full cold autologon (60-90s on this VM) + the
+    #    45s interactive wait. Set to 0 (never end a disconnected session —
+    #    the same never-terminate pattern the provisioner already uses for
+    #    MaxIdleTime/MaxConnectionTime) the session stays WARM and the next
+    #    launch attaches instantly. Applied via the guest AGENT (the venv
+    #    python API — the CLI exposes no verb), ONCE per provision
+    #    (state-gated; the reprovision flow clears the marker), NEVER in the
+    #    1-minute timer mode (an agent round-trip must not run every
+    #    minute). Idempotent; non-fatal when the agent is unreachable.
+    if [ -z "${ZNH_AW_HEAL_TIMER:-}" ] \
+       && [ "$(znh_app_worlds_state_read windows fastlaunch 2>/dev/null || true)" != "28" ]; then
+        local _ewl_py="" _ewl_out=""
+        _ewl_py="$(znh_windows_remoteapp_python)"
+        if [ -n "${_ewl_py}" ]; then
+            _ewl_out="$(timeout 60 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewl_py}" -c '
+from winpodx.core.config import Config
+from winpodx.core.agent import AgentClient
+ps = ("$mp=\x27HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\x27;"
+      "$ws=\x27HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\x27;"
+      "Set-ItemProperty -Path $mp -Name MaxDisconnectionTime -Value 0 -Type DWord -Force;"
+      "Set-ItemProperty -Path $ws -Name MaxDisconnectionTime -Value 0 -Type DWord -Force;"
+      "$v=(Get-ItemProperty -Path $ws -Name MaxDisconnectionTime).MaxDisconnectionTime;"
+      "Write-Output (\x27MAXDISC=\x27 + $v)")
+r = AgentClient(Config.load()).exec(ps, timeout=45)
+print((r.stdout or "").strip())
+' </dev/null 2>/dev/null || true)"
+            if printf '%s' "${_ewl_out}" | grep -q "MAXDISC=0"; then
+                ZNH_WINDOWS_FASTLAUNCH=1
+                znh_app_worlds_state_set windows fastlaunch 28 >/dev/null 2>&1 || true
+                log_success "[windows] fast-relaunch standard applied: the Windows session now stays warm after the last RemoteApp closes (guest MaxDisconnectionTime 30s → never) — the next app launch attaches instantly instead of paying the 60-90s cold autologon + the 45s wait. Revert in the guest: Set-ItemProperty the WinStations RDP-Tcp MaxDisconnectionTime back to 30000."
+            else
+                log_warn "[windows] could not apply the fast-relaunch standard (agent unreachable — normal while the VM is off or mid-install; guest replied: ${_ewl_out:-nothing}); retried on the next heal/pod-start."
+            fi
+        fi
     fi
     return 0
 }
@@ -66080,6 +66130,10 @@ znh_app_worlds_windows_reprovision() {
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
     znh_app_worlds_state_set windows edition "${_ewrp_ed}"
     znh_app_worlds_state_set windows progress "reprovisioning ${_ewrp_ed}"
+    # v122.28: the fresh guest resets MaxDisconnectionTime to the winpodx
+    # default (30s) — clear the fastlaunch marker so the next heal re-applies
+    # the warm-session standard.
+    znh_app_worlds_state_set windows fastlaunch "" >/dev/null 2>&1 || true
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod recreate --wipe-storage </dev/null; then
         # v125.10: a recreate can leave the pod 'Created' the same way —
         # ensure it is RUNNING before waiting (the wait would otherwise hit
@@ -69200,9 +69254,14 @@ znh_app_worlds_heal() {
     # The apply is idempotent, fixture-gated, and a no-op without winpodx;
     # a completed migration counts in the Outcome line.
     znh_windows_apply_desktop_ergonomics
-    if [ "${ZNH_WINDOWS_ERGO_MIGRATED:-0}" -eq 1 ]; then
-        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows RemoteApp RDP flags healed"
-    fi
+    # v122.29: every ergonomics lever that actually CHANGED something this
+    # run counts in the Outcome (idempotent runs stay quiet).
+    local _hl_wergo=""
+    [ "${ZNH_WINDOWS_ERGO_MIGRATED:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }RDP flags healed"
+    [ "${ZNH_WINDOWS_KWIN_SET:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }KWin borders set"
+    [ "${ZNH_WINDOWS_CLIENT_LEVER:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }RDP client lever"
+    [ "${ZNH_WINDOWS_FASTLAUNCH:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }warm-session standard"
+    [ -n "${_hl_wergo}" ] && _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows RemoteApp: ${_hl_wergo}"
     # v122.22 (the user's ask): the WINDOWS-World fault detector — fast
     # podman-only (never the hangy winpodx CLI): a faulty pod (auto_start
     # on but not running, or crashed — a clean deliberate stop is never
