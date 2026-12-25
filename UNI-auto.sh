@@ -62665,6 +62665,175 @@ znh_app_worlds_darling_remove() {
     return 0
 }
 
+znh_app_worlds_macos_apps_feed() {
+    # v122.39: prints "id<TAB>name" for every installed .app bundle — the
+    # registry feed (the Windows-feed pattern). PURE HOST: the prefix's
+    # /Applications is a plain host directory (live-verified:
+    # ~/.darling/Applications/<App>.app — no container, no darling call).
+    local _maf_home _maf_dir _maf_b
+    command -v darling >/dev/null 2>&1 || return 0
+    _maf_home="${SUDO_USER_HOME:-${HOME:-}}"
+    _maf_dir="${_maf_home}/.darling/Applications"
+    [ -d "${_maf_dir}" ] || return 0
+    for _maf_b in "${_maf_dir}"/*.app; do
+        [ -d "${_maf_b}" ] || continue
+        printf '%s\t%s\n' "$(basename "${_maf_b}")" "$(basename "${_maf_b}" .app)"
+    done
+    return 0
+}
+
+znh_app_worlds_macos_menu_hygiene() {
+    # v122.39: tag every darling-desktop app entry with the X-AppWorlds +
+    # X-AppWorlds-macos categories (the Windows-hygiene pattern) so the
+    # unified App Worlds menu shows them. darling-desktop REGENERATES its
+    # entries on every run (dropping our tag), so this re-tags after each
+    # regen. Only the App entries (org.darlinghq.Darling.App.*) — the
+    # mounter/generic entries keep their own naming.
+    local _mh_home _mh_f _mh_n=0
+    _mh_home="${SUDO_USER_HOME:-${HOME:-}}"
+    [ -d "${_mh_home}/.local/share/applications" ] || return 0
+    for _mh_f in "${_mh_home}/.local/share/applications"/org.darlinghq.Darling.App.*.desktop; do
+        [ -f "${_mh_f}" ] || continue
+        grep -q 'X-AppWorlds-macos' "${_mh_f}" 2>/dev/null && continue
+        if grep -q '^Categories=' "${_mh_f}" 2>/dev/null; then
+            sed -i 's/^Categories=\(.*\)$/Categories=\1X-AppWorlds;X-AppWorlds-macos;/' "${_mh_f}" 2>/dev/null || true
+        else
+            printf 'Categories=X-AppWorlds;X-AppWorlds-macos;\n' >>"${_mh_f}"
+        fi
+        _mh_n=$((_mh_n + 1))
+    done
+    [ "${_mh_n}" -eq 0 ] || log_info "[app-worlds] ${_mh_n} macOS app shortcut(s) tagged with the X-AppWorlds-macos category."
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_mh_home}/.local/share/applications" >/dev/null 2>&1 || true
+    return 0
+}
+
+znh_app_worlds_macos_install_app() {
+    # Args: <file.dmg|file.pkg> <dry> <yes> — v122.39 (the user's ask): the
+    # AUTOMATED macOS app install (file picker -> menu shortcut), replacing
+    # the old manual-guidance message. EVERYTHING below was LIVE-VERIFIED
+    # with the qBittorrent 5.2.3 dmg on this host. CRITICAL live-caught
+    # rules: (a) every darling call gets </dev/null — an inherited tty makes
+    # the inner zsh go INTERACTIVE and the call looks hung forever; (b) the
+    # guest reaches host files through the documented /Volumes/SystemRoot
+    # bridge; (c) volume names contain SPACES (parse the whole
+    # '/Volumes/...' tail of the attach line); (d) HFS+ is case-insensitive
+    # (qbittorrent.app copies as qBittorrent.app); (e) the first-boot
+    # interrupted class (Ctrl-C during prefix create) wedges every later
+    # container verb — the prefix create is bounded and a fresh boot
+    # follows. Flow: dmg -> hdiutil attach -> ls -> first *.app -> cp -R to
+    # /Applications -> detach; pkg -> installer -pkg <guest> -target /;
+    # both -> darling-desktop (upstream's own shortcut generator) + the
+    # X-AppWorlds-macos tag + registry rebuild + notify.
+    local _mai_file="$1" _mai_dry="$2" _mai_yes="$3"
+    local _mai_home _mai_guest _mai_out _mai_vol _mai_app _mai_rc _mai_runner=() _mai_dd
+    _mai_home="${SUDO_USER_HOME:-${HOME:-}}"
+    [ "$(id -u)" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ] && _mai_runner=(sudo -H -u "${SUDO_USER}" --)
+    command -v darling >/dev/null 2>&1 || { log_error "[app-worlds] Darling is not installed — run: sudo zypper-auto-helper --app-worlds macos install"; return 1; }
+    [ -f "${_mai_file}" ] || { log_error "[app-worlds] no such file: ${_mai_file}"; return 1; }
+    _mai_file="$(readlink -f "${_mai_file}" 2>/dev/null || printf '%s' "${_mai_file}")"
+    _mai_guest="/Volumes/SystemRoot${_mai_file}"
+    _mai_dd="${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}/bin/darling-desktop"
+    echo ""
+    echo "App Worlds — macOS app install [$(basename "${_mai_file}")] (Darling)"
+    echo "  Installs into ~/.darling/Applications (the Darling prefix) + a menu shortcut;"
+    echo "  GUI apps are EXPERIMENTAL — CLI tools are the reliable surface (the honest limit)."
+    if [ "${_mai_dry}" -eq 1 ]; then
+        case "${_mai_file}" in
+            *.dmg) echo "[dry-run] Would: hdiutil attach (inside Darling) -> copy the .app bundle to /Applications -> detach -> darling-desktop (the menu shortcut) -> registry." ;;
+            *)     echo "[dry-run] Would: installer -pkg (inside Darling) -target / -> darling-desktop (the menu shortcut) -> registry." ;;
+        esac
+        return 0
+    fi
+    # the prefix: create it when missing (bounded; the interrupted-first-boot
+    # class is avoided — a wedge leaves every later verb hung, so a MISSING
+    # prefix gets the clean documented create, an existing one is left alone).
+    if [ ! -d "${_mai_home}/.darling" ]; then
+        log_info "[app-worlds] no Darling prefix yet — creating it (the documented one-shot setup)..."
+        ${_mai_runner[@]+"${_mai_runner[@]}"} timeout 300 darling prefix create </dev/null >/dev/null 2>&1 || { log_error "[app-worlds] the prefix creation failed — run it by hand: darling prefix create"; return 1; }
+    fi
+    _mai_rc=0
+    case "${_mai_file}" in
+        *.dmg)
+            log_info "[app-worlds] attaching the disk image inside Darling..."
+            _mai_out="$(timeout 300 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell hdiutil attach "${_mai_guest}" </dev/null 2>&1 || true)"
+            _mai_vol="$(printf '%s\n' "${_mai_out}" | grep -o '/Volumes/.*' | head -n1)"
+            [ -n "${_mai_vol}" ] || { log_error "[app-worlds] the dmg did not mount (output: ${_mai_out:-nothing}) — the image may be UDIF-encrypted or an unsupported format."; return 1; }
+            log_info "[app-worlds] mounted at '${_mai_vol}' — looking for the .app bundle..."
+            _mai_app="$(timeout 120 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell ls "${_mai_vol}" </dev/null 2>/dev/null | grep -iE '\.app$' | head -n1 || true)"
+            [ -n "${_mai_app}" ] || { log_error "[app-worlds] no .app bundle found on '${_mai_vol}' (contents: $(timeout 120 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell ls "${_mai_vol}" </dev/null 2>/dev/null | tr '\n' ' ' || true))."; timeout 60 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell hdiutil detach "${_mai_vol}" </dev/null >/dev/null 2>&1 || true; return 1; }
+            log_info "[app-worlds] copying '${_mai_app}' into /Applications..."
+            timeout 600 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell cp -R "${_mai_vol}/${_mai_app}" /Applications/ </dev/null >/dev/null 2>&1 || _mai_rc=$?
+            timeout 120 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell hdiutil detach "${_mai_vol}" </dev/null >/dev/null 2>&1 || true
+            [ "${_mai_rc}" -eq 0 ] || { log_error "[app-worlds] the .app copy failed (rc=${_mai_rc})."; return 1; }
+            ;;
+        *)
+            log_info "[app-worlds] running the macOS package installer inside Darling..."
+            timeout 600 ${_mai_runner[@]+"${_mai_runner[@]}"} darling shell installer -pkg "${_mai_guest}" -target / </dev/null 2>&1 | tail -n3
+            _mai_rc=$?
+            [ "${_mai_rc}" -eq 0 ] || { log_error "[app-worlds] the pkg installer failed (rc=${_mai_rc})."; return 1; }
+            ;;
+    esac
+    # the SHORTCUTS: upstream's own generator + our menu tag + the registry.
+    if [ -x "${_mai_dd}" ]; then
+        log_info "[app-worlds] generating the menu shortcuts (darling-desktop)..."
+        ${_mai_runner[@]+"${_mai_runner[@]}"} timeout 120 "${_mai_dd}" </dev/null >/dev/null 2>&1 || true
+    else
+        log_warn "[app-worlds] darling-desktop not found (${_mai_dd}) — the app is installed but no menu shortcut was generated."
+    fi
+    znh_app_worlds_macos_menu_hygiene
+    znh_app_registry_build
+    znh_notify_desktop "macOS app installed" "$(basename "${_mai_file}") is in your menu (the X-AppWorlds-macos category); GUI is experimental — CLI is the reliable surface." normal
+    log_success "[app-worlds] the macOS app from $(basename "${_mai_file}") installed (Darling prefix + menu shortcut)."
+    update_status "SUCCESS: macOS app install ($(basename "${_mai_file}"))"
+    return 0
+}
+
+znh_app_worlds_macos_remove_app() {
+    # Args: <bundle-id> <dry> <yes> — v122.39: remove ONE installed .app
+    # bundle. The prefix /Applications is a plain HOST directory
+    # (live-verified), so the removal is a host-side rm -rf — no container —
+    # then darling-desktop regenerates the shortcuts (the orphaned entry
+    # drops) + the registry rebuild. IDs are VALIDATED (an .app basename,
+    # never a path) — a hostile id can never traverse.
+    local _amr_id="$1" _amr_dry="$2" _amr_yes="$3"
+    local _amr_home _amr_dir _amr_target _amr_runner=()
+    _amr_home="${SUDO_USER_HOME:-${HOME:-}}"
+    [ "$(id -u)" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ] && _amr_runner=(sudo -H -u "${SUDO_USER}" --)
+    case "${_amr_id}" in
+        *.app) _amr_id="${_amr_id%.app}" ;;
+    esac
+    # v122.39 fixup: a REGEX, not a case glob — an unquoted case pattern
+    # containing a SPACE word-splits and is a syntax error (live-caught by
+    # bash -n); bundle names CAN contain spaces ("System Preferences.app").
+    if ! [[ "${_amr_id}" =~ ^[A-Za-z0-9][A-Za-z0-9._[:space:]-]*$ ]]; then
+        log_error "[app-worlds] invalid macOS app id '${_amr_id}'."
+        return 1
+    fi
+    _amr_dir="${_amr_home}/.darling/Applications"
+    _amr_target="${_amr_dir}/${_amr_id}.app"
+    [ -d "${_amr_target}" ] || { log_error "[app-worlds] no installed macOS app '${_amr_id}' (looked for ${_amr_target})."; return 1; }
+    echo ""
+    echo "App Worlds — macOS app removal [${_amr_id}.app] (Darling prefix)"
+    if [ "${_amr_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: rm -rf ${_amr_target} -> regenerate the menu shortcuts -> drop the registry entry."
+        return 0
+    fi
+    znh_consent destructive MACOSAPPREMOVE "${_amr_yes}" \
+        "to remove the macOS app '${_amr_id}' from the Darling prefix" \
+        "Not confirmed (expected MACOSAPPREMOVE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
+    ${_amr_runner[@]+"${_amr_runner[@]}"} rm -rf -- "${_amr_target}" 2>/dev/null || sudo -n rm -rf -- "${_amr_target}" 2>/dev/null || { log_error "[app-worlds] could not remove ${_amr_target} (needs the desktop user)."; return 1; }
+    if [ -x "${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}/bin/darling-desktop" ]; then
+        ${_amr_runner[@]+"${_amr_runner[@]}"} timeout 120 "${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}/bin/darling-desktop" </dev/null >/dev/null 2>&1 || true
+    fi
+    znh_app_worlds_macos_menu_hygiene
+    znh_app_registry_build
+    znh_notify_desktop "macOS app removed" "${_amr_id} — the menu shortcut is gone too." normal
+    log_success "[app-worlds] the macOS app '${_amr_id}' removed from the Darling prefix."
+    update_status "SUCCESS: macOS app remove (${_amr_id})"
+    return 0
+}
+
 # --- v113: App Worlds extension — linux (distrobox), flatpak, the unified
 # app dispatcher (Phase 5), the app registry (Phase 6) and the check-all
 # probe (Phase 7, driven by the new zypper-auto-app-worlds systemd service).
@@ -63714,10 +63883,14 @@ znh_app_registry_build() {
     _argb_tmp_and="$(mktemp)"
     _argb_tmp_win="$(mktemp)"
     : >"${_argb_tmp_win}"
+    _argb_tmp_mac="$(mktemp)"
+    : >"${_argb_tmp_mac}"
     # v121: the Windows world feed (winpodx-discovered RemoteApp apps).
     if [ -n "$(znh_app_worlds_winpodx_cmd)" ]; then
         znh_app_worlds_windows_apps_feed >"${_argb_tmp_win}" 2>/dev/null || true
     fi
+    # v122.39: the macOS world feed (the installed .app bundles — pure host).
+    znh_app_worlds_macos_apps_feed >"${_argb_tmp_mac}" 2>/dev/null || true
     if command -v flatpak >/dev/null 2>&1; then
         env LC_ALL=C flatpak list --app --json >"${_argb_tmp_fp}" 2>/dev/null || printf '[]' >"${_argb_tmp_fp}"
     else
@@ -63739,6 +63912,7 @@ znh_app_registry_build() {
     ZNH_AW_REG_FLATPAK="${_argb_tmp_fp}" \
     ZNH_AW_REG_ANDROID="${_argb_tmp_and}" \
     ZNH_AW_REG_WIN="${_argb_tmp_win}" \
+    ZNH_AW_REG_MAC="${_argb_tmp_mac}" \
     ZNH_AW_REG_OUT="${ZNH_APP_REGISTRY_FILE}" \
     ZNH_AW_REG_UPDATES="${ZNH_APP_WORLDS_FLATPAK_UPDATES}" \
     ZNH_AW_REG_PB_CANDS="$(znh_pm_bridge_registry_state_candidates | paste -sd: -)" \
@@ -63785,6 +63959,20 @@ try:
                     "version": "", "origin": "Waydroid",
                     "update_available": False,
                     "isolation": "rootful LXC (weaker)",
+                })
+except Exception:
+    pass
+try:
+    with open(os.environ.get("ZNH_AW_REG_MAC", ""), "r", encoding="utf-8") as fh:
+        for ln in fh:
+            parts = ln.rstrip("\n").split("\t", 1)
+            if parts and parts[0]:
+                apps.append({
+                    "world": "macos", "id": parts[0],
+                    "name": (parts[1] if len(parts) > 1 and parts[1] else parts[0]),
+                    "version": "", "origin": "Darling (.app bundle)",
+                    "update_available": False,
+                    "isolation": "translation layer",
                 })
 except Exception:
     pass
@@ -64543,6 +64731,9 @@ znh_pkg_fmt_from() {
         *.rpm)                printf '%s' rpm ;;
         *.pkg.tar.*)          printf '%s' arch ;;
         *.xbps)               printf '%s' xbps ;;
+        # v122.39: a macOS flat package (ends-with .pkg — the arch
+        # *.pkg.tar.* arm above already matched its own form first).
+        *.pkg)                printf '%s' macos-pkg ;;
         *.AppImage|*.appimage) printf '%s' appimage ;;
         *.flatpakref)          printf '%s' flatpakref ;;
         *.dmg)                printf '%s' dmg ;;
@@ -64779,6 +64970,8 @@ znh_app_install_file() {
             _iff_msg="${_iff_msg}\n\n⚠ This installs on the HOST via ${SYSTEM_PKG_MANAGER} — a REAL system change."
             ;;
         android-apk) _iff_msg="${_iff_msg}\n\nTarget: Android (Waydroid — a running session is needed)." ;;
+        # v122.39: the macOS dmg/pkg — the automated Darling flow.
+        dmg|macos-pkg) _iff_msg="${_iff_msg}\n\nTarget: the macOS layer (Darling — installs into ~/.darling/Applications + a menu shortcut; GUI apps are EXPERIMENTAL, CLI is the reliable surface)." ;;
         flatpakref)  _iff_msg="${_iff_msg}\n\nTarget: Flatpak (the remote named inside the .flatpakref)." ;;
         win-exe|win-msi) _iff_msg="${_iff_msg}\n\nTarget: the WINDOWS guest (WinPodX — assisted: the installer opens in the guest for you; a missing Windows world is offered as a prompt-to-install)." ;;
     esac
@@ -64841,10 +65034,18 @@ znh_app_install_file() {
                 _iff_rc=1
             fi
             ;;
-        appimage|dmg)
+        dmg|macos-pkg)
+            # v122.39 (the user's ask): the AUTOMATED macOS install — the
+            # file picker now installs dmg/pkg through Darling with the
+            # menu shortcut generated (all live-verified; see the function).
+            [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would install $(basename "${_iff_f}") into the macOS layer (Darling): mount/copy the .app bundle (or run the pkg installer) -> darling-desktop (the menu shortcut) -> registry."; return 0; }
+            znh_app_worlds_macos_install_app "${_iff_f}" "${_iff_dry}" "${_iff_yes}"
+            _iff_rc=$?
+            ;;
+        appimage)
             # guided worlds stay honest: notify instead of pretending.
-            znh_notify_desktop "UNI-auto — $(basename "${_iff_f}")" "${_iff_fmt} files are guided, not automated: AppImage -> Gear Lever; .dmg -> the darling-shell hdiutil steps (see the CLI: zypper-auto-helper app install $(basename "${_iff_f}"))." normal
-            log_info "[app] ${_iff_fmt} stays guided — run 'zypper-auto-helper app install $(basename "${_iff_f}")' from a terminal for the exact steps."
+            znh_notify_desktop "UNI-auto — $(basename "${_iff_f}")" "AppImage files are guided, not automated: AppImage -> Gear Lever (flatpak install flathub it.mijorus.gearlever)." normal
+            log_info "[app] AppImage stays guided — Gear Lever (it.mijorus.gearlever) integrates AppImages into the menu."
             return 1
             ;;
     esac
@@ -64864,7 +65065,7 @@ znh_app_install_pick() {
     # Args: <dry> <yes> — the 'Install a package…' GUI file picker (v120 §7).
     local _ifp_f
     if command -v kdialog >/dev/null 2>&1; then
-        _ifp_f="$(env LC_ALL=C kdialog --title "Pick a package to install" --getopenfilename "${HOME:-/}" 'Packages (*.deb *.rpm *.AppImage *.flatpakref *.apk *.pkg.tar.* *.xbps *.dmg)' 2>/dev/null)" || return 0
+        _ifp_f="$(env LC_ALL=C kdialog --title "Pick a package to install" --getopenfilename "${HOME:-/}" 'Packages (*.deb *.rpm *.AppImage *.flatpakref *.apk *.pkg.tar.* *.xbps *.dmg *.pkg)' 2>/dev/null)" || return 0
     elif command -v zenity >/dev/null 2>&1; then
         _ifp_f="$(env LC_ALL=C zenity --file-selection --title='Pick a package to install' 2>/dev/null)" || return 0
     else
@@ -67852,14 +68053,12 @@ run_app_command() {
                     znh_app_worlds_windows_install_app "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
                     return $?
                     ;;
-                *.dmg)
-                    echo ""
-                    echo "macOS .dmg handling is manual in the macos world (Darling is CLI-first):"
-                    echo "  darling shell"
-                    echo "  hdiutil attach SomeApp.dmg      # inside the Darling shell"
-                    echo "  cp -r /Volumes/SomeApp/SomeApp.app /Applications"
-                    echo "See: sudo zypper-auto-helper --app-worlds macos install"
-                    return 1
+                # v122.39: .dmg/.pkg now route through the AUTOMATED macOS
+                # install (the universal install-file front — consent GUI,
+                # Darling flow, menu shortcut, registry).
+                *.dmg|*.pkg)
+                    znh_app_install_file "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
                     ;;
                 *.AppImage)
                     echo ""
@@ -67958,10 +68157,16 @@ run_app_command() {
                     return 0
                     ;;
                 macos)
-                    echo ""
-                    echo "The macos world is the Darling layer itself — remove it with:"
-                    echo "  sudo zypper-auto-helper --app-worlds macos remove"
-                    return 0
+                    # v122.39: a real .app bundle -> the per-app removal; the
+                    # darling LAYER entry keeps the world-level message.
+                    if [ "${_ap_id}" = "darling" ]; then
+                        echo ""
+                        echo "The macos world is the Darling layer itself — remove it with:"
+                        echo "  sudo zypper-auto-helper --app-worlds macos remove"
+                        return 0
+                    fi
+                    znh_app_worlds_macos_remove_app "${_ap_id}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
                     ;;
                 windows)
                     # v121: remove the registered launcher (the app itself
