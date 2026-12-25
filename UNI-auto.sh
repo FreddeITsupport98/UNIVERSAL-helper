@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.31"
+ZNH_VERSION="122.32"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65602,7 +65602,11 @@ znh_windows_apply_desktop_ergonomics() {
     # 1) KWin border size.
     _ewe_cur="$(${_ewe_runner[@]+"${_ewe_runner[@]}"} kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key BorderSize 2>/dev/null || true)"
     case "${_ewe_cur}" in
-        "Very Large"|"Huge")
+        # v122.32 (the live-caught every-minute notify spam): 'Large' — the
+        # STANDARD this pass itself writes — was MISSING from the kept list,
+        # so every run rewrote it and counted it as a repair. All three
+        # >= standard values are kept now.
+        "Large"|"Very Large"|"Huge")
             "${_ewe_say}" "[windows] KWin border size already '${_ewe_cur}' (>= the standard Large) — kept."
             ;;
         *)
@@ -69458,9 +69462,19 @@ znh_app_worlds_heal() {
         echo "  Outcome: ${_hl_fixed:-nothing to repair}"
     fi
     if [ -n "${_hl_fixed}" ]; then
-        log_success "[app-worlds] heal: ${_hl_fixed}"
-        znh_app_worlds_notify "App Worlds self-heal" "Repaired: ${_hl_fixed}" "normal"
-        update_status "SUCCESS: App Worlds heal (${_hl_fixed})"
+        # v122.32 (the live-caught notify spam): a repeated IDENTICAL repair
+        # set (the 1-minute timer re-applying the same standard) notifies
+        # ONCE — only a CHANGED repair set notifies again.
+        local _hl_sig=""
+        _hl_sig="$(printf '%s' "${_hl_fixed}" | md5sum | cut -d' ' -f1)"
+        if [ "${_hl_sig}" != "$(cat /var/lib/zypper-auto/heal-last-notify.sig 2>/dev/null || true)" ]; then
+            log_success "[app-worlds] heal: ${_hl_fixed}"
+            znh_app_worlds_notify "App Worlds self-heal" "Repaired: ${_hl_fixed}" "normal"
+            update_status "SUCCESS: App Worlds heal (${_hl_fixed})"
+            printf '%s\n' "${_hl_sig}" > /var/lib/zypper-auto/heal-last-notify.sig 2>/dev/null || true
+        else
+            log_info "[app-worlds] heal: ${_hl_fixed} (same as the last notice — notification suppressed)."
+        fi
     elif [ "${_hl_timer}" -eq 0 ]; then
         log_success "[app-worlds] heal: nothing to repair."
         update_status "SUCCESS: App Worlds heal (no repairs needed)"
