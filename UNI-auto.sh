@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.44"
+ZNH_VERSION="122.45"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -67042,6 +67042,32 @@ WSZ2
     return 1
 }
 
+znh_windows_launchers_sweep() {
+    # v122.45 (the user's live report): a reprovision DESTROYS the Windows
+    # VM and every app installed in it — but the flow never removed the
+    # DEAD menu icons of those apps (43 stale launchers on the live
+    # host). Remove EVERY windows-world launcher (identified the same way
+    # the menu hygiene tags them: the X-AppWorlds-Windows category or an
+    # Exec~winpodx reference); the fresh guest re-registers its OWN apps
+    # at the end of provisioning. Counted + logged; fixture-gated.
+    local _wls_dir _wls_f _wls_n=0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][fixture] would sweep every windows-world launcher."
+        return 0
+    fi
+    _wls_dir="$(znh_app_worlds_apps_dir)"
+    [ -d "${_wls_dir}" ] || return 0
+    for _wls_f in "${_wls_dir}"/*.desktop; do
+        [ -f "${_wls_f}" ] || continue
+        grep -q -e 'X-AppWorlds-Windows' -e 'Exec=.*winpodx' "${_wls_f}" 2>/dev/null || continue
+        rm -f -- "${_wls_f}" 2>/dev/null || true
+        _wls_n=$((_wls_n + 1))
+    done
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_wls_dir}" >/dev/null 2>&1 || true
+    [ "${_wls_n}" -eq 0 ] || log_info "[windows] swept ${_wls_n} dead windows-world launcher(s) — the fresh install re-registers its own apps at the end."
+    return 0
+}
+
 znh_app_worlds_windows_reprovision() {
     # Args: <edition> <dry> <yes> — v125.4 (W4): switch edition AFTER the
     # first setup. LIVE-VERIFIED (winpodx pod recreate --help): a config
@@ -67095,6 +67121,11 @@ znh_app_worlds_windows_reprovision() {
         # ensure it is RUNNING before waiting (the wait would otherwise hit
         # the same nobody-starts-it deadlock).
         znh_win_pod_ensure_running || true
+        # v122.45 (the user's live report): the destroyed VM's apps leave
+        # DEAD menu icons — sweep them BEFORE the fresh provisioning
+        # re-registers the new set (the sweep is the whole-windows-world
+        # removal; the new guest's own apps come back at provision time).
+        znh_windows_launchers_sweep
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 </dev/null || true
         znh_app_worlds_windows_menu_hygiene
         znh_app_registry_build
