@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.20"
+ZNH_VERSION="122.22"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -1680,7 +1680,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         --version|-v|app|install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--fm-heal|--enter|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--fm-heal|--app-heal|--enter|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -40987,7 +40987,7 @@ if [ "$EUID" -ne 0 ]; then
   # '--app-worlds android install' elevates via sudo or fails honestly), and
   # every other surface keeps the hard root requirement unchanged.
   case "${1:-}" in
-    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers|--fm-heal|--enter)
+    --help|-h|help|--my-tools|--app-worlds|app|--systemd|--pm-bridge|--register-file-handlers|--unregister-file-handlers|--fm-heal|--app-heal|--enter)
       log_warn "Non-root invocation of the read-only '${1}' surface: proceeding (installs/state changes still require sudo)."
       ;;
     *)
@@ -52975,6 +52975,8 @@ run_uninstall_helper_only() {
     execute_guarded "Disable dashboard API service" systemctl disable --now zypper-auto-dashboard-api.service || true
     # v122.12: the 1-minute file-picker keep-alive timer.
     execute_guarded "Disable file-picker heal timer" systemctl disable --now zypper-auto-fm-heal.timer || true
+    # v122.22: the 1-minute App Worlds auto-fix/auto-heal timer.
+    execute_guarded "Disable App Worlds auto-heal timer" systemctl disable --now zypper-auto-app-heal.timer || true
 
     # 2. Stop and disable user timer/service
     if [ -n "${SUDO_USER:-}" ]; then
@@ -53008,6 +53010,8 @@ run_uninstall_helper_only() {
         /etc/systemd/system/zypper-auto-dashboard-api.service \
         /etc/systemd/system/zypper-auto-fm-heal.service \
         /etc/systemd/system/zypper-auto-fm-heal.timer \
+        /etc/systemd/system/zypper-auto-app-heal.service \
+        /etc/systemd/system/zypper-auto-app-heal.timer \
         /usr/local/bin/zypper-download-with-progress \
         /usr/local/bin/zypper-auto-helper \
         /usr/local/bin/zypper-auto-diag-follow \
@@ -65055,6 +65059,137 @@ EOF
     return 0
 }
 
+znh_windows_world_health() {
+    # v122.22 (the user's ask): the WINDOWS-World fault detector for the
+    # heal pass — FAST podman-only probes (never the hangy winpodx CLI,
+    # which stops answering while the VM is mid-install):
+    #   - container MISSING  -> report-only (a deliberate destroy is never
+    #     recreated by a heal; setup/reprovision are the builders).
+    #   - RUNNING            -> healthy; nothing to do.
+    #   - NOT running:
+    #       * pod.auto_start=true (the winpodx contract: it should run)
+    #         -> FAULTY: fast 'podman start' (a crashed unattended install
+    #         RESUMES where it left off — dockur is resumable by design).
+    #       * ExitCode != 0  -> a CRASH (a deliberate clean 'pod stop'
+    #         exits 0; a crash never does) -> FAULTY: restart the same way.
+    #       * clean stop + auto_start=false -> the user's on-demand pod:
+    #         report-only (the heal never fights a deliberate stop).
+    #   - 'paused' is unpause'd (the idle_action pause contract — the VM
+    #     should be live, not frozen).
+    # Reports a completed restart via ZNH_WINDOWS_POD_FIXED=1 (the
+    # ZNH_WINDOWS_ERGO_MIGRATED pattern) so the heal Outcome can count it.
+    ZNH_WINDOWS_POD_FIXED=0
+    command -v podman >/dev/null 2>&1 || return 0
+    local _wwh_home _wwh_toml _wwh_auto _wwh_state _wwh_exit _wwh_why _wwh_verb _wwh_say=log_info
+    # v122.22: the informational lines drop to debug in the 1-minute
+    # timer mode (the same _ewe_say rule as the ergonomics pass).
+    [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _wwh_say=log_debug || true
+    _wwh_home="${SUDO_USER_HOME:-${HOME:-}}"
+    _wwh_toml="${_wwh_home}/.config/winpodx/winpodx.toml"
+    [ -f "${_wwh_toml}" ] || return 0    # no winpodx config -> no windows world
+    _wwh_auto="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*auto_start[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^auto_start=/,""); print; exit}' "${_wwh_toml}" 2>/dev/null || true)"
+    znh_app_worlds_user_cmd
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
+        "${_wwh_say}" "[windows][heal] the winpodx-windows pod does not exist — report-only (a heal never recreates; builder: --app-worlds windows setup)."
+        return 0
+    fi
+    _wwh_state="$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Status}}|{{.State.ExitCode}}' winpodx-windows 2>/dev/null || true)"
+    _wwh_exit="${_wwh_state#*|}"
+    _wwh_state="${_wwh_state%%|*}"
+    case "${_wwh_state}" in
+        running|up) return 0 ;;
+    esac
+    _wwh_verb="start"
+    [ "${_wwh_state}" = "paused" ] && _wwh_verb="unpause" || true
+    # not running — faulty under which contract?
+    if [ "${_wwh_auto}" = "true" ]; then
+        _wwh_why="auto_start is on but the pod is '${_wwh_state}' (the autostart contract: it should be running)"
+    elif [ -n "${_wwh_exit}" ] && [ "${_wwh_exit}" != "0" ]; then
+        _wwh_why="the pod crashed (exit ${_wwh_exit}) — not a deliberate clean stop"
+    else
+        "${_wwh_say}" "[windows][heal] the pod is '${_wwh_state}' (clean stop, auto_start off) — the user's on-demand pod; left alone."
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][fixture] would restart the faulty winpodx-windows pod (${_wwh_why})."
+        return 0
+    fi
+    if env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman "${_wwh_verb}" winpodx-windows >/dev/null 2>&1; then
+        ZNH_WINDOWS_POD_FIXED=1
+        log_success "[windows][heal] FAULTY pod '${_wwh_verb}'-ed (podman ${_wwh_verb}; ${_wwh_why}) — a crashed unattended install resumes where it left off."
+    else
+        log_warn "[windows][heal] the pod is faulty (${_wwh_why}) but 'podman ${_wwh_verb}' failed — run: sudo zypper-auto-helper --app-worlds windows doctor"
+    fi
+    return 0
+}
+
+run_app_heal_only() {
+    # v122.22 (the user's ask): the 1-MINUTE App Worlds auto-fix/auto-heal
+    # keep-alive — the FULL conservative heal pass in TIMER-QUIET mode:
+    # bridge boxes restarted, starts-then-dies boxes auto-repaired, dead
+    # launchers swept, the WINDOWS world fault-checked (a faulty pod —
+    # auto_start-on-not-running or crashed — is restarted; a clean stop is
+    # never fought), the RemoteApp ergonomics standard kept, the registry
+    # rebuilt. Quiet when nothing was fixed (no header, no status write,
+    # informational logs at debug); notify + status ONLY on real repairs.
+    # Designed for zypper-auto-app-heal.timer; safe by hand (the identical
+    # pass to '--app-worlds heal').
+    ZNH_AW_HEAL_TIMER=1
+    znh_app_worlds_heal timer
+    local _ahr_rc=$?
+    unset ZNH_AW_HEAL_TIMER
+    return "${_ahr_rc}"
+}
+
+znh_app_heal_write_units() {
+    # v122.22 (the user's ask): the 1-minute App Worlds auto-fix/auto-heal
+    # keep-alive units (service + timer) — the timer-quiet heal pass (no
+    # noise when healthy; repairs only). Idempotent (skips existing files,
+    # always reloads + enables); root-only; fixture-gated.
+    local _ahs="/etc/systemd/system/zypper-auto-app-heal.service"
+    local _aht="/etc/systemd/system/zypper-auto-app-heal.timer"
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-heal][fixture] would write + enable the 1-minute app-heal units."
+        return 0
+    fi
+    [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null || { log_info "[app-heal] the unit writer needs root (skipped)."; return 0; }
+    if [ ! -e "${_ahs}" ]; then
+        write_atomic "${_ahs}" <<EOF
+[Unit]
+Description=UNI-auto: App Worlds auto-fix/auto-heal keep-alive (1-minute; quiet when healthy)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zypper-auto-helper --app-heal
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
+IOWeight=10
+EOF
+        chmod 644 "${_ahs}" 2>/dev/null || true
+        log_success "[app-heal] service unit written"
+    fi
+    if [ ! -e "${_aht}" ]; then
+        write_atomic "${_aht}" <<EOF
+[Unit]
+Description=Run the UNI-auto App Worlds auto-fix/auto-heal every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+        chmod 644 "${_aht}" 2>/dev/null || true
+        log_success "[app-heal] timer unit written (every 60s)"
+    fi
+    execute_guarded "systemd daemon-reload (app-heal units)" systemctl daemon-reload || true
+    execute_guarded "Enable + start zypper-auto-app-heal.timer" systemctl enable --now zypper-auto-app-heal.timer || true
+    return 0
+}
+
 # --- v121: the WINDOWS WORLD — WinPodX + dockur/windows on Podman. ---
 # --- Real Windows in a container (KVM), apps as native Linux windows via ---
 # --- FreeRDP RemoteApp, unattended ISO install (dockur answer files), ---
@@ -65245,16 +65380,34 @@ znh_windows_apply_desktop_ergonomics() {
     #      choices of Very Large / Huge (even easier) are KEPT; a smaller
     #      or unset value is set to the standard. Applied LIVE via the
     #      session bus (dbus-send, qdbus fallback) when possible.
-    #   2) winpodx rdp.extra_flags defaults to '+window-drag
-    #      /dynamic-resolution' (full-content window dragging + live
-    #      resize) — set only when EMPTY; a user's custom flags are never
-    #      clobbered. Both flags are on winpodx's own allowlist.
+    #   2) winpodx rdp.extra_flags stays EMPTY (v122.21 — fixes the live
+    #      offset bug: app content in the top-left of a larger frame with
+    #      the guest desktop showing around it). '+window-drag
+    #      /dynamic-resolution' are DESKTOP-session-only flags per the
+    #      FreeRDP maintainer (discussion #12208: 'drop /dynamic-resolution
+    #      +window-drag — they are for desktop sessions only'), and
+    #      winpodx's own launcher already strips /dynamic-resolution from
+    #      every /app: RemoteApp command (core/rdp.py build_rdp_command);
+    #      re-adding it via extra_flags fought that and offset the window.
+    #      /smart-sizing is NOT a fix either: it is a no-op combined with
+    #      /app: (FreeRDP limitation, winapps #907) and mutually exclusive
+    #      with /dynamic-resolution. The v122.18 default value this script
+    #      wrote itself is MIGRATED back to empty; any other value is the
+    #      user's and is never touched.
     # Idempotent; fixture-gated; safe no-op when winpodx is absent.
+    # v122.21: reports a completed v122.18-default migration via this global
+    # (the ZNH_ARCH_REPOS_SYNC_RC pattern) so the heal Outcome can count it.
+    ZNH_WINDOWS_ERGO_MIGRATED=0
+    # v122.22: in the 1-minute timer mode (run_app_heal_only sets
+    # ZNH_AW_HEAL_TIMER=1) the pure informational lines drop to debug — a
+    # keep-alive must not spam the log every 60s when all is the standard.
+    local _ewe_say=log_info
+    [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _ewe_say=log_debug || true
     local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags
     _ewe_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewe_cmd}" ] || return 0
     if znh_app_worlds_fixture_mode; then
-        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + winpodx window-drag)."
+        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + the EMPTY per-mode rdp.extra_flags standard)."
         return 0
     fi
     # USER-surface (kwinrc + the winpodx config live in the desktop user's
@@ -65270,7 +65423,7 @@ znh_windows_apply_desktop_ergonomics() {
     _ewe_cur="$(${_ewe_runner[@]+"${_ewe_runner[@]}"} kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key BorderSize 2>/dev/null || true)"
     case "${_ewe_cur}" in
         "Very Large"|"Huge")
-            log_info "[windows] KWin border size already '${_ewe_cur}' (>= the standard Large) — kept."
+            "${_ewe_say}" "[windows] KWin border size already '${_ewe_cur}' (>= the standard Large) — kept."
             ;;
         *)
             ${_ewe_runner[@]+"${_ewe_runner[@]}"} kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key BorderSize "Large" >/dev/null 2>&1 || true
@@ -65285,20 +65438,28 @@ znh_windows_apply_desktop_ergonomics() {
             log_success "[windows] RemoteApp ergonomics: KWin window borders set to Large (easy edge grabbing; live-applied)."
             ;;
     esac
-    # 2) winpodx rdp.extra_flags — the standard flags when EMPTY (a custom
-    #    value is the user's; never clobbered). Read from the toml DIRECTLY
-    #    (fast, never the hangy CLI).
+    # 2) winpodx rdp.extra_flags — EMPTY is the standard (v122.21; see the
+    #    header). Read from the toml DIRECTLY (fast, never the hangy CLI).
+    #    NOTE the awk strips ALL whitespace+quotes, so the old default
+    #    compares as '+window-drag/dynamic-resolution' (no space).
     _ewe_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
     _ewe_flags=""
     [ -f "${_ewe_toml}" ] && _ewe_flags="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*extra_flags[[:space:]]*=/{gsub(/[[:space:]"]/,""); gsub(/^extra_flags=/,""); print; exit}' "${_ewe_toml}" 2>/dev/null || true)"
     if [ -z "${_ewe_flags}" ]; then
-        if ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewe_cmd}" config set rdp.extra_flags "+window-drag /dynamic-resolution" >/dev/null 2>&1 </dev/null; then
-            log_success "[windows] RemoteApp ergonomics: rdp.extra_flags defaults set (+window-drag /dynamic-resolution — full-content dragging + live resize; override: winpodx config set rdp.extra_flags <flags>)."
+        "${_ewe_say}" "[windows] rdp.extra_flags is empty — the standard (winpodx builds the right per-mode RDP flags itself: /dynamic-resolution only for full-desktop sessions, never for RemoteApp)."
+    elif [ "${_ewe_flags}" = "+window-drag/dynamic-resolution" ]; then
+        # v122.18's own default (this script wrote it) — desktop-session
+        # flags that offset RemoteApp windows; migrate back to EMPTY. The
+        # CLI stores the empty default on an explicit '' (verified in its
+        # parser help); bounded because the CLI hangs mid Windows-install.
+        if timeout 30 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewe_cmd}" config set rdp.extra_flags "" >/dev/null 2>&1 </dev/null; then
+            ZNH_WINDOWS_ERGO_MIGRATED=1
+            log_success "[windows] RemoteApp ergonomics: rdp.extra_flags migrated '+window-drag /dynamic-resolution' → EMPTY (desktop-session-only flags — the FreeRDP maintainer's guidance — they offset RemoteApp windows: app in the top-left, desktop around it; winpodx itself already omits /dynamic-resolution for RemoteApp). Custom flags anytime: winpodx config set rdp.extra_flags <flags>."
         else
-            log_warn "[windows] could not set the default rdp.extra_flags — run: winpodx config set rdp.extra_flags \"+window-drag /dynamic-resolution\""
+            log_warn "[windows] could not clear the old v122.18 rdp.extra_flags default — run: winpodx config set rdp.extra_flags '' (empty), then relaunch the app."
         fi
     else
-        log_info "[windows] rdp.extra_flags already set (${_ewe_flags}) — kept."
+        "${_ewe_say}" "[windows] rdp.extra_flags is a custom value (${_ewe_flags}) — kept."
     fi
     return 0
 }
@@ -65890,8 +66051,9 @@ znh_app_worlds_windows_pod() {
         start|stop|status|wait-ready)
             # v122.13: starting also auto-fills an EMPTY RDP username (the
             # live-caught credentials error) before the pod comes up.
-            # v122.18: and applies the RemoteApp ergonomics standard
-            # (KWin large borders + window-drag) at every session start.
+            # v122.18/v122.21: and applies the RemoteApp ergonomics
+            # standard (KWin large borders + the EMPTY per-mode
+            # rdp.extra_flags standard) at every session start.
             if [ "${1:-status}" = "start" ]; then
                 znh_windows_ensure_rdp_user
                 znh_windows_apply_desktop_ergonomics
@@ -68741,9 +68903,17 @@ znh_app_worlds_heal() {
     # is installed, re-checks binderfs after the restart, prunes state app
     # entries whose exported .desktop launchers are GONE, and rebuilds the
     # registry. NEVER recreates a box the user deliberately destroyed.
-    local _hl_fixed="" _hl_apps _hl_entry _hl_pkg _hl_ids _hl_keep="" _hl_id _hl_gone=0
-    echo ""
-    echo "App Worlds — self-heal pass (conservative: repair, never destroy)"
+    # v122.22: optional arg 'timer' = the 1-minute keep-alive mode (run by
+    # zypper-auto-app-heal.timer via --app-heal): identical repairs, but
+    # QUIET when nothing was fixed (no header, no Outcome echo, no status
+    # write, informational logs at debug) — notify + status fire only on
+    # real repairs.
+    local _hl_fixed="" _hl_apps _hl_entry _hl_pkg _hl_ids _hl_keep="" _hl_id _hl_gone=0 _hl_timer=0
+    [ "${1:-}" = "timer" ] && _hl_timer=1 || true
+    if [ "${_hl_timer}" -eq 0 ]; then
+        echo ""
+        echo "App Worlds — self-heal pass (conservative: repair, never destroy)"
+    fi
     # 1) Waydroid service: installed but stopped -> start it (root; guarded;
     #    fixture mode logs only — a harness must never touch real units).
     if [ -n "$(znh_app_worlds_waydroid_cmd)" ]; then
@@ -68917,6 +69087,25 @@ znh_app_worlds_heal() {
     _hl_wsp="$(znh_win_install_stage_prune)"
     [ "${_hl_wsp:-0}" -gt 0 ] 2>/dev/null \
         && _hl_fixed="${_hl_fixed:+${_hl_fixed}; }pruned ${_hl_wsp} staged win installer(s)"
+    # v122.21 (the user's ask): the WINDOWS RemoteApp ergonomics standard is
+    # healed here too — the setup/pod-start hooks only run on those flows,
+    # so a stale v122.18 rdp.extra_flags default (the desktop-session flags
+    # that offset RemoteApp windows) would linger until the next pod start.
+    # The apply is idempotent, fixture-gated, and a no-op without winpodx;
+    # a completed migration counts in the Outcome line.
+    znh_windows_apply_desktop_ergonomics
+    if [ "${ZNH_WINDOWS_ERGO_MIGRATED:-0}" -eq 1 ]; then
+        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows RemoteApp RDP flags healed"
+    fi
+    # v122.22 (the user's ask): the WINDOWS-World fault detector — fast
+    # podman-only (never the hangy winpodx CLI): a faulty pod (auto_start
+    # on but not running, or crashed — a clean deliberate stop is never
+    # fought; a missing pod is report-only) is restarted; a crashed
+    # unattended install resumes where it left off. Counts in the Outcome.
+    znh_windows_world_health
+    if [ "${ZNH_WINDOWS_POD_FIXED:-0}" -eq 1 ]; then
+        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows pod auto-restarted"
+    fi
     # 3) Registry rebuild so the UI reflects reality.
     znh_app_registry_build
     # 4) Report through the session-aware notifier (P1) — only when
@@ -68924,14 +69113,19 @@ znh_app_worlds_heal() {
     # v124.9 (the gap round): the outcome is ALSO echoed to stdout — the
     # log_* lines are invisible on a user-run heal (the root-owned /var/log
     # rejects them), which made a successful heal look like it did nothing.
-    echo "  Outcome: ${_hl_fixed:-nothing to repair}"
+    if [ "${_hl_timer}" -eq 0 ]; then
+        echo "  Outcome: ${_hl_fixed:-nothing to repair}"
+    fi
     if [ -n "${_hl_fixed}" ]; then
         log_success "[app-worlds] heal: ${_hl_fixed}"
         znh_app_worlds_notify "App Worlds self-heal" "Repaired: ${_hl_fixed}" "normal"
         update_status "SUCCESS: App Worlds heal (${_hl_fixed})"
-    else
+    elif [ "${_hl_timer}" -eq 0 ]; then
         log_success "[app-worlds] heal: nothing to repair."
         update_status "SUCCESS: App Worlds heal (no repairs needed)"
+    else
+        # v122.22: timer mode, healthy — stay quiet (this runs every 60s).
+        log_debug "[app-worlds] heal (timer): nothing to repair."
     fi
     return 0
 }
@@ -71614,6 +71808,14 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          .desktop launchers are provably gone (the box is NEVER"
     echo "                          touched), rebuilds the registry, and reports what it fixed"
     echo "                          through the session-aware notifier. Never destroys."
+    echo "  --app-heal             v122.22: the 1-minute App Worlds auto-fix/auto-heal keep-alive"
+    echo "                          (zypper-auto-app-heal.timer) — the full conservative heal pass"
+    echo "                          in TIMER-QUIET mode: bridge boxes restarted, starts-then-dies"
+    echo "                          boxes auto-repaired, dead launchers swept, a FAULTY windows pod"
+    echo "                          restarted (auto_start-on-not-running or crashed; a clean stop is"
+    echo "                          never fought, a missing pod never recreated), the RemoteApp"
+    echo "                          ergonomics standard kept, the registry rebuilt. Quiet when"
+    echo "                          nothing was fixed; safe by hand (same pass as --app-worlds heal)."
     echo "  app setup               THE FIRST-RUN WIZARD (v115 P9; idempotent, zero-config):"
     echo "                          probes this host's capabilities, provisions the missing"
     echo "                          engines (podman+distrobox, flatpak+Flathub — ONE confirm),"
@@ -72064,6 +72266,19 @@ elif [[ "${1:-}" == "--fm-heal" ]]; then
     trap - ERR
     set +e
     run_fm_heal_only "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--app-heal" ]]; then
+    # v122.22 (the user's ask): the 1-minute App Worlds auto-fix/auto-heal
+    # keep-alive — the full conservative heal pass in TIMER-QUIET mode
+    # (quiet when healthy; notify + status only on real repairs; a FAULTY
+    # windows pod is auto-restarted). Run by zypper-auto-app-heal.timer
+    # every 60s; safe by hand (identical pass to '--app-worlds heal').
+    shift || true
+    trap - ERR
+    set +e
+    run_app_heal_only "$@"
     rc=$?
     set -e
     exit $rc
@@ -95271,6 +95486,9 @@ echo "  - Universal file picker: ${_fmreg_st} (kept alive on every install + eve
 # v122.12 (the user's ask): the 1-minute keep-alive timer (cheap skip when
 # healthy; heals only on drift) — written + enabled at every install.
 znh_fm_heal_write_units || true
+# v122.22 (the user's ask): the 1-minute App Worlds auto-fix/auto-heal
+# timer (quiet when healthy) — written + enabled at every install.
+znh_app_heal_write_units || true
 
 # v121+ (the suggestion list): the out-of-the-box offers — app setup + the
 # pm-bridge enable, ONE prompt, skipped automatically when non-interactive.
