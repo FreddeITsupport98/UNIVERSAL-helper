@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.29"
+ZNH_VERSION="122.31"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -3734,6 +3734,15 @@ ZNH_APP_WORLDS_AUTOMATION="${ZNH_APP_WORLDS_AUTOMATION:-guided}"
 # (multi-GB + licensing — only an explicit WINSETUP provisions it).
 ZNH_APP_WORLDS_PREWARM="${ZNH_APP_WORLDS_PREWARM:-off}"
 
+# Windows pod background pre-boot (v122.30, warm-on-first-click): off
+# (default) | login (a niced systemd --user oneshot boots the provisioned
+# pod at graphical login) | drawer (the App Worlds drawer data-cycle kicks
+# the same guarded background boot). Boots an ALREADY-provisioned pod only
+# — never pulls the multi-GB Windows image (that stays PREWARM=never) and
+# never provisions. A resident VM holds its RAM while it runs, so default
+# OFF; per-run override honoured via the :- form.
+ZNH_APP_WORLDS_WINDOWS_PREBOOT="${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}"
+
 # Ambiguity mode (the zero-input plan, v124 Phase 3): ask (default) | auto.
 # auto = a sane default is picked + RECORDED + notified (duplicate PM boxes:
 # ours (bridge-*) > alphabetical; bare-name search: Flathub-verified > exact
@@ -4749,6 +4758,7 @@ __znh_write_dashboard_schema_json() {
     "ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY": {"type": "bool", "default": "false"},
     "ZNH_APP_WORLDS_AUTOMATION": {"type": "enum", "allowed": ["guided","assisted","unattended"], "default": "guided"},
     "ZNH_APP_WORLDS_PREWARM": {"type": "enum", "allowed": ["off","common","all"], "default": "off"},
+    "ZNH_APP_WORLDS_WINDOWS_PREBOOT": {"type": "enum", "allowed": ["off","login","drawer"], "default": "off"},
     "ZNH_APP_WORLDS_AMBIGUITY": {"type": "enum", "allowed": ["ask","auto"], "default": "ask"},
     "ZNH_PM_BRIDGE_EXPORT_BIN": {"type": "bool", "default": "true"},
     "ZNH_APP_WORLDS_WINDOWS_EDITION": {"type": "enum", "allowed": ["tiny11","11","ltsc11","tiny10"], "default": "tiny11"},
@@ -11249,6 +11259,19 @@ ZNH_APP_WORLDS_AUTOMATION=guided
 # The Windows image is NEVER pre-pulled (multi-GB + licensing).
 ZNH_APP_WORLDS_PREWARM=off
 
+# ZNH_APP_WORLDS_WINDOWS_PREBOOT (v122.30, warm-on-first-click)
+# Background pre-boot of the ALREADY-provisioned Windows pod so the first
+# RemoteApp click lands on a warm session (no 60-90s cold autologon + no
+# 45s interactive wait):
+#   off    (default) — nothing starts automatically (a resident VM holds RAM)
+#   login            — a niced per-user systemd oneshot boots the pod at
+#                      graphical login (managed by the helper; removed when off)
+#   drawer           — the App Worlds WebUI drawer data-cycle kicks the same
+#                      guarded background boot (never blocks the dashboard)
+# NEVER pulls the Windows image (independent from PREWARM) and never
+# provisions — a plain 'pod start' of the existing container only.
+ZNH_APP_WORLDS_WINDOWS_PREBOOT=off
+
 # ZNH_APP_WORLDS_AMBIGUITY (the zero-input plan, v124)
 # What a genuine CHOICE (duplicate PM boxes, bare-name search hits) does:
 #   ask (default) — stop and ask (the GUI picker / the pick-one message)
@@ -12272,6 +12295,8 @@ EOF
     # v124 zero-input plan: the automation policy + prewarm + ambiguity modes
     validate_allowed_set ZNH_APP_WORLDS_AUTOMATION guided "guided,assisted,unattended"
     validate_allowed_set ZNH_APP_WORLDS_PREWARM off "off,common,all"
+    # v122.30: the Windows pod background pre-boot (warm-on-first-click)
+    validate_allowed_set ZNH_APP_WORLDS_WINDOWS_PREBOOT off "off,login,drawer"
     validate_allowed_set ZNH_APP_WORLDS_AMBIGUITY ask "ask,auto"
     # v125 Phase E: the CLI binary-export toggle
     validate_bool_flag ZNH_PM_BRIDGE_EXPORT_BIN true
@@ -12691,6 +12716,7 @@ EOF
     _mark_missing_key "ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY"
     _mark_missing_key "ZNH_APP_WORLDS_AUTOMATION"
     _mark_missing_key "ZNH_APP_WORLDS_PREWARM"
+    _mark_missing_key "ZNH_APP_WORLDS_WINDOWS_PREBOOT"
     _mark_missing_key "ZNH_APP_WORLDS_AMBIGUITY"
     _mark_missing_key "ZNH_PM_BRIDGE_EXPORT_BIN"
     _mark_missing_key "ZNH_APP_WORLDS_WINDOWS_EDITION"
@@ -12939,6 +12965,9 @@ EOF
                     ;;
                 ZNH_APP_WORLDS_PREWARM)
                     log_info "  - ZNH_APP_WORLDS_PREWARM: background container-image pre-warm (off/common/all) — a niced oneshot unit pulls the images so a world's first install is instant; the Windows image is never pre-pulled."
+                    ;;
+                ZNH_APP_WORLDS_WINDOWS_PREBOOT)
+                    log_info "  - ZNH_APP_WORLDS_WINDOWS_PREBOOT: warm-on-first-click for the Windows world (off/login/drawer) — boots the already-provisioned pod at login or on drawer-open so the first RemoteApp click skips the cold logon; never pulls the Windows image."
                     ;;
                 ZNH_APP_WORLDS_AMBIGUITY)
                     log_info "  - ZNH_APP_WORLDS_AMBIGUITY: what a genuine choice does (ask = stop and ask; auto = pick the sane default, record it, notify — reversible). Implied by unattended; destructive picks stay ask."
@@ -22586,6 +22615,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY', type: 'bool', label: 'App Worlds: auto-run waydroid upgrade on the timer', advanced: true, help: 'When ON, the daily timer also runs sudo waydroid upgrade so the Android images follow the OTA channels without a manual pass (same as --apply-waydroid).' },
         { key: 'ZNH_APP_WORLDS_AUTOMATION', type: 'enum', label: 'Zero-input: automation policy (guided / assisted / unattended)', advanced: true, help: 'guided (default) confirms every action. assisted: one yes covers the SAFE classes — sandbox engine provisioning + sandbox installs run silently (each logged "[auto] allowed by policy"); host installs, removes/destroys, and physical actions still prompt. unattended: also host .rpm installs via the OPT-IN narrow elevation (--app-worlds elevation) and auto-picks on ambiguity. Removes/destroys + physical (BIOS, reboot, Windows ISO) are NEVER silent at any level.' },
         { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
+        { key: 'ZNH_APP_WORLDS_WINDOWS_PREBOOT', type: 'enum', label: 'Windows world: background pre-boot (off / login / drawer)', advanced: true, help: 'Opt-in. login: a niced per-user systemd oneshot boots the already-provisioned Windows pod at graphical login so the first RemoteApp click lands on a warm session (no 60-90s cold logon). drawer: the App Worlds drawer data-cycle kicks the same guarded background boot. off (default): nothing starts automatically. A resident VM holds its RAM while it runs. NEVER pulls the Windows image and never provisions — a plain pod start of the existing container. Independent from the image pre-warm key (which stays never-pull for Windows).' },
         { key: 'ZNH_APP_WORLDS_AMBIGUITY', type: 'enum', label: 'Zero-input: ambiguity mode (ask / auto)', advanced: true, help: 'What a genuine CHOICE does when several containers provide a package manager or a bare-name search returns multiple hits. ask (default) stops and asks. auto picks the sane default (our bridge box first; Flathub-verified > exact name > first hit), RECORDS it, and sends a notification — always reversible with one command. Implied by unattended; an explicit ask always wins. Destructive picks stay ask forever.' },
         { key: 'ZNH_PM_BRIDGE_EXPORT_BIN', type: 'bool', label: 'PM bridge: export CLI commands to ~/.local/bin', advanced: true, help: 'When ON (default), sudo apt install cowsay (any bridge PM) exports the NAMED packages\' own executables to ~/.local/bin — cowsay moo then works in your host shell, transparently inside the box. GUARDED: never shadows a host command (denylist + collision check); apt remove prunes the wrappers. OFF = CLI tools stay inside the box (GUI export unaffected).' },
         { key: 'ZNH_APP_WORLDS_WINDOWS_EDITION', type: 'enum', label: 'Windows world: default edition for setup (tiny11 / 11 / ltsc11 / tiny10)', advanced: true, help: 'The edition a fresh Windows-world setup installs. tiny11 (default): ~3.8 GB community Archive.org build — light RAM/disk, fastest install (NOT from Microsoft; the caveat is shown at choice time). 11: official Windows 11 Pro (~6.4 GB). ltsc11: official AND lean. tiny10: community Win10. Switching edition after setup is a reprovision that DESTROYS the VM (--app-worlds windows reprovision <ed>).' },
@@ -46084,7 +46114,7 @@ run_diag_logs_runner_only() {
         fi
         echo "Config snapshot (${CONFIG_FILE}):"
         if [ -f "${CONFIG_FILE}" ]; then
-grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_AMBIGUITY|ZNH_PM_BRIDGE_EXPORT_BIN|ZNH_APP_WORLDS_WINDOWS_EDITION|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOoze_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
+grep -E '^(DOWNLOADER_DOWNLOAD_MODE|DL_TIMER_INTERVAL_MINUTES|NT_TIMER_INTERVAL_MINUTES|VERIFY_TIMER_INTERVAL_MINUTES|ZNH_ARCH_REPOS_HEALTH_INTERVAL_HOURS|ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS|ZNH_APP_WORLDS_AUTO_UPDATE|ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY|ZNH_APP_WORLDS_AUTOMATION|ZNH_APP_WORLDS_PREWARM|ZNH_APP_WORLDS_WINDOWS_PREBOOT|ZNH_APP_WORLDS_AMBIGUITY|ZNH_PM_BRIDGE_EXPORT_BIN|ZNH_APP_WORLDS_WINDOWS_EDITION|CACHE_EXPIRY_MINUTES|SNOOZE_SHORT_HOURS|SNOOZE_MEDIUM_HOURS|SNOoze_LONG_HOURS|LOCK_REMINDER_ENABLED|NO_UPDATES_REMINDER_REPEAT_ENABLED|UPDATES_READY_REMINDER_REPEAT_ENABLED|INSTALL_CLICK_SUPPRESS_MINUTES|VERIFY_NOTIFY_USER_ENABLED|ZYPPER_AUTO_DEBUG_LEVEL|ZYPPER_AUTO_GUARDED_LOG_SUCCESS_OUTPUT)=' "${CONFIG_FILE}" 2>/dev/null || echo "  (no matching keys found)"
 
             # Webhook URL is treated as a secret; only log a redacted host.
             wh="$(__znh_conf_peek_value WEBHOOK_URL)"
@@ -52992,6 +53022,12 @@ run_uninstall_helper_only() {
         execute_guarded "Disable user BG dashboard service" \
             sudo -u "$SUDO_USER" DBUS_SESSION_BUS_ADDRESS="$USER_BUS_PATH" \
             systemctl --user disable --now zypper-auto-dashboard-bg.service || true
+        # v122.30: the Windows preboot user unit (login mode; may not exist).
+        execute_guarded "Disable Windows preboot user unit" \
+            sudo -u "$SUDO_USER" DBUS_SESSION_BUS_ADDRESS="$USER_BUS_PATH" \
+            systemctl --user disable --now zypper-auto-windows-preboot.service || true
+        execute_guarded "Remove Windows preboot user unit file" rm -f \
+            "${SUDO_USER_HOME:-${HOME:-}}/.config/systemd/user/zypper-auto-windows-preboot.service" || true
     fi
 
     # 3. Remove systemd unit files and root binaries
@@ -65124,6 +65160,61 @@ znh_windows_world_health() {
     return 0
 }
 
+znh_windows_preboot_nudge() {
+    # v122.30 (the user's ask): the WARM-ON-FIRST-CLICK nudge — boots an
+    # already-provisioned Windows pod in the background so the first
+    # RemoteApp click lands on a warm session instead of the 60-90s cold
+    # autologon + the 45s interactive wait. OPT-IN via
+    # ZNH_APP_WORLDS_WINDOWS_PREBOOT (off|login|drawer — SEPARATE from the
+    # image PREWARM enum, which stays never-pull for Windows). GUARDS (all
+    # must pass; every skip is a QUIET debug log + return 0 — never an
+    # error): the preboot key is login|drawer; winpodx present; the
+    # winpodx.toml exists (a provisioned world); /dev/kvm present; podman
+    # present; the winpodx-windows container exists AND is NOT already
+    # running (idempotent); a 300s state gate (no start spam while a boot
+    # is in flight). NEVER pulls an image, NEVER provisions — 'pod start'
+    # only boots the existing container. Log-only (never notifies).
+    local _wpb_cmd _wpb_home _wpb_toml _wpb_st _wpb_last _wpb_now
+    case "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" in
+        login|drawer) ;;
+        *) return 0 ;;
+    esac
+    _wpb_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_wpb_cmd}" ] || { log_debug "[windows][preboot] winpodx absent — skip."; return 0; }
+    _wpb_home="${SUDO_USER_HOME:-${HOME:-}}"
+    _wpb_toml="${_wpb_home}/.config/winpodx/winpodx.toml"
+    [ -f "${_wpb_toml}" ] || { log_debug "[windows][preboot] no provisioned Windows world — skip."; return 0; }
+    [ -e /dev/kvm ] || { log_debug "[windows][preboot] no /dev/kvm — skip."; return 0; }
+    command -v podman >/dev/null 2>&1 || return 0
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null \
+        || { log_debug "[windows][preboot] no winpodx-windows pod — skip."; return 0; }
+    _wpb_st="$(env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Status}}' winpodx-windows 2>/dev/null || true)"
+    case "${_wpb_st}" in
+        running|up) log_debug "[windows][preboot] the pod is already up — no-op."; return 0 ;;
+    esac
+    # 300s state gate: a starting pod reports 'running' quickly, but the
+    # drawer data-cycle fires every few seconds — never re-spam a start.
+    _wpb_now="$(date +%s)"
+    _wpb_last="$(znh_app_worlds_state_read windows preboot_ts 2>/dev/null || true)"
+    if [ -n "${_wpb_last}" ] && [ "$((_wpb_now - _wpb_last))" -lt 300 ] 2>/dev/null; then
+        log_debug "[windows][preboot] a preboot fired <300s ago — skip."
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][preboot][fixture] would boot the stopped Windows pod in the background."
+        return 0
+    fi
+    znh_app_worlds_state_set windows preboot_ts "${_wpb_now}" >/dev/null 2>&1 || true
+    log_info "[windows][preboot] booting the stopped Windows pod in the background (preboot=${ZNH_APP_WORLDS_WINDOWS_PREBOOT}) — the session warms while you work; no image pull, no provisioning."
+    if env LC_ALL=C timeout 240 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} nice -n 19 "${_wpb_cmd}" pod start >/dev/null 2>&1 </dev/null; then
+        log_info "[windows][preboot] pod start issued — the Windows session is warming (a RemoteApp clicked a minute later lands warm)."
+    else
+        log_debug "[windows][preboot] pod start did not complete (busy/off?) — harmless; the next nudge retries."
+    fi
+    return 0
+}
+
 run_app_heal_only() {
     # v122.22 (the user's ask): the 1-MINUTE App Worlds auto-fix/auto-heal
     # keep-alive — the FULL conservative heal pass in TIMER-QUIET mode:
@@ -65473,6 +65564,11 @@ znh_windows_apply_desktop_ergonomics() {
     #      RemoteApp closes — the next launch attaches instantly instead of
     #      the 60-90s cold autologon + the 45s interactive wait); see the
     #      step-4 block.
+    #   5) The PREBOOT user unit (v122.30, ZNH_APP_WORLDS_WINDOWS_PREBOOT=
+    #      login): a niced systemd --user oneshot boots the provisioned pod
+    #      at graphical login (managed, state-gated; removed when not login).
+    #   6) The pod-autostart STATE is reported honestly (Lever A — never
+    #      changed silently; enable/disable via 'pod autostart on|off').
     # Idempotent; fixture-gated; safe no-op when winpodx is absent.
     # v122.21: reports a completed v122.18-default migration via this global
     # (the ZNH_ARCH_REPOS_SYNC_RC pattern) so the heal Outcome can count it.
@@ -65487,7 +65583,7 @@ znh_windows_apply_desktop_ergonomics() {
     # keep-alive must not spam the log every 60s when all is the standard.
     local _ewe_say=log_info
     [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _ewe_say=log_debug || true
-    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags _ewe_fsrc
+    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags _ewe_fsrc _ewe_ast _ewe_uhome _ewe_uunit _ewe_uid
     _ewe_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewe_cmd}" ] || return 0
     if znh_app_worlds_fixture_mode; then
@@ -65616,6 +65712,65 @@ print((r.stdout or "").strip())
                 log_warn "[windows] could not apply the fast-relaunch standard (agent unreachable — normal while the VM is off or mid-install; guest replied: ${_ewl_out:-nothing}); retried on the next heal/pod-start."
             fi
         fi
+    fi
+    # 5) The PREBOOT user unit (v122.30, login mode): write + enable the
+    #    managed systemd --user oneshot ONCE (state-gated; never in the
+    #    1-minute timer mode — the user manager is not touched every 60s);
+    #    off/drawer → remove OUR fixed-name unit only.
+    if [ -z "${ZNH_AW_HEAL_TIMER:-}" ]; then
+        _ewe_uhome="$(getent passwd "${_ewe_user}" 2>/dev/null | cut -d: -f6 || true)"
+        if [ -n "${_ewe_uhome}" ]; then
+            _ewe_uunit="${_ewe_uhome}/.config/systemd/user/zypper-auto-windows-preboot.service"
+            _ewe_uid="$(id -u "${_ewe_user}" 2>/dev/null || echo 0)"
+            if [ "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" = "login" ] \
+               && [ "$(znh_app_worlds_state_read windows preboot_unit 2>/dev/null || true)" != "31" ]; then
+                ${_ewe_runner[@]+"${_ewe_runner[@]}"} mkdir -p "${_ewe_uhome}/.config/systemd/user" 2>/dev/null || true
+                if ${_ewe_runner[@]+"${_ewe_runner[@]}"} tee "${_ewe_uunit}" >/dev/null <<'EOWPU'
+[Unit]
+Description=UNI-auto: Windows pod background pre-boot (warm on first click; opt-in via ZNH_APP_WORLDS_WINDOWS_PREBOOT=login)
+
+[Service]
+Type=oneshot
+# v122.31: /etc/zypper-auto.conf is ROOT-only-readable, so a user-context
+# helper run would see the default (off) and bail — the writer (root, which
+# HAS read the conf) bakes the mode into the unit env; the :- form honours it.
+Environment=ZNH_APP_WORLDS_WINDOWS_PREBOOT=login
+ExecStart=/usr/local/bin/zypper-auto-helper --app-worlds windows pod preboot
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
+EOWPU
+                then
+                    ${_ewe_runner[@]+"${_ewe_runner[@]}"} chmod 644 "${_ewe_uunit}" 2>/dev/null || true
+                    ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="/run/user/${_ewe_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_ewe_uid}/bus" systemctl --user daemon-reload >/dev/null 2>&1 || true
+                    if ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="/run/user/${_ewe_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_ewe_uid}/bus" systemctl --user enable zypper-auto-windows-preboot.service >/dev/null 2>&1; then
+                        znh_app_worlds_state_set windows preboot_unit 31 >/dev/null 2>&1 || true
+                        log_success "[windows] preboot (login) enabled: the Windows pod now boots in the background at login (zypper-auto-windows-preboot.service, niced) — the VM holds its RAM while it runs; the first RemoteApp click lands warm. Disable: set ZNH_APP_WORLDS_WINDOWS_PREBOOT=off (the next heal removes the unit)."
+                    else
+                        log_warn "[windows] could not enable the login preboot user unit (no user systemd session yet?) — it is written at ${_ewe_uunit}; enable manually: systemctl --user enable --now zypper-auto-windows-preboot.service"
+                    fi
+                fi
+            elif [ "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" != "login" ] && [ -e "${_ewe_uunit}" ]; then
+                # off/drawer: remove OUR unit (fixed name only), once.
+                ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="/run/user/${_ewe_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_ewe_uid}/bus" systemctl --user disable --now zypper-auto-windows-preboot.service >/dev/null 2>&1 || true
+                ${_ewe_runner[@]+"${_ewe_runner[@]}"} rm -f -- "${_ewe_uunit}" 2>/dev/null || true
+                ${_ewe_runner[@]+"${_ewe_runner[@]}"} env XDG_RUNTIME_DIR="/run/user/${_ewe_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_ewe_uid}/bus" systemctl --user daemon-reload >/dev/null 2>&1 || true
+                znh_app_worlds_state_set windows preboot_unit "" >/dev/null 2>&1 || true
+                log_info "[windows] preboot unit removed (ZNH_APP_WORLDS_WINDOWS_PREBOOT=${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off})."
+            fi
+        fi
+    fi
+    # 6) The pod-autostart STATE (Lever A, v122.30) — reported honestly,
+    #    never changed silently: on = the VM boots at every login (the
+    #    winpodx tray autostart) and holds its RAM; off = the one-command
+    #    enable (or the preboot key above for our tray-less unit).
+    _ewe_ast="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*auto_start[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^auto_start=/,""); print; exit}' "${_ewe_toml}" 2>/dev/null || true)"
+    if [ "${_ewe_ast}" = "true" ]; then
+        "${_ewe_say}" "[windows] pod autostart ON — the VM boots at every login (winpodx autostart) and holds its RAM (disable: --app-worlds windows pod autostart off)."
+    else
+        "${_ewe_say}" "[windows] pod autostart off — warm-on-login options: --app-worlds windows pod autostart on (the winpodx tray route) or ZNH_APP_WORLDS_WINDOWS_PREBOOT=login (our niced preboot unit, no tray icon)."
     fi
     return 0
 }
@@ -66220,9 +66375,29 @@ znh_app_worlds_windows_pod() {
             fi
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null
             ;;
-        autostart) ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null ;;
+        preboot)
+            # v122.30: the guarded background boot (warm-on-first-click;
+            # every guard + the 300s rate-limit live in the nudge).
+            znh_windows_preboot_nudge
+            ;;
+        autostart)
+            # v122.30 (Lever A): the HONEST wrapper around winpodx's own
+            # autostart verb (the XDG tray entry + pod.auto_start — the
+            # pod boots at login).
+            case "${2:-status}" in
+                on)
+                    echo "Enabling Windows pod autostart (the winpodx tray entry + pod.auto_start):"
+                    echo "  the Windows VM boots at every login and HOLDS ITS RAM while it runs"
+                    echo "  (reversible: sudo zypper-auto-helper --app-worlds windows pod autostart off)"
+                    ;;
+                off)
+                    echo "Disabling Windows pod autostart (the tray entry + pod.auto_start off)."
+                    ;;
+            esac
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null
+            ;;
         refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh </dev/null; znh_win_install_stage_prune >/dev/null; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
-        *) log_error "pod actions: start|stop|status|wait-ready|autostart on|off|refresh"; return 1 ;;
+        *) log_error "pod actions: start|stop|status|wait-ready|preboot|autostart on|off|refresh"; return 1 ;;
     esac
     return $?
 }
@@ -67157,6 +67332,7 @@ run_app_command() {
             echo "  Install anything with: zypper-auto-helper app install <file.deb | file.apk | org.example.App | name>"
             echo "  Automation policy: ZNH_APP_WORLDS_AUTOMATION=${ZNH_APP_WORLDS_AUTOMATION:-guided} (assisted = the safe classes run silently; destructive + physical never)"
             echo "  Pre-warm: ${ZNH_APP_WORLDS_PREWARM:-off} (common = the deb image pulls in the background; first installs instant)"
+            echo "  Windows preboot: ${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off} (login = the Windows pod boots at login; drawer = boots when the App Worlds drawer opens — warm first click)"
             # v124 Phase 6: the PHYSICAL ACTIONS panel (only what a human can do).
             znh_app_worlds_physical_print
             if [ "${_su_el_rc}" -eq 0 ] && [ "${_su_ef_rc}" -eq 0 ]; then
@@ -82607,6 +82783,61 @@ _WIN_WORLD_CACHE = {"ts": 0.0, "data": None}
 _WIN_WORLD_LOCK = threading.Lock()
 _WIN_WORLD_TTL = 45.0
 
+# v122.30 (drawer mode): the fire-and-forget Windows pod preboot kick.
+# Rate-limited to one kick per 300s here (the helper re-checks the config
+# + every guard itself); detached + DEVNULL so the drawer data-cycle
+# NEVER blocks or breaks; result lands in the helper log (never notifies).
+_WIN_PREBOOT_LAST_KICK = 0.0
+
+
+def _windows_preboot_kick(log=None) -> None:
+    global _WIN_PREBOOT_LAST_KICK
+    try:
+        now = time.time()
+        if (now - _WIN_PREBOOT_LAST_KICK) < 300.0:
+            return
+        # v122.31: /etc/zypper-auto.conf is ROOT-only-readable — read the
+        # mode HERE (the API is root) and pass it to the child, so the
+        # user-context helper run honours the configured preboot mode.
+        mode = ""
+        try:
+            conf = str(os.environ.get("ZYPPER_AUTO_CONF", "") or "/etc/zypper-auto.conf")
+            with open(conf, "r", encoding="utf-8", errors="replace") as f:
+                for raw in f.read().splitlines():
+                    s = str(raw or "").strip()
+                    if s.startswith("ZNH_APP_WORLDS_WINDOWS_PREBOOT="):
+                        mode = s.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                        break
+        except Exception:
+            mode = ""
+        if mode not in ("login", "drawer"):
+            return
+        _WIN_PREBOOT_LAST_KICK = now
+        user = str(os.environ.get("DASH_API_USER", "") or "").strip()
+        base = [HELPER_BIN, "--app-worlds", "windows", "pod", "preboot"]
+        if os.geteuid() == 0 and user:
+            cmd = ["sudo", "-H", "-n", "-u", user, f"ZNH_APP_WORLDS_WINDOWS_PREBOOT={mode}"] + base
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        else:
+            child_env = dict(os.environ)
+            child_env["ZNH_APP_WORLDS_WINDOWS_PREBOOT"] = mode
+            subprocess.Popen(
+                base,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                env=child_env,
+            )
+    except Exception:
+        pass
+
 
 def _windows_world_status_cached(log=None) -> tuple[dict | None, int | None]:
     """Windows-world status via a single-flight TTL cache (v122.2)."""
@@ -90767,6 +90998,10 @@ class Handler(BaseHTTPRequestHandler):
         # drawer. The install/remove/check quick actions are allowlisted
         # separately (see _quick_action_table).
         if path == "/api/app-worlds/status":
+            # v122.30 (drawer mode): kick the guarded background pod
+            # preboot on the drawer data-cycle (fire-and-forget, rate-
+            # limited, never blocks this response).
+            _windows_preboot_kick(getattr(self.server, "_znh_log", None))
             rc, out = _run_cmd(
                 [HELPER_BIN, "--app-worlds", "status", "--json"],
                 timeout_s=25,
