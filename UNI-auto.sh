@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.40"
+ZNH_VERSION="122.43"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65532,17 +65532,51 @@ znh_windows_world_health() {
     _wwh_exit="${_wwh_state#*|}"
     _wwh_state="${_wwh_state%%|*}"
     case "${_wwh_state}" in
-        running|up) return 0 ;;
+        running|up)
+            # v122.42: a RUNNING pod clears any stale deliberate-stop marker
+            # (the marker is only meaningful while the pod is stopped; a
+            # stale one would wrongly suppress the always-warm start after
+            # a LATER GUI stop).
+            if [ "$(znh_app_worlds_state_read windows keep_stopped 2>/dev/null || true)" = "1" ]; then
+                znh_app_worlds_state_set windows keep_stopped "" >/dev/null 2>&1 || true
+            fi
+            return 0 ;;
     esac
     _wwh_verb="start"
     [ "${_wwh_state}" = "paused" ] && _wwh_verb="unpause" || true
     # not running — faulty under which contract?
     if [ "${_wwh_auto}" = "true" ]; then
         _wwh_why="auto_start is on but the pod is '${_wwh_state}' (the autostart contract: it should be running)"
+    elif [ "$(znh_app_worlds_state_read windows keep_stopped 2>/dev/null || true)" = "1" ]; then
+        # v122.43 (live-caught in the E2E): OUR OWN 'pod stop' verb set the
+        # marker — the deliberate stop is NEVER fought, whatever exit code
+        # the VM init recorded (podman stop SIGTERMs it: 143).
+        "${_wwh_say}" "[windows][heal] the pod is '${_wwh_state}' (exit ${_wwh_exit:-?}) — a deliberate 'pod stop' via this helper; left alone. ('pod start' resumes the warm keeping.)"
+        return 0
+    elif [ "${_wwh_exit}" = "143" ]; then
+        # v122.43 (live-caught): 143 = SIGTERM — the podman/winpodx STOP
+        # outcome, NOT a crash (the v122.22 'a deliberate stop exits 0'
+        # assumption was wrong for the dockur VM init: even the graceful
+        # ACPI stop lands as 143 — every stop was being 'crash-restarted').
+        # Treat it as a DELIBERATE stop.
+        if [ "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" = "login" ]; then
+            # v122.41 (the user's ask): with PREBOOT=login the user opted
+            # into ALWAYS-WARM — a stopped pod is started again (the same
+            # contract as the enabled bridge boxes), so a mid-session
+            # winpodx GUI reconfigure that leaves the pod stopped heals
+            # within one cycle.
+            _wwh_why="PREBOOT=login (the always-warm opt-in): the pod was stopped (SIGTERM/143) but the standard keeps it warm"
+        else
+            "${_wwh_say}" "[windows][heal] the pod was stopped (exit 143 = the SIGTERM stop outcome, not a crash) — left alone."
+            return 0
+        fi
     elif [ -n "${_wwh_exit}" ] && [ "${_wwh_exit}" != "0" ]; then
-        _wwh_why="the pod crashed (exit ${_wwh_exit}) — not a deliberate clean stop"
+        _wwh_why="the pod crashed (exit ${_wwh_exit}) — not a deliberate stop"
+    elif [ "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" = "login" ]; then
+        # v122.41: the exit-0 clean stop + the always-warm opt-in.
+        _wwh_why="PREBOOT=login (the always-warm opt-in): the pod was cleanly stopped but the standard keeps it warm"
     else
-        "${_wwh_say}" "[windows][heal] the pod is '${_wwh_state}' (clean stop, auto_start off) — the user's on-demand pod; left alone."
+        "${_wwh_say}" "[windows][heal] the pod is '${_wwh_state}' (clean stop${ZNH_APP_WORLDS_WINDOWS_PREBOOT:+, preboot=${ZNH_APP_WORLDS_WINDOWS_PREBOOT}}) — left alone (a deliberate 'pod stop' via this helper is never fought)."
         return 0
     fi
     if znh_app_worlds_fixture_mode; then
@@ -65552,6 +65586,8 @@ znh_windows_world_health() {
     if env LC_ALL=C timeout 60 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman "${_wwh_verb}" winpodx-windows >/dev/null 2>&1; then
         ZNH_WINDOWS_POD_FIXED=1
         log_success "[windows][heal] FAULTY pod '${_wwh_verb}'-ed (podman ${_wwh_verb}; ${_wwh_why}) — a crashed unattended install resumes where it left off."
+        # v122.41: arm the session warm-up (the ready-notification).
+        znh_windows_session_warmup
     else
         log_warn "[windows][heal] the pod is faulty (${_wwh_why}) but 'podman ${_wwh_verb}' failed — run: sudo zypper-auto-helper --app-worlds windows doctor"
     fi
@@ -65607,9 +65643,106 @@ znh_windows_preboot_nudge() {
     log_info "[windows][preboot] booting the stopped Windows pod in the background (preboot=${ZNH_APP_WORLDS_WINDOWS_PREBOOT}) — the session warms while you work; no image pull, no provisioning."
     if env LC_ALL=C timeout 240 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} nice -n 19 "${_wpb_cmd}" pod start >/dev/null 2>&1 </dev/null; then
         log_info "[windows][preboot] pod start issued — the Windows session is warming (a RemoteApp clicked a minute later lands warm)."
+        # v122.41: arm the session warm-up (the ready-notification).
+        znh_windows_session_warmup
     else
         log_debug "[windows][preboot] pod start did not complete (busy/off?) — harmless; the next nudge retries."
     fi
+    return 0
+}
+
+znh_windows_session_warmup() {
+    # v122.41 (the user's ask): the post-start session WARM-UP — a DETACHED,
+    # bounded background poller that watches the guest session (via the
+    # agent, the same LogonUI/explorer check winpodx's own launcher uses)
+    # until it is READY, then fires ONE 'Windows is ready' desktop
+    # notification. This hides the one-time 45-60s cold cost: you see the
+    # VM warming and get a 'ready' ping instead of a frozen first window.
+    # GUARDS: one poller at a time (a 300s state gate — the preboot_ts
+    # pattern); the agent unreachable for the whole 300s window = a silent
+    # give-up (the next launch pays the wait as before — honest, never an
+    # error). The child must SURVIVE the exiting 1-minute heal service —
+    # a KillMode=process drop-in on zypper-auto-app-heal.service lets the
+    # deliberate background child outlive the oneshot main process.
+    local _wwu_py _wwu_now _wwu_last _wwu_drop
+    _wwu_py="$(znh_windows_remoteapp_python)"
+    [ -n "${_wwu_py}" ] || return 0
+    _wwu_now="$(date +%s)"
+    _wwu_last="$(znh_app_worlds_state_read windows warmup_ts 2>/dev/null || true)"
+    if [ -n "${_wwu_last}" ] && [ $((_wwu_now - _wwu_last)) -lt 300 ] 2>/dev/null; then
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][warmup][fixture] would poll the guest session and notify when ready."
+        return 0
+    fi
+    # the KillMode drop-in (once; root; the unit writer is
+    # existence-gated so the drop-in is the additive, rewrite-safe way).
+    if [ "$(id -u)" -eq 0 ] 2>/dev/null; then
+        _wwu_drop="/etc/systemd/system/zypper-auto-app-heal.service.d"
+        if [ ! -f "${_wwu_drop}/killmode.conf" ]; then
+            mkdir -p "${_wwu_drop}" 2>/dev/null || true
+            printf '[Service]\nKillMode=process\n' >"${_wwu_drop}/killmode.conf" 2>/dev/null || true
+            execute_guarded "systemd daemon-reload (warmup KillMode drop-in)" systemctl daemon-reload || true
+        fi
+    fi
+    znh_app_worlds_state_set windows warmup_ts "${_wwu_now}" >/dev/null 2>&1 || true
+    log_info "[windows][warmup] watching the Windows session in the background (up to 5 min) — one 'ready' notification when launches land warm."
+    # DETACHED + bounded: ONE python process polls the agent in-process
+    # (max 300s); the wrapper notifies + logs on READY. The subshell
+    # inherits every helper function (the notify is session-aware).
+    (
+        _wwu_runner=()
+        if [ "$(id -u)" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
+            _wwu_runner=(sudo -H -u "${SUDO_USER}" --)
+        fi
+        _wwu_out="$(timeout 330 ${_wwu_runner[@]+"${_wwu_runner[@]}"} "${_wwu_py}" -c '
+import time, sys
+from winpodx.core.config import Config
+from winpodx.core.agent import AgentClient
+ps = ("if (Get-Process LogonUI -ErrorAction SilentlyContinue) { \x27NOTREADY\x27 } "
+      "elseif (Get-Process explorer -ErrorAction SilentlyContinue) { \x27READY\x27 } "
+      "else { \x27NOTREADY\x27 }")
+c = AgentClient(Config.load())
+deadline = time.time() + 300
+while time.time() < deadline:
+    try:
+        r = c.exec(ps, timeout=20)
+        if "READY" in (r.stdout or ""):
+            print("WARM-READY")
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(10)
+print("WARM-TIMEOUT")
+' </dev/null 2>/dev/null || true)"
+        if printf '%s' "${_wwu_out}" | grep -q "WARM-READY"; then
+            log_info "[windows][warmup] the Windows session is READY — launches land warm."
+            znh_notify_desktop "Windows is ready" "The Windows session is warm — app launches are instant now." normal >/dev/null 2>&1 || true
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    return 0
+}
+
+znh_windows_stderr_guard() {
+    # v122.41 (the user's ask): the winpodx per-app .stderr logs (tmpfs,
+    # /run/user/<uid>/winpodx/) grow unbounded during long sessions (the
+    # per-second TODO warnings alone bloat megabytes); keep the last 1MB
+    # of any file over 5MB. Cheap on the happy path (a stat per file);
+    # the write preserves the file's owner (write to the existing inode).
+    local _wsg_f _wsg_sz _wsg_dir
+    _wsg_dir="/run/user/$(id -u "${SUDO_USER:-${USER:-}}" 2>/dev/null || echo 0)/winpodx"
+    [ -d "${_wsg_dir}" ] || return 0
+    for _wsg_f in "${_wsg_dir}"/*.stderr; do
+        [ -f "${_wsg_f}" ] || continue
+        _wsg_sz="$(stat -c %s "${_wsg_f}" 2>/dev/null || printf '%s' 0)"
+        [ "${_wsg_sz}" -gt 5242880 ] 2>/dev/null || continue
+        if tail -c 1048576 "${_wsg_f}" >"${_wsg_f}.znh-trim" 2>/dev/null; then
+            cat "${_wsg_f}.znh-trim" >"${_wsg_f}" 2>/dev/null || true
+            rm -f "${_wsg_f}.znh-trim" 2>/dev/null || true
+            log_info "[windows] trimmed the oversized winpodx log $(basename "${_wsg_f}") to its last 1MB (was $((_wsg_sz / 1048576))MB)."
+        fi
+    done
     return 0
 }
 
@@ -66258,9 +66391,30 @@ znh_windows_apply_desktop_ergonomics() {
         [ -z "${ZNH_AW_HEAL_TIMER:-}" ] && log_info "[windows] fastlaunch drift: the pod booted at ${_ewe_pstart} but the standard was applied at ${_ewe_flpod:-never} — re-verifying (a winpodx GUI reconfigure / recreate resets the guest; this is the smart reapply)." || true
     fi
     if [ "${_ewe_fldrift}" -eq 1 ]; then
-        local _ewl_py="" _ewl_out=""
+        local _ewl_py="" _ewl_read="" _ewl_out="" _ewl_cur=""
         _ewl_py="$(znh_windows_remoteapp_python)"
         if [ -n "${_ewl_py}" ]; then
+            # v122.41 (the user's ask): READ before WRITE — honest drift
+            # reporting ('was Xms' in the notification) and NO needless
+            # agent write when the value survived (a plain pod restart
+            # keeps the registry — only a recreate re-runs the
+            # provisioner and resets it).
+            _ewl_read="$(timeout 60 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewl_py}" -c '
+from winpodx.core.config import Config
+from winpodx.core.agent import AgentClient
+ps = ("$ws=\x27HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\x27;"
+      "(Get-ItemProperty -Path $ws -Name MaxDisconnectionTime).MaxDisconnectionTime")
+r = AgentClient(Config.load()).exec(ps, timeout=45)
+print("MAXDISC=" + (r.stdout or "").strip())
+' </dev/null 2>/dev/null || true)"
+            _ewl_cur="$(printf '%s' "${_ewl_read}" | sed -n 's/^MAXDISC=//p' | head -n1)"
+            if [ "${_ewl_cur}" = "0" ]; then
+                # the reconfigure did NOT reset it (a plain restart) —
+                # markers only; no notification (nothing was broken).
+                znh_app_worlds_state_set windows fastlaunch 28 >/dev/null 2>&1 || true
+                znh_app_worlds_state_set windows fastlaunch_pod "${_ewe_pstart}" >/dev/null 2>&1 || true
+                "${_ewe_say}" "[windows] fastlaunch drift verified: the guest value survived the pod restart (already 0) — markers refreshed, nothing to re-apply."
+            else
             _ewl_out="$(timeout 60 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewl_py}" -c '
 from winpodx.core.config import Config
 from winpodx.core.agent import AgentClient
@@ -66277,9 +66431,13 @@ print((r.stdout or "").strip())
                 ZNH_WINDOWS_FASTLAUNCH=1
                 znh_app_worlds_state_set windows fastlaunch 28 >/dev/null 2>&1 || true
                 znh_app_worlds_state_set windows fastlaunch_pod "${_ewe_pstart}" >/dev/null 2>&1 || true
-                log_success "[windows] fast-relaunch standard applied (pod boot ${_ewe_pstart}): the Windows session stays warm after the last RemoteApp closes (guest MaxDisconnectionTime → never) — launches attach instantly instead of the 60-90s cold autologon + 45s wait. The standard re-verifies itself after every winpodx reconfigure/recreate."
+                log_success "[windows] fast-relaunch standard re-applied (pod boot ${_ewe_pstart}): the Windows session stays warm after the last RemoteApp closes (guest MaxDisconnectionTime ${_ewl_cur:-30000}ms → never) — launches attach instantly instead of the 60-90s cold autologon + 45s wait."
+                # v122.41 (the user's ask): the DRIFT notification — the
+                # user is TOLD a winpodx reconfigure was detected + fixed.
+                znh_notify_desktop "Windows config drift fixed" "winpodx reconfigured the Windows VM — the warm-session standard was re-applied (MaxDisconnectionTime ${_ewl_cur:-30000}ms → never); launches stay instant." normal >/dev/null 2>&1 || true
             else
-                log_warn "[windows] could not apply the fast-relaunch standard (agent unreachable — normal while the VM is off or mid-install; guest replied: ${_ewl_out:-nothing}); retried on the next cycle."
+                log_warn "[windows] could not re-apply the fast-relaunch standard (agent unreachable — normal while the VM is off or mid-install; guest replied: ${_ewl_out:-nothing}); retried on the next cycle."
+            fi
             fi
         fi
     fi
@@ -67006,8 +67164,26 @@ znh_app_worlds_windows_pod() {
             if [ "${1:-status}" = "start" ]; then
                 znh_windows_ensure_rdp_user
                 znh_windows_apply_desktop_ergonomics
+                # v122.41: a manual start CLEARS the deliberate-stop marker
+                # (the always-warm health may keep it running again).
+                znh_app_worlds_state_set windows keep_stopped "" >/dev/null 2>&1 || true
             fi
-            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" "${2:-}" </dev/null
+            # v122.42 (live-caught): the old "${2:-}" passed an EMPTY-STRING
+            # positional when no second arg was given — 'winpodx pod stop ""'
+            # dies with 'unrecognized arguments' (the stop never ran).
+            # ${2:+…} passes the arg ONLY when set.
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" pod "${1:-status}" ${2:+"${2}"} </dev/null
+            if [ "${1:-status}" = "start" ]; then
+                # v122.41: arm the session warm-up (the ready-notification).
+                znh_windows_session_warmup
+            fi
+            if [ "${1:-status}" = "stop" ]; then
+                # v122.41: mark the DELIBERATE stop so the always-warm
+                # health (PREBOOT=login) does not restart it within a
+                # minute; the next 'pod start' (or a recreate) clears it.
+                znh_app_worlds_state_set windows keep_stopped 1 >/dev/null 2>&1 || true
+                log_info "[windows] deliberate stop recorded — the always-warm health (PREBOOT=login) will not restart it; 'pod start' resumes the warm keeping."
+            fi
             ;;
         preboot)
             # v122.30: the guarded background boot (warm-on-first-click;
