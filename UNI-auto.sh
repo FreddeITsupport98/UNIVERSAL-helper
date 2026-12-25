@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.38"
+ZNH_VERSION="122.39"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65755,7 +65755,14 @@ znh_windows_apply_desktop_ergonomics() {
     #      live X11 capture (fresh pod, the 3.35.0 client) proved the RAIL
     #      window resize-CAPABLE (allowed actions + size hints) but MWM
     #      DECOR_NONE: no local frame, no edges to grab. See the step-3
-    #      block.
+    #      block. v122.39 completes the ALWAYS-WAYLAND standard (the
+    #      user's order: 'always run wayland, leave x11 alone'): step 3b
+    #      keeps rdp.multimon off the X11-only 'off' workaround (it
+    #      hard-disables the SDL3 client for RemoteApp) and step 3c
+    #      VERIFIES the SDL3 client live (winpodx's own RAIL probe) with
+    #      the honest X11-fallback reason whenever the standard does not
+    #      hold. The X11 client is never touched or removed — it stays
+    #      the fallback + the full-desktop client.
     #   4) The FAST-RELAUNCH standard (v122.28): the guest's
     #      MaxDisconnectionTime 30s → never (a warm session after the last
     #      RemoteApp closes — the next launch attaches instantly instead of
@@ -65775,16 +65782,18 @@ znh_windows_apply_desktop_ergonomics() {
     ZNH_WINDOWS_KWIN_SET=0
     ZNH_WINDOWS_CLIENT_LEVER=0
     ZNH_WINDOWS_FASTLAUNCH=0
+    # v122.39 (the always-wayland round): the multimon lever reports too.
+    ZNH_WINDOWS_MULTIMON_LEVER=0
     # v122.22: in the 1-minute timer mode (run_app_heal_only sets
     # ZNH_AW_HEAL_TIMER=1) the pure informational lines drop to debug — a
     # keep-alive must not spam the log every 60s when all is the standard.
     local _ewe_say=log_info
     [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _ewe_say=log_debug || true
-    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags _ewe_fsrc _ewe_ast _ewe_uhome _ewe_uunit _ewe_uid
+    local _ewe_cmd _ewe_user _ewe_cur _ewe_rt _ewe_toml _ewe_flags _ewe_fsrc _ewe_ast _ewe_uhome _ewe_uunit _ewe_uid _ewe_mm _ewe_genv _ewe_wl _ewe_rtd _ewe_sock _ewe_sdl _ewe_home2 _ewe_gen2 _ewe_cand _ewe_n2 _ewe_out _ewe_ver _ewe_maj2 _ewe_rest2 _ewe_min2 _ewe_pat2 _ewe_vnum _ewe_why
     _ewe_cmd="$(znh_app_worlds_winpodx_cmd)"
     [ -n "${_ewe_cmd}" ] || return 0
     if znh_app_worlds_fixture_mode; then
-        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + EMPTY per-mode rdp.extra_flags + winpodx's default wayland RemoteApp client)."
+        log_info "[windows][fixture] would apply the RemoteApp ergonomics standard (KWin large borders + EMPTY per-mode rdp.extra_flags + winpodx's default wayland RemoteApp client + rdp.multimon span + the live SDL3 wayland-client verdict)."
         return 0
     fi
     # USER-surface (kwinrc + the winpodx config live in the desktop user's
@@ -65865,6 +65874,9 @@ znh_windows_apply_desktop_ergonomics() {
                 ZNH_WINDOWS_CLIENT_LEVER=1
                 znh_app_worlds_state_set windows freerdp_lever 27 >/dev/null 2>&1 || true
                 log_success "[windows] RemoteApp ergonomics: rdp.freerdp_source ${_ewe_fsrc} → auto (the v122.27 standard — the user's 'default to wayland' decision; winpodx's own default picks the SDL3/Wayland RemoteApp client on Wayland sessions). Override anytime: winpodx config set rdp.freerdp_source native|flatpak."
+                # v122.39: the effective value is auto now — the step-3c
+                # verdict must not report the stale pre-migration value.
+                _ewe_fsrc="auto"
             else
                 log_warn "[windows] could not set rdp.freerdp_source=auto — run: winpodx config set rdp.freerdp_source auto (the wayland-default standard)."
             fi
@@ -65875,6 +65887,144 @@ znh_windows_apply_desktop_ergonomics() {
         "${_ewe_say}" "[windows] rdp.freerdp_source is auto — the standard (winpodx picks the SDL3/Wayland RemoteApp client on Wayland sessions)."
     else
         "${_ewe_say}" "[windows] rdp.freerdp_source is a custom value (${_ewe_fsrc}) — kept."
+    fi
+    # 3b) rdp.multimon — v122.39 (the user's ask: 'always run wayland —
+    #     leave x11 alone'): winpodx only considers the native-Wayland
+    #     SDL3 client for RemoteApp when multimon != "off"
+    #     (_select_launch_client passes remoteapp = is_remoteapp AND
+    #     monitor_mode != "off" — verified in the 0.13.0 source), so a
+    #     legacy multimon="off" — the old /span+/app multi-monitor
+    #     workaround, an X11-CLIENT-ONLY bug (the SDL path never passes
+    #     /span; it uses per-monitor geometry) — silently forces EVERY
+    #     RemoteApp window onto xfreerdp under XWayland even on a
+    #     Wayland session with a perfect SDL3 client (exactly this host).
+    #     The standard is winpodx's own default "span"; "off" migrates
+    #     back ONCE (state-gated, the freerdp_lever-27 pattern); a
+    #     user-set value afterwards is never fought. Read from the toml
+    #     DIRECTLY (fast, never the hangy CLI).
+    _ewe_mm=""
+    [ -f "${_ewe_toml}" ] && _ewe_mm="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*multimon[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^multimon=/,""); gsub(/"/,""); print; exit}' "${_ewe_toml}" 2>/dev/null || true)"
+    if [ "${_ewe_mm}" = "off" ]; then
+        if [ "$(znh_app_worlds_state_read windows multimon_lever 2>/dev/null || true)" != "39" ]; then
+            # the X11-era workaround — migrate back to the wayland
+            # standard, one-shot.
+            if timeout 30 ${_ewe_runner[@]+"${_ewe_runner[@]}"} "${_ewe_cmd}" config set rdp.multimon span >/dev/null 2>&1 </dev/null; then
+                ZNH_WINDOWS_MULTIMON_LEVER=1
+                _ewe_mm="span"
+                znh_app_worlds_state_set windows multimon_lever 39 >/dev/null 2>&1 || true
+                log_success "[windows] RemoteApp ergonomics: rdp.multimon 'off' → 'span' — 'off' disables winpodx's native-Wayland SDL3 RemoteApp client (it was the X11-client /span workaround; the SDL path uses per-monitor geometry instead), so every app window ran xfreerdp under XWayland even on this Wayland session. RemoteApp now stays native Wayland. Override anytime: winpodx config set rdp.multimon off (returns RemoteApp to the X11 client)."
+            else
+                log_warn "[windows] could not set rdp.multimon=span — run: winpodx config set rdp.multimon span (without it RemoteApp falls back to the X11 client)."
+            fi
+        else
+            "${_ewe_say}" "[windows] rdp.multimon is off — kept (a user choice; the wayland standard is span)."
+        fi
+    elif [ -z "${_ewe_mm}" ]; then
+        "${_ewe_say}" "[windows] rdp.multimon is unset — winpodx's default span behavior (the SDL3 client stays eligible for RemoteApp)."
+    elif [ "${_ewe_mm}" = "span" ]; then
+        "${_ewe_say}" "[windows] rdp.multimon is span — the wayland standard (the SDL3 client stays eligible for RemoteApp)."
+    else
+        "${_ewe_say}" "[windows] rdp.multimon is a custom value (${_ewe_mm}) — kept."
+    fi
+    # 3c) THE WAYLAND CLIENT VERDICT (v122.39 — the honest check that the
+    #     always-wayland standard actually HOLDS): replicate winpodx's own
+    #     _find_wayland_sdl probe on the desktop session's live Wayland
+    #     socket — run the newest SDL client's /buildconfig with
+    #     SDL_VIDEODRIVER=wayland (as the DESKTOP USER when root-dispatched
+    #     — the exact launch conditions) and verify every upstream gate
+    #     (rc=0, version >= 3.33.1, WITH_CLIENT_SDL3=ON, WITH_WAYLAND=ON,
+    #     and no SDL2 build under a non-sdl3-freerdp name). Skipped in the
+    #     1-minute keep-alive mode (a bounded subprocess every 60s is
+    #     waste); a failing verdict WARNS with the exact reason + the fix —
+    #     the X11 fallback is never silent.
+    if [ -z "${ZNH_AW_HEAL_TIMER:-}" ]; then
+        _ewe_wl="${WAYLAND_DISPLAY:-}"
+        _ewe_rtd="${XDG_RUNTIME_DIR:-}"
+        if [ -z "${_ewe_wl}" ]; then
+            # a root-dispatched run has no session env — resolve the
+            # DESKTOP user's (the graphical-env prefix a root launch gets).
+            _ewe_genv="$(znh_windows_graphical_env)"
+            _ewe_wl="$(printf '%s' "${_ewe_genv}" | tr ' ' '\n' | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n1)"
+            _ewe_rtd="$(printf '%s' "${_ewe_genv}" | tr ' ' '\n' | sed -n 's/^XDG_RUNTIME_DIR=//p' | head -n1)"
+        fi
+        if [ -z "${_ewe_rtd}" ]; then
+            _ewe_rtd="/run/user/$(id -u "${_ewe_user:-${USER:-}}" 2>/dev/null || echo 0)"
+        fi
+        if [ -n "${_ewe_wl}" ] && [ "${SDL_VIDEODRIVER:-}" != "" ] && [ "${SDL_VIDEODRIVER:-}" != "wayland" ]; then
+            "${_ewe_say}" "[windows] RemoteApp client verdict: the X11 client — SDL_VIDEODRIVER=${SDL_VIDEODRIVER} blocks the SDL3 Wayland client this session (unset it for native Wayland)."
+        elif [ -z "${_ewe_wl}" ]; then
+            "${_ewe_say}" "[windows] RemoteApp client verdict: the X11 client (no live Wayland display — X11 or headless session; the always-wayland standard applies on Wayland sessions. The full Windows desktop always uses the X11 client by upstream winpodx policy)."
+        elif [ "${_ewe_fsrc}" = "native" ] || [ "${_ewe_fsrc}" = "flatpak" ]; then
+            "${_ewe_say}" "[windows] RemoteApp client verdict: the X11 client (rdp.freerdp_source=${_ewe_fsrc} pins it; the wayland standard is auto — winpodx config set rdp.freerdp_source auto)."
+        elif [ "${_ewe_mm}" = "off" ]; then
+            "${_ewe_say}" "[windows] RemoteApp client verdict: the X11 client (rdp.multimon=off disables the SDL3 Wayland client; the wayland standard is span)."
+        else
+            # the SDL client winpodx would pick: its managed venv client
+            # first (both installer generations), then the PATH names.
+            _ewe_sdl=""
+            for _ewe_home2 in "${SUDO_USER_HOME:-}" "${HOME:-}"; do
+                [ -n "${_ewe_home2}" ] || continue
+                for _ewe_gen2 in winpodx winpods; do
+                    _ewe_cand="${_ewe_home2}/.local/bin/${_ewe_gen2}-app/.venv/share/winpodx/freerdp/bin/sdl3-freerdp"
+                    if [ -x "${_ewe_cand}" ]; then
+                        _ewe_sdl="${_ewe_cand}"
+                        break
+                    fi
+                done
+                if [ -n "${_ewe_sdl}" ]; then
+                    break
+                fi
+            done
+            if [ -z "${_ewe_sdl}" ]; then
+                for _ewe_n2 in sdl3-freerdp sdl-freerdp3 sdl-freerdp; do
+                    if command -v "${_ewe_n2}" >/dev/null 2>&1; then
+                        _ewe_sdl="$(command -v "${_ewe_n2}")"
+                        break
+                    fi
+                done
+            fi
+            case "${_ewe_wl}" in
+                /*) _ewe_sock="${_ewe_wl}" ;;
+                *) _ewe_sock="${_ewe_rtd}/${_ewe_wl}" ;;
+            esac
+            if [ -z "${_ewe_sdl}" ]; then
+                log_warn "[windows] RemoteApp client verdict: X11 FALLBACK — no SDL3 FreeRDP client found (probed sdl3-freerdp / sdl-freerdp3 / sdl-freerdp on PATH + winpodx's managed venv client); RemoteApp runs xfreerdp under XWayland on this Wayland session. Fix: a freerdp package that ships the SDL3 client (Fedora: sudo dnf install freerdp — ships sdl-freerdp) or the winpodx installer."
+            elif [ ! -S "${_ewe_sock}" ]; then
+                log_warn "[windows] RemoteApp client verdict: X11 FALLBACK — the Wayland socket ${_ewe_sock} is not live; RemoteApp runs the X11 client this session."
+            else
+                _ewe_out="$(${_ewe_runner[@]+"${_ewe_runner[@]}"} env SDL_VIDEODRIVER=wayland WAYLAND_DISPLAY="${_ewe_sock}" XDG_RUNTIME_DIR="${_ewe_rtd}" LC_ALL=C timeout 6 "${_ewe_sdl}" /buildconfig </dev/null 2>/dev/null || true)"
+                _ewe_ver="$(printf '%s' "${_ewe_out}" | sed -nE 's/.*FreeRDP version( \[[^]]*\])? ([0-9]+)\.([0-9]+)(\.([0-9]+))?.*/\2.\3.\5/p' | head -n1)"
+                _ewe_ver="${_ewe_ver%.}"
+                _ewe_vnum=0
+                if [ -n "${_ewe_ver}" ]; then
+                    _ewe_maj2="${_ewe_ver%%.*}"
+                    _ewe_rest2="${_ewe_ver#*.}"
+                    _ewe_min2="${_ewe_rest2%%.*}"
+                    _ewe_pat2="${_ewe_rest2#*.}"
+                    if [ "${_ewe_pat2}" = "${_ewe_rest2}" ]; then
+                        _ewe_pat2=0
+                    fi
+                    _ewe_vnum=$(( _ewe_maj2 * 1000000 + _ewe_min2 * 1000 + _ewe_pat2 ))
+                fi
+                _ewe_why=""
+                if [ -z "${_ewe_ver}" ]; then
+                    _ewe_why="did not answer /buildconfig on the Wayland display (its SDL/Wayland backend failed to initialize)"
+                elif [ "${_ewe_vnum}" -lt 3033001 ]; then
+                    _ewe_why="FreeRDP ${_ewe_ver} is older than the 3.33.1 SDL RemoteApp floor"
+                elif ! printf ' %s ' "${_ewe_out}" | grep -q ' WITH_CLIENT_SDL3=ON '; then
+                    _ewe_why="it is not an SDL3 build (WITH_CLIENT_SDL3=ON missing from /buildconfig)"
+                elif ! printf ' %s ' "${_ewe_out}" | grep -q ' WITH_WAYLAND=ON '; then
+                    _ewe_why="it was built without Wayland support (WITH_WAYLAND=ON missing)"
+                elif [ "$(basename "${_ewe_sdl}")" != "sdl3-freerdp" ] && printf ' %s ' "${_ewe_out}" | grep -q ' WITH_CLIENT_SDL2=ON '; then
+                    _ewe_why="it is the legacy SDL2 build (WITH_CLIENT_SDL2=ON)"
+                fi
+                if [ -n "${_ewe_why}" ]; then
+                    log_warn "[windows] RemoteApp client verdict: X11 FALLBACK — ${_ewe_sdl} ${_ewe_why}; winpodx runs RemoteApp via xfreerdp under XWayland on this Wayland session. Fix: a FreeRDP >= 3.33.1 SDL3 client (Fedora: sudo dnf install freerdp) or winpodx's managed client."
+                else
+                    log_success "[windows] RemoteApp client verdict: NATIVE WAYLAND — ${_ewe_sdl} ${_ewe_ver} passed winpodx's SDL3 RAIL probe on ${_ewe_sock} (WITH_CLIENT_SDL3=ON + WITH_WAYLAND=ON, no SDL2); with rdp.freerdp_source=auto + rdp.multimon=${_ewe_mm:-span} every RemoteApp window runs Wayland-native — no XWayland. (The full Windows desktop stays on the X11 client by upstream winpodx policy.)"
+                fi
+            fi
+        fi
     fi
     # 4) The FAST-RELAUNCH standard (v122.28, the user's ask): winpodx's
     #    provisioner sets the guest MaxDisconnectionTime=30000 — the Windows
@@ -66052,7 +66202,11 @@ znh_app_worlds_windows_caps() {
     env LC_ALL=C lscpu 2>/dev/null | grep -qiE 'virtualization.*(vt-x|amd-v)' && ZNH_AW_WIN_VIRT=1
     command -v podman >/dev/null 2>&1 && ZNH_AW_WIN_PODMAN=1
     { command -v podman-compose >/dev/null 2>&1 || podman compose version >/dev/null 2>&1; } && ZNH_AW_WIN_COMPOSE=1
-    { command -v xfreerdp >/dev/null 2>&1 || command -v xfreerdp3 >/dev/null 2>&1 || command -v wlfreerdp >/dev/null 2>&1; } && ZNH_AW_WIN_FREERDP=1
+    # v122.39: the SDL clients count too — an SDL-only install still
+    # satisfies winpodx (its native probe accepts sdl-freerdp; SDL is the
+    # RemoteApp client on Wayland).
+    { command -v xfreerdp >/dev/null 2>&1 || command -v xfreerdp3 >/dev/null 2>&1 || command -v wlfreerdp >/dev/null 2>&1 \
+        || command -v sdl3-freerdp >/dev/null 2>&1 || command -v sdl-freerdp3 >/dev/null 2>&1 || command -v sdl-freerdp >/dev/null 2>&1; } && ZNH_AW_WIN_FREERDP=1
     [ -n "$(znh_app_worlds_winpodx_cmd)" ] && ZNH_AW_WIN_WINPODX=1
     return 0
 }
@@ -66201,6 +66355,15 @@ znh_app_worlds_ensure_engine_windows() {
         "") : ;;
         *) log_warn "[windows] FreeRDP < 3 or unknown (${_ew_fv}) — RemoteApp windows need FreeRDP 3.x." ;;
     esac
+    # v122.39 (the always-wayland standard): an SDL3 client must exist or
+    # RemoteApp silently degrades to the X11 client on Wayland hosts —
+    # check + honest warn (never an install force: the distro freerdp
+    # package ships it on Fedora; winpodx's installer can install it too).
+    if ! command -v sdl3-freerdp >/dev/null 2>&1 \
+       && ! command -v sdl-freerdp3 >/dev/null 2>&1 \
+       && ! command -v sdl-freerdp >/dev/null 2>&1; then
+        log_warn "[windows] no SDL3 FreeRDP client found (sdl3-freerdp / sdl-freerdp3 / sdl-freerdp) — on a Wayland session RemoteApp windows would fall back to the X11 client (xfreerdp under XWayland). Fedora's 'freerdp' package ships sdl-freerdp; the winpodx installer can also install the SDL3 client."
+    fi
     # FORCE the Podman backend (config exists or not — set after setup too).
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_winpodx_cmd)" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
@@ -66258,11 +66421,12 @@ znh_app_worlds_winpodx_install_script() {
 
 znh_app_worlds_windows_status() {
     # Args: <json 0|1> — read-only: engine caps + pod state + app count.
-    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_rdp_pass _ews_auto _ews_stats _ews_cpu _ews_mem
+    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_rdp_pass _ews_auto _ews_stats _ews_cpu _ews_mem _ews_fsrc _ews_mm _ews_sdl _ews_n2 _ews_sess _ews_client
     znh_app_worlds_windows_caps
     _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
     _ews_pod="(winpodx not installed)"
     _ews_apps=""
+    _ews_fsrc=""; _ews_mm=""; _ews_sdl=""; _ews_sess="unknown"; _ews_client="unknown (winpodx not installed)"
     if [ -n "${_ews_cmd}" ]; then
         znh_app_worlds_user_cmd
         # v122.4 (the live-caught rc=124 doctor job): the winpodx CLI hangs
@@ -66293,11 +66457,57 @@ znh_app_worlds_windows_status() {
             _ews_auto="$(awk '/^[[:space:]]*autostart[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^autostart=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
         fi
         [ -n "${_ews_auto}" ] || _ews_auto="unknown"
+        # v122.39: the client-choice keys (the RemoteApp verdict below).
+        if [ -f "${_ews_toml}" ]; then
+            _ews_fsrc="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*freerdp_source[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^freerdp_source=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            _ews_mm="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*multimon[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^multimon=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+        fi
         if command -v podman >/dev/null 2>&1 \
            && env LC_ALL=C timeout 8 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
             _ews_stats="$(env LC_ALL=C timeout 12 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman stats --no-stream --format '{{.CPU}}|{{.MemUsage}}' winpodx-windows 2>/dev/null | head -n1 || true)"
             _ews_cpu="${_ews_stats%%|*}"
             case "${_ews_stats}" in *'|'*) _ews_mem="${_ews_stats#*|}" ;; esac
+        fi
+    fi
+    # v122.39: the honest RemoteApp-client verdict (config-only + cheap —
+    # no subprocess): mirrors winpodx's _select_launch_client decision —
+    # freerdp_source=auto + multimon!=off + an SDL3 client + a Wayland
+    # session => the native SDL3/Wayland client for every app window;
+    # anything else => the X11 client (xfreerdp under XWayland). The full
+    # Windows desktop always uses the X11 client by upstream policy.
+    if [ -n "${_ews_cmd}" ]; then
+        _ews_sdl=""
+        for _ews_n2 in sdl3-freerdp sdl-freerdp3 sdl-freerdp; do
+            if command -v "${_ews_n2}" >/dev/null 2>&1; then
+                _ews_sdl="${_ews_n2}"
+                break
+            fi
+        done
+        case "${XDG_SESSION_TYPE:-}" in
+            wayland) _ews_sess="wayland" ;;
+            x11) _ews_sess="x11" ;;
+            *)
+                if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+                    _ews_sess="wayland"
+                else
+                    _ews_sess="unknown"
+                fi
+                ;;
+        esac
+        if [ "${_ews_sess}" = "x11" ]; then
+            _ews_client="x11 client (X11 session)"
+        elif [ -z "${_ews_fsrc}" ] || [ "${_ews_fsrc}" = "auto" ]; then
+            if [ "${_ews_mm}" = "off" ]; then
+                _ews_client="x11 client (rdp.multimon=off disables the SDL3 Wayland client)"
+            elif [ -z "${_ews_sdl}" ]; then
+                _ews_client="x11 client (no SDL3 FreeRDP client installed)"
+            elif [ "${_ews_sess}" = "wayland" ]; then
+                _ews_client="wayland-native SDL3 (${_ews_sdl})"
+            else
+                _ews_client="wayland-native SDL3 eligible (${_ews_sdl}; session not probed from this context)"
+            fi
+        else
+            _ews_client="x11 client (rdp.freerdp_source=${_ews_fsrc})"
         fi
     fi
     _ews_n="$(printf '%s\n' "${_ews_apps}" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
@@ -66308,7 +66518,7 @@ znh_app_worlds_windows_status() {
         # hand-built JSON unparseable (json.loads fails -> the endpoint
         # 502s with 'windows status failed'). Tabs/newlines are flattened
         # to spaces above (raw control chars are invalid in JSON strings).
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s"}\n' \
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s","rdp_client":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
@@ -66320,7 +66530,8 @@ znh_app_worlds_windows_status() {
             "$([ -n "${_ews_rdp_pass}" ] && printf true || printf false)" \
             "$(printf '%s' "${_ews_auto}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_cpu}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+            "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_client}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         return 0
     fi
     echo ""
@@ -66329,6 +66540,7 @@ znh_app_worlds_windows_status() {
     echo "  KVM: $([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'NO (BIOS VT-x/SVM)')   CPU virt: $([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')   podman: $([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')"
     echo "  compose: $([ "${ZNH_AW_WIN_COMPOSE}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')   freerdp: $([ "${ZNH_AW_WIN_FREERDP}" -eq 1 ] && printf '%s' 'yes' || printf '%s' 'no')   winpodx: $([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf '%s' 'installed' || printf '%s' 'NOT installed')"
     echo "  pod: ${_ews_pod:-unknown}"
+    echo "  RemoteApp client: ${_ews_client}; full Windows desktop: always the X11 client (upstream winpodx policy)"
     echo "  apps registered: ${_ews_n}"
     echo ""
     echo "  Set up (auto-deps + UNATTENDED Windows install, Podman): zypper-auto-helper --app-worlds windows setup --yes"
@@ -69662,6 +69874,7 @@ znh_app_worlds_heal() {
     [ "${ZNH_WINDOWS_KWIN_SET:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }KWin borders set"
     [ "${ZNH_WINDOWS_CLIENT_LEVER:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }RDP client lever"
     [ "${ZNH_WINDOWS_FASTLAUNCH:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }warm-session standard"
+    [ "${ZNH_WINDOWS_MULTIMON_LEVER:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }multimon span (wayland RemoteApp)"
     [ -n "${_hl_wergo}" ] && _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows RemoteApp: ${_hl_wergo}"
     # v122.22 (the user's ask): the WINDOWS-World fault detector — fast
     # podman-only (never the hangy winpodx CLI): a faulty pod (auto_start
