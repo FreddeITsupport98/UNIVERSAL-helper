@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.36"
+ZNH_VERSION="122.37"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -62958,7 +62958,7 @@ znh_app_worlds_box_autorepair() {
     # deliberately destroyed box (absent). Returns: 0 = repaired
     # (recreated); 1 = broken but not provably init-broken (or the recreate
     # failed); 2 = nothing to do (absent/running/clean).
-    local _ar_box="$1" _ar_img _ar_cmd _ar_pkgs="" _ar_p _ar_logs _ar_ec _ar_bad=""
+    local _ar_box="$1" _ar_img _ar_cmd _ar_pkgs="" _ar_p _ar_logs _ar_ec _ar_bad="" _ar_conf _ar_pm _ar_pmhook
     command -v podman >/dev/null 2>&1 || return 2
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_ar_box}" 2>/dev/null || return 2
@@ -62976,7 +62976,6 @@ znh_app_worlds_box_autorepair() {
     # The requested --additional-packages list (the tokens between the flag
     # and the '--' terminator in the container's own Cmd).
     _ar_pkgs="$(printf '%s\n' "${_ar_cmd}" | tr -d '[]' | tr ' ' '\n' | awk '/^--additional-packages$/{f=1;next} /^--$/{f=0} f&&NF{print}' || true)"
-    [ -n "${_ar_pkgs}" ] || return 1
     _ar_logs="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman logs "${_ar_box}" 2>&1 | tail -n 200 || true)"
     # Each requested package must appear in an ERROR-context log line —
     # generic across every PM's failure phrasing, never a hardcoded list.
@@ -62986,7 +62985,54 @@ znh_app_worlds_box_autorepair() {
             _ar_bad="${_ar_bad:+${_ar_bad},}${_ar_p}"
         fi
     done < <(printf '%s\n' "${_ar_pkgs}")
-    [ -n "${_ar_bad}" ] || { log_info "[app-worlds] '${_ar_box}' exited (rc=${_ar_ec}) but no REQUESTED package failed in its logs — NOT auto-recreating (unknown cause; inspect: podman logs ${_ar_box})."; return 1; }
+    if [ -z "${_ar_bad}" ]; then
+        # v122.37 (the live-caught bridge-suse 'crun: ptsname' round): the
+        # INIT SOLVER-CONFLICT shape — no REQUESTED package failed, but the
+        # entrypoint's own base install hit a REPOSITORY conflict (rolling-
+        # repo glitch; the solver prompt in a non-interactive start auto-
+        # cancels -> entrypoint exit 1 -> the box start-dies on EVERY start
+        # and every enter dies with the confusing crun error). Detected from
+        # the box's OWN logs (the solver-prompt shape + the packages it
+        # could not reconcile), and repaired by recreating with a PRE-INIT
+        # HOOK that force-resolves those exact packages for the box's
+        # DETECTED PM (per-PM verbs — PM capabilities, never a container
+        # or image list; the zypper form is LIVE-VERIFIED:
+        # 'zypper --non-interactive install --force-resolution <pkgs>' —
+        # the solver flag is a COMMAND-level option and MUST follow
+        # 'install'; before it, zypper prints 'flag not known').
+        if printf '%s\n' "${_ar_logs}" | grep -q "Choose from above solutions"; then
+            _ar_conf="$(printf '%s\n' "${_ar_logs}" | sed -n 's/^.*the to be installed \([^ ]*\) requires.*$/\1/p' | env LC_ALL=C sort -u | head -n 5 | tr '\n' ' ')"
+            _ar_pmhook=""
+            _ar_pm="$(znh_pm_bridge_infer_pm_from_image "${_ar_img}")"
+            case "${_ar_pm}" in
+                zypper) [ -n "${_ar_conf}" ] && _ar_pmhook="zypper --non-interactive install --force-resolution ${_ar_conf}|| true" ;;
+                apt)    _ar_pmhook="apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get -f install -y || true" ;;
+                pacman) _ar_pmhook="pacman -Sy --noconfirm || true" ;;
+                apk)    _ar_pmhook="apk fix || true" ;;
+                dnf)    _ar_pmhook="dnf -y distro-sync || true" ;;
+            esac
+            if [ -n "${_ar_pmhook}" ]; then
+                if znh_app_worlds_fixture_mode; then
+                    log_info "[app-worlds][fixture] would recreate '${_ar_box}' (same image ${_ar_img}) with the pre-init repo-repair hook: ${_ar_pmhook}."
+                    return 0
+                fi
+                log_warn "[app-worlds] '${_ar_box}' starts then dies: its BASE INIT hit a repository conflict (the solver prompt in its logs — a rolling-repo glitch, NOT a bad box setting; see: podman logs ${_ar_box}). The box never initialized, so nothing is lost — recreating it with a pre-init repo-repair hook (${_ar_pmhook})..."
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman rm -f "${_ar_box}" >/dev/null 2>&1 || true
+                znh_image_init_flags "${_ar_img}"
+                if znh_retry 2 8 -- ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox create --yes ${ZNH_DISTROBOX_CREATE_INIT_FLAGS[@]+"${ZNH_DISTROBOX_CREATE_INIT_FLAGS[@]}"} --name "${_ar_box}" --image "${_ar_img}" --pre-init-hooks "${_ar_pmhook}"; then
+                    log_success "[app-worlds] '${_ar_box}' was recreated from ${_ar_img} with the pre-init repo-repair hook (init: ${ZNH_DISTROBOX_CREATE_INIT_WHY}) — its first 'enter' completes the setup; the hook also self-heals a future repo glitch."
+                    update_status "SUCCESS: App Worlds box auto-repaired (${_ar_box}; repo-conflict pre-init hook)"
+                    return 0
+                fi
+                log_error "[app-worlds] the recreate of '${_ar_box}' failed — create it by hand: distrobox create --yes --name ${_ar_box} --image ${_ar_img} --pre-init-hooks \"${_ar_pmhook}\""
+                return 1
+            fi
+            log_info "[app-worlds] '${_ar_box}' exited (rc=${_ar_ec}) with a repo conflict in its init, but no repair verb is known for its PM ('${_ar_pm:-unknown}') — NOT auto-recreating; inspect: podman logs ${_ar_box}."
+            return 1
+        fi
+        log_info "[app-worlds] '${_ar_box}' exited (rc=${_ar_ec}) but no REQUESTED package failed in its logs — NOT auto-recreating (unknown cause; inspect: podman logs ${_ar_box})."
+        return 1
+    fi
     if znh_app_worlds_fixture_mode; then
         log_info "[app-worlds][fixture] would recreate '${_ar_box}' (same image ${_ar_img}) without the impossible package(s): ${_ar_bad}."
         return 0
@@ -67119,6 +67165,18 @@ znh_enter_container() {
             # start it again and enter.
             sleep 2
             _ent_state2="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.State.Status}}' "${_ent_box}" 2>/dev/null || true)"
+            # v122.37 (the live bridge-suse round): a FRESHLY STARTED box can
+            # still be INSIDE its entrypoint init (the base install runs
+            # 10-90s; the live box died at ~15s — AFTER this 2s probe, so the
+            # enter exec hit a dead container with the confusing crun
+            # 'ptsname' error). A YOUNG box (started <40s ago) gets ONE
+            # delayed re-probe so an init failure surfaces HERE — with the
+            # auto-repair below — instead of as the raw error.
+            _ent_age="$(( $(date +%s) - $(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.StartedAt}}' "${_ent_box}" 2>/dev/null | xargs -r date -d 2>/dev/null +%s || printf '%s' 999999999) ))"
+            if [ "${_ent_age:-999999999}" -lt 40 ] 2>/dev/null; then
+                sleep 8
+                _ent_state2="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect --format '{{.State.Status}}' "${_ent_box}" 2>/dev/null || true)"
+            fi
             case "${_ent_state2}" in
                 running|up)
                     ;;
@@ -67179,6 +67237,18 @@ znh_enter_container() {
     # more; otherwise explain honestly.
     if [ "${_ent_rc}" -ne 0 ]; then
         _ent_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ent_box}" 2>/dev/null || true)"
+        case "${_ent_alive}" in
+            *true*)
+                # v122.37 (the live round): the box can die MOMENTS AFTER a
+                # failed enter (the init was still mid-run when the exec
+                # died — the live bridge-suse class, which made the check
+                # below say 'alive, nothing to do' seconds before the box
+                # died). ONE delayed re-probe keeps the repair path
+                # reachable for exactly this class.
+                sleep 3
+                _ent_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ent_box}" 2>/dev/null || true)"
+                ;;
+        esac
         case "${_ent_alive}" in
             *true*)
                 ;;
