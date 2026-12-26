@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.54"
+ZNH_VERSION="122.55"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -2473,6 +2473,19 @@ __znh_start_dashboard_perf_worker() {
         max_samples="${max_samples_override}"
     fi
     if [ "${max_samples}" -gt 2000 ] 2>/dev/null; then max_samples=2000; fi
+
+    # v122.55 (live-caught: 30 duplicate perf workers accumulated Dec
+    # 24-26 — every API/dashboard restart spawned one and the old ones
+    # NEVER die; the pid-file keep-check above misses whenever the pid file
+    # is lost/rotated, which every restart cycle did): before spawning,
+    # kill every STALE SIBLING on the SAME out-dir so exactly ONE collector
+    # runs per dashboard directory. The match is precise — the cmdline must
+    # contain BOTH the worker binary path AND this out-dir (workers on
+    # other directories are never touched).
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -f -- "${worker_bin}.*--out-dir ${dash_dir}" 2>/dev/null || true
+        sleep 1
+    fi
 
     # Launch worker detached as the desktop user if known.
     if [ -n "${user_name}" ] && command -v sudo >/dev/null 2>&1; then
