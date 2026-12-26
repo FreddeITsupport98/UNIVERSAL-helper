@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.52"
+ZNH_VERSION="122.53"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -94185,7 +94185,7 @@ class Handler(BaseHTTPRequestHandler):
             _confirm_purge(now_ts)
 
             token = secrets.token_urlsafe(24)
-            exp = now_ts + 120.0
+            exp = now_ts + 600.0
             phrase = str(meta.get("phrase", "") or "").strip().upper()
             if not phrase:
                 phrase = "CONFIRM"
@@ -94428,7 +94428,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
             token = secrets.token_urlsafe(24)
-            exp = now_ts + 120.0
+            exp = now_ts + 600.0
             try:
                 with tokens_lock:
                     if not hasattr(self.server, "confirm_tokens"):
@@ -94746,7 +94746,7 @@ class Handler(BaseHTTPRequestHandler):
             _confirm_purge(now_ts)
 
             token = secrets.token_urlsafe(24)
-            exp = now_ts + 120.0
+            exp = now_ts + 600.0
             try:
                 with tokens_lock:
                     if not hasattr(self.server, "confirm_tokens"):
@@ -95568,7 +95568,7 @@ class Handler(BaseHTTPRequestHandler):
             _confirm_purge(now_ts)
 
             token = secrets.token_urlsafe(24)
-            exp = now_ts + 120.0
+            exp = now_ts + 600.0
             try:
                 with tokens_lock:
                     if not hasattr(self.server, "confirm_tokens"):
@@ -96581,7 +96581,7 @@ class Handler(BaseHTTPRequestHandler):
             _confirm_purge(now_ts)
 
             token = secrets.token_urlsafe(24)
-            exp = now_ts + 120.0
+            exp = now_ts + 600.0
             try:
                 with tokens_lock:
                     if not hasattr(self.server, "confirm_tokens"):
