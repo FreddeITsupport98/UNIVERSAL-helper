@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.55"
+ZNH_VERSION="122.56"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68406,6 +68406,60 @@ znh_enter_spin_start() {
     return "${_sp_rc}"
 }
 
+znh_enter_with_retry() {
+    # Args: <box> [enter args...] — v122.56 (the user's live report: 'Error:
+    # OCI runtime error: crun: ptsname: Inappropriate ioctl for device' on a
+    # JUST-STARTED box, + the ask: 'every time a new container starts it
+    # should have a fix and never happen again'). The cause is the KNOWN
+    # first-boot race: 'podman start' returns immediately while the
+    # distrobox entrypoint init still runs in the background, and an exec
+    # landing in that window dies with the confusing OCI/crun error — the
+    # box is ALIVE, so the dead-box auto-repair (v122.7) never fires and the
+    # raw error reached the user. THE FIX: when the enter fails with the
+    # ptsname/ENOTTY/OCI-runtime class AND the box stays alive, WAIT for the
+    # entrypoint to finish (bounded: 3 attempts, 5s/10s/15s) and RETRY —
+    # transient by nature, it succeeds once the init completes. Stderr is
+    # TEE'd (not redirected) so the interactive session stays fully live;
+    # the error class is detected from the teed copy. Covers EVERY enter
+    # call site (the picker's initial + post-repair enters).
+    local _ewr_box="$1"; shift || true
+    local _ewr_rc=0 _ewr_try _ewr_err="" _ewr_alive _ewr_ef
+    _ewr_ef="/tmp/znh-enter-$$.err"
+    for _ewr_try in 1 2 3; do
+        rm -f -- "${_ewr_ef}" 2>/dev/null || true
+        _ewr_rc=0
+        if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
+            sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+        else
+            distrobox enter "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+        fi
+        if [ "${_ewr_rc}" -eq 0 ]; then
+            rm -f -- "${_ewr_ef}" 2>/dev/null || true
+            return 0
+        fi
+        sleep 1    # let the teed copy flush
+        _ewr_err="$(cat "${_ewr_ef}" 2>/dev/null || true)"
+        rm -f -- "${_ewr_ef}" 2>/dev/null || true
+        case "${_ewr_err}" in
+            *ptsname*|*"Inappropriate ioctl"*|*"OCI runtime error"*)
+                _ewr_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ewr_box}" 2>/dev/null || true)"
+                case "${_ewr_alive}" in
+                    *true*)
+                        if [ "${_ewr_try}" -lt 3 ]; then
+                            log_warn "[enter] the box's first-boot init is still finishing (the known transient crun 'ptsname' race on a just-started box) — waiting $((_ewr_try * 5))s and retrying (attempt ${_ewr_try}/3)..."
+                            sleep $((_ewr_try * 5))
+                            continue
+                        fi
+                        log_warn "[enter] still failing after 3 attempts — the entrypoint may be stuck; inspect: podman logs ${_ewr_box} (then retry: enter ${_ewr_box})"
+                        ;;
+                esac
+                ;;
+        esac
+        return "${_ewr_rc}"
+    done
+    return "${_ewr_rc}"
+}
+
 znh_enter_container() {
     # Args: [name] [extra args -> distrobox enter] — v123 (the user's ask):
     # the container ENTER picker. No name -> every container in the DESKTOP
@@ -68636,11 +68690,7 @@ znh_enter_container() {
     # enter runs as a CHILD now (not exec) so the export-on-exit pass below
     # still runs afterwards; the session's rc is propagated verbatim.
     _ent_rc=0
-    if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
-        sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
-    else
-        distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
-    fi
+    znh_enter_with_retry "${_ent_box}" "$@" || _ent_rc=$?
     # v122.7 (the live-caught sequence, from the user's report): a box can
     # die DURING the enter — the init the enter triggers cannot install a
     # requested --additional-packages entry (e.g. 'systemd' on Alpine), the
@@ -68674,11 +68724,7 @@ znh_enter_container() {
                     if znh_enter_spin_start "${_ent_box}"; then
                         log_info "The repaired '${_ent_box}' is up — entering it again (the first enter completes its setup)…"
                         _ent_rc=0
-                        if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
-                            sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
-                        else
-                            distrobox enter "${_ent_box}" "$@" || _ent_rc=$?
-                        fi
+                        znh_enter_with_retry "${_ent_box}" "$@" || _ent_rc=$?
                     fi
                 else
                     log_error "The enter into '${_ent_box}' failed and the box died — run 'podman logs ${_ent_box}' for the reason (the auto-repair covers only provably init-broken boxes: a requested package that cannot install in the image)."
