@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.46"
+ZNH_VERSION="122.47"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36886,11 +36886,24 @@ generate_dashboard() {
                 var ver = a.version ? (' v' + _znhAppWorldsEscape(a.version)) : '';
                 var iso = a.isolation ? (' <span style="color: rgba(148,163,184,0.85); font-weight:800;">[' + _znhAppWorldsEscape(a.isolation) + ']</span>') : '';
                 var btns = '';
+                // v122.47 (the user's ask — GUI removal for ALL worlds): every
+                // world's rows get a Remove button; the id-shape guard keeps
+                // ids the API cannot generate an allowlisted action for
+                // (spaces) button-free instead of click-dead.
+                var _aaOk = /^[A-Za-z0-9_.-]+$/.test(String(a.id || ''));
                 if (w === 'flatpak') {
                     btns = ' <button class="pill" type="button" data-aa-update="' + _znhAppWorldsEscape(a.id) + '" title="Update this flatpak app (FLATPAKINSTALL)">Update</button>'
-                         + ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Uninstall this flatpak app (FLATPAKREMOVE)">Remove</button>';
+                         + (_aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Uninstall this flatpak app (FLATPAKREMOVE)">Remove</button>' : '');
                 } else if (w === 'linux') {
-                    btns = ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Un-export + purge this package inside its distrobox (LINUXREMOVE)">Remove</button>';
+                    btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Un-export + purge this package inside its distrobox (LINUXREMOVE)">Remove</button>' : '';
+                } else if (w === 'windows') {
+                    btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove this Windows app launcher (WINDOWSREMOVE — the app itself uninstalls inside Windows)">Remove</button>' : '';
+                } else if (w === 'macos') {
+                    btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove this .app bundle from the Darling prefix (MACOSAPPREMOVE)">Remove</button>' : '';
+                } else if (w === 'android') {
+                    btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Uninstall this APK from the Waydroid container (ANDROIDAPPREMOVE)">Remove</button>' : '';
+                } else if (w === 'bridge') {
+                    btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove the package inside its pm-bridge box (BRIDGEREMOVE — the launcher prunes itself)">Remove</button>' : '';
                 }
                 html.push('<div style="padding:2px 0;">- ' + _znhAppWorldsEscape(a.name) + ' <span style="color:var(--muted);">(' + _znhAppWorldsEscape(a.id) + ')</span>' + ver + upd + iso + btns + '</div>');
             });
@@ -67234,6 +67247,88 @@ znh_app_worlds_windows_run() {
     return $?
 }
 
+znh_app_worlds_android_remove_app() {
+    # Args: <pkg-id> <dry> <yes> — v122.47 (the user's ask: GUI removal for
+    # ALL worlds): remove ONE Android app from the Waydroid container via
+    # 'waydroid app remove <pkg>' (LIVE-VERIFIED verb: 'waydroid app --help'
+    # lists install|remove|launch|intent|list) — a SESSION command,
+    # dispatched AS THE DESKTOP USER (never sudo; the v112 rule), then the
+    # stale *aydroid* launcher is swept + the registry rebuilt. Honest
+    # fallback when the container/session is down (the in-Android Settings
+    # path — the pre-v122.47 manual-only answer).
+    local _aap_id="$1" _aap_dry="$2" _aap_yes="$3" _aap_dir _aap_desk
+    command -v waydroid >/dev/null 2>&1 || { log_error "[app-worlds] waydroid is not installed."; return 1; }
+    echo ""
+    echo "App Worlds — Android app removal [${_aap_id}] (Waydroid container)"
+    if [ "${_aap_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: waydroid app remove ${_aap_id} (as the desktop user) -> sweep the stale launcher -> rebuild the registry."
+        return 0
+    fi
+    znh_consent destructive ANDROIDAPPREMOVE "${_aap_yes}" \
+        "to remove the Android app '${_aap_id}' from the Waydroid container" \
+        "Not confirmed (expected ANDROIDAPPREMOVE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
+    znh_app_worlds_user_cmd
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} waydroid app remove "${_aap_id}" </dev/null; then
+        _aap_dir="$(znh_app_worlds_apps_dir)"
+        _aap_desk="${_aap_dir}/${_aap_id}.desktop"
+        [ -f "${_aap_desk}" ] && rm -f -- "${_aap_desk}" 2>/dev/null || true
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_aap_dir}" >/dev/null 2>&1 || true
+        znh_app_registry_build
+        log_success "[app-worlds] Android app '${_aap_id}' removed from the Waydroid container (stale launcher swept; registry rebuilt)."
+        return 0
+    fi
+    log_warn "[app-worlds] 'waydroid app remove ${_aap_id}' failed (the Waydroid session/container may be down — start it with 'waydroid session start' and retry, or uninstall INSIDE Android: Settings -> Apps -> <app> -> Uninstall; the launcher disappears by itself afterwards)."
+    return 1
+}
+
+znh_app_worlds_bridge_remove_app() {
+    # Args: <app-id> <dry> <yes> — v122.47 (the user's ask: GUI removal for
+    # ALL worlds): a bridge app is a PACKAGE inside a pm-bridge box (its
+    # registry origin is 'pm-bridge <pm>'); the removal runs the owning
+    # box's PM remove verb through the pm-bridge dispatcher
+    # (znh_pm_bridge_run <pm> remove <pkg>) — the exported launcher PRUNES
+    # ITSELF via the dispatcher's remove-verb guard. The package name is
+    # the registry id minus our own '-pkexec' launcher-repair suffix (the
+    # suffix is OUR artifact, never part of a package name); a name the PM
+    # does not know fails HONESTLY with the in-box manual command.
+    local _abr_id="$1" _abr_dry="$2" _abr_yes="$3" _abr_row _abr_pm _abr_pkg
+    _abr_pkg="${_abr_id%-pkexec}"
+    _abr_row="$(ZNH_AW_REG_LOOKUP_ID="${_abr_id}" python3 - <<'PYABR' 2>/dev/null || printf '%s' ''
+import json, os
+try:
+    with open(os.environ.get("ZNH_APP_REGISTRY_FILE", "/var/lib/zypper-auto/app-registry.json"), "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    want = os.environ.get("ZNH_AW_REG_LOOKUP_ID", "")
+    for a in (data.get("apps") or []):
+        if str(a.get("id", "")) == want and str(a.get("world", "")) == "bridge":
+            print(str(a.get("origin", "")))
+            break
+except Exception:
+    pass
+PYABR
+)"
+    _abr_pm="$(printf '%s' "${_abr_row}" | sed -n 's/^pm-bridge \([a-z0-9_-]*\).*/\1/p')"
+    [ -n "${_abr_pm}" ] || { log_error "[app-worlds] could not resolve the pm-bridge PM for '${_abr_id}' (origin: '${_abr_row:-none}')."; return 1; }
+    echo ""
+    echo "App Worlds — bridge app removal [${_abr_pkg}] inside the ${_abr_pm} box (pm-bridge)"
+    if [ "${_abr_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: --pm-bridge run ${_abr_pm} -- remove ${_abr_pkg} (the exported launcher prunes itself) -> registry rebuilt."
+        return 0
+    fi
+    znh_consent destructive BRIDGEREMOVE "${_abr_yes}" \
+        "to remove the package '${_abr_pkg}' inside the ${_abr_pm} bridge box" \
+        "Not confirmed (expected BRIDGEREMOVE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
+    if znh_pm_bridge_run "${_abr_pm}" remove "${_abr_pkg}"; then
+        znh_app_registry_build
+        log_success "[app-worlds] bridge app '${_abr_pkg}' removed from the ${_abr_pm} box (the launcher pruned itself; registry rebuilt)."
+        return 0
+    fi
+    log_error "[app-worlds] the ${_abr_pm} remove of '${_abr_pkg}' failed — the id may not be the package name. Find it inside the box (distrobox enter <the box>) and remove with: zypper-auto-helper --pm-bridge run ${_abr_pm} -- remove <package>"
+    return 1
+}
+
 znh_app_worlds_windows_remove() {
     # Args: <app> — honest: winpodx rebuilds its entries on refresh; the
     # removal here removes the registered .desktop (the Windows app itself
@@ -68449,10 +68544,14 @@ run_app_command() {
                     return $?
                     ;;
                 android)
-                    echo ""
-                    echo "Android apps are uninstalled INSIDE Android (Waydroid): Settings -> Apps -> <app> -> Uninstall."
-                    echo "The KDE launcher entry disappears by itself afterwards."
-                    return 0
+                    # v122.47 (the user's ask — GUI removal for ALL worlds):
+                    # 'waydroid app remove <pkg>' is a REAL verb (verified:
+                    # 'waydroid app --help' = install|remove|launch|intent|
+                    # list) — a SESSION command (as the desktop user, never
+                    # sudo) with the honest in-Android fallback when the
+                    # session/container is down.
+                    znh_app_worlds_android_remove_app "${_ap_id}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
                     ;;
                 macos)
                     # v122.39: a real .app bundle -> the per-app removal; the
@@ -68470,6 +68569,15 @@ run_app_command() {
                     # v121: remove the registered launcher (the app itself
                     # uninstalls inside Windows).
                     znh_app_worlds_windows_remove "${_ap_id}"
+                    return $?
+                    ;;
+                bridge)
+                    # v122.47 (the user's ask — GUI removal for ALL worlds):
+                    # bridge apps are PACKAGES inside a pm-bridge box (origin
+                    # 'pm-bridge <pm>') — the removal runs the owning box's
+                    # PM remove verb; the exported launcher prunes itself
+                    # via the dispatcher's remove-verb guard.
+                    znh_app_worlds_bridge_remove_app "${_ap_id}" "${_ap_dry}" "${_ap_yes}"
                     return $?
                     ;;
                 *)
@@ -87259,8 +87367,21 @@ def _app_registry_quick_actions() -> dict:
                     "phrase": "FLATPAKINSTALL",
                     "explain": f"Update the flatpak app {app_id} from Flathub (FLATPAKINSTALL confirmation).",
                 }
-            if world in ("flatpak", "linux"):
-                phrase = "FLATPAKREMOVE" if world == "flatpak" else "LINUXREMOVE"
+            # v122.47 (the user's ask — 'gui able to remove apps from all
+            # worlds'): EVERY world gets a GUI remove action; the bash
+            # 'app remove' dispatcher routes each world to its owning flow
+            # and the phrases stay fixed per world (the browser can still
+            # never inject ids, worlds, or commands).
+            _removes = {
+                "flatpak": ("FLATPAKREMOVE", "flatpak uninstall (the sandboxed app)"),
+                "linux": ("LINUXREMOVE", "distrobox un-export + package purge inside the linux box"),
+                "windows": ("WINDOWSREMOVE", "the registered launcher + menu entry (the app itself uninstalls inside Windows)"),
+                "macos": ("MACOSAPPREMOVE", "the .app bundle from the Darling prefix (~/.darling)"),
+                "android": ("ANDROIDAPPREMOVE", "the APK from the Waydroid container + its launcher"),
+                "bridge": ("BRIDGEREMOVE", "the package inside its pm-bridge box (the exported launcher prunes itself)"),
+            }
+            if world in _removes:
+                phrase, what = _removes[world]
                 out[f"app-remove:{app_id}"] = {
                     "title": f"All Apps: Remove {name}",
                     "cmd": [HELPER_BIN, "app", "remove", app_id, "--yes"],
@@ -87269,7 +87390,7 @@ def _app_registry_quick_actions() -> dict:
                     "phrase": phrase,
                     "explain": (
                         f"Remove the {world} app '{app_id}' via the unified registry — the removal routes to "
-                        "the owning world (flatpak uninstall / distrobox un-export + package purge)."
+                        f"the owning world ({what})."
                     ),
                     "warning": f"This uninstalls '{name}' ({world} world).",
                 }
