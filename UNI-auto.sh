@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.49"
+ZNH_VERSION="122.51"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -62909,7 +62909,10 @@ znh_app_worlds_macos_remove_app() {
     if [ -x "${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}/bin/darling-desktop" ]; then
         ${_amr_runner[@]+"${_amr_runner[@]}"} timeout 120 "${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}/bin/darling-desktop" </dev/null >/dev/null 2>&1 || true
     fi
-    znh_app_worlds_macos_menu_hygiene
+    # v122.50: darling-desktop's regeneration PRESERVES entries its stale
+    # LaunchServices DB still 'manages' (the live qbittorrent case) — the
+    # filesystem-truth sweep guarantees the orphaned launcher is gone.
+    znh_app_worlds_stale_darling_launchers
     znh_app_registry_build
     znh_notify_desktop "macOS app removed" "${_amr_id} — the menu shortcut is gone too." normal
     log_success "[app-worlds] the macOS app '${_amr_id}' removed from the Darling prefix."
@@ -67483,6 +67486,174 @@ znh_app_worlds_windows_remove() {
     return 0
 }
 
+znh_app_worlds_stale_darling_launchers() {
+    # v122.50 (the user's live report: 'qbittorrent is still on my launch
+    # menu' long after its .app was gone): the AUTO STALE SHORTCUT DETECTOR
+    # for the macos world. darling-desktop publishes hash-named launchers
+    # — org.darlinghq.Darling.App.h<sha256('/Applications/<Bundle>.app')>
+    # .desktop — a scheme LIVE-CRACKED and verified 3/3 on this host
+    # (Chess.app / 'System Preferences.app' / TextEdit.app all match their
+    # launcher filename hashes exactly). Its own regeneration PRESERVES
+    # entries it no longer manages, and its LaunchServices DB can stay
+    # stale after a prefix migration — the exact qbittorrent case: the
+    # .app bundle was gone yet darling-desktop still 'managed' (and even
+    # rewrote) the launcher, so the dead menu entry survived every pass.
+    # THE DETECTOR uses FILESYSTEM TRUTH instead: the VALID launcher set
+    # is computed forward from the .app bundles that actually exist in
+    # the prefix; every hash launcher outside that set is provably
+    # orphaned (its /Applications/<name>.app does not exist) and is
+    # REMOVED, then the menu databases are refreshed (update-desktop-
+    # database + kbuildsycoca6 AS THE DESKTOP USER — the KDE menu cache
+    # is per-user). No false removals are possible: only darling's OWN
+    # hash-named files are ever touched, and only when their backing
+    # bundle path does not exist. The layer-gone case too: when neither
+    # the prefix nor /opt/darling exists, every darling launcher is
+    # stale. Fixture-gated; cheap (a handful of sha256s + globs) — safe
+    # in the 1-minute heal; runs from the heal AND the macos app-remove
+    # flow (which could otherwise rely on the broken darling-desktop).
+    ZNH_DARLING_LAUNCHERS_SWEPT=0
+    command -v sha256sum >/dev/null 2>&1 || return 0
+    local _sls_apps _sls_prefix _sls_valid="" _sls_f _sls_hash _sls_b _sls_n=0
+    _sls_apps="$(znh_app_worlds_apps_dir)"
+    _sls_prefix="${SUDO_USER_HOME:-${HOME:-}}/.darling/Applications"
+    [ -d "${_sls_apps}" ] || return 0
+    # the VALID set: one hash per EXISTING .app bundle (forward-computed
+    # from the filesystem — never from darling's own stale DB).
+    if [ -d "${_sls_prefix}" ]; then
+        for _sls_b in "${_sls_prefix}"/*.app; do
+            [ -d "${_sls_b}" ] || continue
+            _sls_valid="${_sls_valid} h$(printf '%s' "/Applications/$(basename "${_sls_b}")" | sha256sum | cut -d' ' -f1)"
+        done
+    fi
+    # the layer-gone case: no prefix AND no darling binary -> all stale.
+    if [ ! -d "${_sls_prefix}" ] && [ ! -x "${ZNH_APP_WORLDS_DARLING_ROOT:-/opt/darling}/bin/darling" ]; then
+        _sls_valid="__none__"
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would sweep stale darling hash launchers (valid bundle set: $(printf '%s' "${_sls_valid}" | wc -w | tr -d ' '))."
+        return 0
+    fi
+    for _sls_f in "${_sls_apps}"/org.darlinghq.Darling.App.*.desktop; do
+        [ -f "${_sls_f}" ] || continue
+        # v122.51 CRITICAL FIX (live-caught): the filename remainder after
+        # the prefix is ALREADY 'h<sha256>' — an extra 'h' prepend made
+        # EVERY hash unmatchable and swept valid launchers too. No prepend.
+        _sls_hash="$(basename "${_sls_f}" .desktop)"
+        _sls_hash="${_sls_hash#org.darlinghq.Darling.App.}"
+        case " ${_sls_valid} " in
+            *" ${_sls_hash} "*) continue ;;    # a live .app bundle backs it
+        esac
+        rm -f -- "${_sls_f}" 2>/dev/null || true
+        _sls_n=$((_sls_n + 1))
+    done
+    ZNH_DARLING_LAUNCHERS_SWEPT="${_sls_n}"
+    if [ "${_sls_n}" -gt 0 ]; then
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_sls_apps}" >/dev/null 2>&1 || true
+        znh_app_worlds_user_cmd
+        if command -v kbuildsycoca6 >/dev/null 2>&1; then
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env XDG_RUNTIME_DIR="/run/user/$(id -u "${SUDO_USER:-${USER:-fb}}" 2>/dev/null || echo 0)" timeout 60 kbuildsycoca6 >/dev/null 2>&1 || true
+        fi
+        log_success "[app-worlds] stale shortcut sweep: ${_sls_n} orphaned darling launcher(s) removed (their .app bundle is gone from the prefix — darling-desktop's own regeneration preserves them because its LaunchServices DB stays stale) + the menu databases refreshed."
+        znh_notify_desktop "Stale shortcuts removed" "${_sls_n} orphaned macOS app launcher(s) swept from your menu (their app is gone from the Darling prefix)." normal
+    fi
+    return 0
+}
+
+znh_app_worlds_stale_launchers_others() {
+    # v122.51 (the user's ask — 'make it world wide'): the stale-shortcut
+    # detector extended to EVERY world, each by its own PROVABLE truth
+    # (filesystem/podman — never a hangy CLI, safe in the 1-minute heal):
+    #   windows: the winpodx container is GONE (destroyed — not merely
+    #            stopped; a stopped pod keeps its launchers) and no
+    #            install is in flight -> every winpodx-written launcher
+    #            (Exec~winpodx) is dead -> swept (winpodx re-registers
+    #            its apps at the next setup/refresh).
+    #   android: the waydroid LAYER is gone (no waydroid command) -> every
+    #            *aydroid* launcher is dead -> swept. (Per-app pruning
+    #            needs a live 'waydroid app list' + the launcher→package
+    #            naming — deliberately NOT guessed: no sample launcher
+    #            exists on this host to verify the mapping against; added
+    #            the day one exists.)
+    #   linux + bridge (distrobox): a TRACKED box (the linux world's box +
+    #            every pm-bridge box) whose container no longer exists ->
+    #            its exported <box>-<id>.desktop launchers (the
+    #            distrobox-export prefix convention, v118-verified) are
+    #            dead -> swept.
+    # Fixture-gated; counts in ZNH_STALE_LAUNCHERS_SWEPT; the same menu-DB
+    # refresh + honest logs as the darling sweep.
+    ZNH_STALE_LAUNCHERS_SWEPT=0
+    local _swo_apps _swo_f _swo_n=0 _swo_box _swo_boxes _swo_prog
+    _swo_apps="$(znh_app_worlds_apps_dir)"
+    [ -d "${_swo_apps}" ] || return 0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would sweep stale launchers of every world (windows pod gone / waydroid layer gone / destroyed boxes)."
+        return 0
+    fi
+    # 1) WINDOWS: the pod container provably gone -> its launchers are dead.
+    if [ -f "${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml" ] \
+       && command -v podman >/dev/null 2>&1; then
+        znh_app_worlds_user_cmd
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
+            _swo_prog="$(znh_app_worlds_state_read windows progress 2>/dev/null || true)"
+            case "${_swo_prog}" in
+                provisioning*|reprovisioning*|installing*)
+                    :    # an in-flight install recreates the pod — never sweep
+                    ;;
+                *)
+                    for _swo_f in "${_swo_apps}"/*.desktop; do
+                        [ -f "${_swo_f}" ] || continue
+                        grep -q 'Exec=.*winpodx' "${_swo_f}" 2>/dev/null || continue
+                        rm -f -- "${_swo_f}" 2>/dev/null || true
+                        _swo_n=$((_swo_n + 1))
+                    done
+                    ;;
+            esac
+        fi
+    fi
+    # 2) ANDROID: the waydroid layer gone -> every *aydroid* launcher is dead.
+    if ! command -v waydroid >/dev/null 2>&1; then
+        for _swo_f in "${_swo_apps}"/*aydroid*.desktop; do
+            [ -f "${_swo_f}" ] || continue
+            rm -f -- "${_swo_f}" 2>/dev/null || true
+            _swo_n=$((_swo_n + 1))
+        done
+    fi
+    # 3) LINUX + BRIDGE: a tracked box that no longer exists -> its
+    #    exported <box>-<id>.desktop launchers are dead.
+    _swo_boxes="$(znh_app_worlds_state_read linux box 2>/dev/null || true)"
+    [ -n "${_swo_boxes}" ] || _swo_boxes="${ZNH_APP_WORLDS_LINUX_BOX:-appworlds-linux}"
+    if command -v znh_pm_bridge_pms_spec >/dev/null 2>&1; then
+        while IFS= read -r _swo_box; do
+            [ -n "${_swo_box}" ] || continue
+            _swo_boxes="${_swo_boxes} ${_swo_box}"
+        done < <(znh_pm_bridge_pms_spec 2>/dev/null | cut -d'|' -f1)
+    fi
+    if command -v podman >/dev/null 2>&1; then
+        znh_app_worlds_user_cmd
+        for _swo_box in ${_swo_boxes}; do
+            [ -n "${_swo_box}" ] || continue
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_swo_box}" 2>/dev/null; then
+                continue
+            fi
+            for _swo_f in "${_swo_apps}"/${_swo_box}-*.desktop; do
+                [ -f "${_swo_f}" ] || continue
+                rm -f -- "${_swo_f}" 2>/dev/null || true
+                _swo_n=$((_swo_n + 1))
+            done
+        done
+    fi
+    ZNH_STALE_LAUNCHERS_SWEPT="${_swo_n}"
+    if [ "${_swo_n}" -gt 0 ]; then
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_swo_apps}" >/dev/null 2>&1 || true
+        if command -v kbuildsycoca6 >/dev/null 2>&1; then
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env XDG_RUNTIME_DIR="/run/user/$(id -u "${SUDO_USER:-${USER:-fb}}" 2>/dev/null || echo 0)" timeout 60 kbuildsycoca6 >/dev/null 2>&1 || true
+        fi
+        log_success "[app-worlds] stale shortcut sweep (all worlds): ${_swo_n} orphaned launcher(s) removed (a destroyed windows pod / the waydroid layer gone / a destroyed distrobox box) + the menu databases refreshed."
+        znh_notify_desktop "Stale shortcuts removed" "${_swo_n} orphaned app launcher(s) swept from your menu (their windows/android/linux container is gone)." normal
+    fi
+    return 0
+}
+
 znh_windows_pod_allocate() {
     # Args: <ram_gb> [cpu_cores] <dry> <yes> — v122.49 (the user's ask): the
     # Windows engine's RAM/CPU ALLOCATION verb. The values are written to
@@ -70716,6 +70887,18 @@ znh_app_worlds_heal() {
     znh_windows_world_health
     if [ "${ZNH_WINDOWS_POD_FIXED:-0}" -eq 1 ]; then
         _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows pod auto-restarted"
+    fi
+    # v122.50 (the user's ask): the STALE SHORTCUT SWEEP — darling's hash
+    # launchers whose .app bundle is gone from the prefix are removed by
+    # FILESYSTEM TRUTH (darling-desktop's own regeneration preserves them;
+    # see znh_app_worlds_stale_darling_launchers) — BEFORE the registry
+    # rebuild so both the menu and the registry reflect reality.
+    znh_app_worlds_stale_darling_launchers
+    # v122.51 (the user's ask — 'make it world wide'): every world's
+    # provable staleness, not just darling's.
+    znh_app_worlds_stale_launchers_others
+    if [ "${ZNH_DARLING_LAUNCHERS_SWEPT:-0}" -gt 0 ] || [ "${ZNH_STALE_LAUNCHERS_SWEPT:-0}" -gt 0 ]; then
+        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }$(( ${ZNH_DARLING_LAUNCHERS_SWEPT:-0} + ${ZNH_STALE_LAUNCHERS_SWEPT:-0} )) stale launcher(s) swept (all worlds)"
     fi
     # 3) Registry rebuild so the UI reflects reality.
     znh_app_registry_build
