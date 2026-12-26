@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.53"
+ZNH_VERSION="122.54"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -63631,7 +63631,7 @@ znh_app_worlds_linux_new() {
     fi
     # v124 Phase 0: creating a box is a SANDBOX-PROVISION (the engine class).
     znh_consent sandbox-provision LINUXUSE "${_awln_yes}" \
-        "to create the '${_awln_name}' distrobox (the standard: per-image init detection, ${_awln_image}) and make it the linux world's box" \\
+        "to create the '${_awln_name}' distrobox (the standard: per-image init detection, ${_awln_image}) and make it the linux world's box" \
         "Not confirmed (expected LINUXUSE); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive new requires --yes." || return 1
     znh_app_worlds_user_cmd
