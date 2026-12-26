@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.58"
+ZNH_VERSION="122.59"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -45680,8 +45680,57 @@ run_dash_stop_only() {
     return 0
 }
 
+znh_dashboard_sweep_stale_instances() {
+    # v122.59 (the user's live-caught two-day zombie): a foreground
+    # dashboard instance opened once SURVIVED every later install — the
+    # installer restarts only the systemd SERVICE (zypper-auto-dashboard-
+    # api), the port file kept pointing at the zombie's port, and the
+    # browser kept confirming against OLD code (the original 120s
+    # in-memory tokens) while every fix landed on the service. THE SWEEP:
+    # every 'znh-dashboard-http' process that is not the current one is
+    # killed (the systemd service runs a DIFFERENT cmdline —
+    # zypper-auto-dashboard-api — so it can never match; its MainPID is
+    # exempted anyway as a belt), then the port file is rewritten to the
+    # LIVE service port so the browser can never land on an orphaned
+    # old-code instance again. Called at every install tail + every
+    # --dash-open start (before the port autopilot binds the fresh one).
+    local _dss_main _dss_pid _dss_port _dss_pf _dss_dir
+    command -v pgrep >/dev/null 2>&1 || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    _dss_main="$(systemctl show -p MainPID --value zypper-auto-dashboard-api.service 2>/dev/null || true)"
+    # NOTE the ANCHORED pattern: '^znh-dashboard-http' matches only real
+    # server processes (the name is their argv[0]); a shell whose command
+    # STRING merely mentions the name never matches (the live-caught
+    # self-match during the decoy test).
+    for _dss_pid in $(pgrep -f '^znh-dashboard-http' 2>/dev/null || true); do
+        if [ "${_dss_pid}" = "${_dss_main}" ]; then
+            continue
+        fi
+        kill "${_dss_pid}" 2>/dev/null || true
+        log_info "[dashboard] stale dashboard instance swept (pid ${_dss_pid}) — an orphaned old-code server the port file could still point at."
+    done
+    # the port file -> the LIVE service port (the surviving MainPID's
+    # listening socket), under the desktop user's home.
+    if [ -n "${_dss_main}" ] && [ "${_dss_main}" != "0" ] && command -v ss >/dev/null 2>&1; then
+        _dss_port="$(ss -lptn 2>/dev/null | grep "pid=${_dss_main}," | grep -oE '127\.0\.0\.1:[0-9]+' | head -n1 | cut -d: -f2 || true)"
+        if [ -n "${_dss_port}" ]; then
+            _dss_pf="${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-notify/dashboard-http.port"
+            _dss_dir="$(dirname "${_dss_pf}")"
+            mkdir -p "${_dss_dir}" 2>/dev/null || true
+            printf '%s\n' "${_dss_port}" >"${_dss_pf}" 2>/dev/null || true
+            log_info "[dashboard] port file -> ${_dss_port} (the live dashboard service)."
+        fi
+    fi
+    return 0
+}
+
 run_dash_open_only() {
     log_info ">>> Opening dashboard (best-effort)"
+
+    # v122.59: sweep stale dashboard instances FIRST — an orphaned
+    # old-code server from a previous --dash-open must never own the
+    # port file (and the fresh instance takes the freed port cleanly).
+    znh_dashboard_sweep_stale_instances
 
     local dash_browser extra_qs
     dash_browser="${1:-${ZYPPER_AUTO_DASHBOARD_BROWSER:-${DASHBOARD_BROWSER:-}}}"
@@ -68823,6 +68872,11 @@ znh_install_end_app_offers() {
     # first-run wizard + the pm-bridge enable in ONE prompt so a fresh box is
     # fully live with zero extra commands. Auto-skips when non-interactive
     # or already configured; always honest about what runs.
+    # v122.59: the stale-dashboard SWEEP at every install tail — an
+    # orphaned foreground dashboard instance (old code) must never survive
+    # an install while the port file still points at it (the live-caught
+    # two-day zombie).
+    znh_dashboard_sweep_stale_instances
     local _ieo_inter=1 _ieo_c _ieo_shim=""
     [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null && _ieo_inter=0
     [ -t 0 ] || _ieo_inter=0
