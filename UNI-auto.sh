@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.56"
+ZNH_VERSION="122.57"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -16096,6 +16096,20 @@ generate_dashboard() {
         </div>
         <div id="pm-bridge-containers" style="margin-top: 10px; max-height: 340px; overflow-y: auto; display:grid; gap: 8px; color: var(--muted); font-size: 0.88rem; font-weight: 800;">(loading the container discovery…)</div>
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the read-only /api/pm-bridge/discover endpoint; adopt/default-pick buttons run via allowlisted quick actions generated from the same discovery (PMBRIDGE phrase). --probe (starts unknown boxes once) is deliberately CLI-only.</div>
+      </details>
+
+      <!-- v122.57 (the user's ask): the WebUI ACTION LOG drawer — every
+           quick action is logged; failures keep a detailed incident
+           record. Fed by the read-only /api/actions-log/log endpoint. -->
+      <details>
+        <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ WebUI action log — every button press, and the detailed story when one fails</summary>
+        <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
+          Every quick action run from this dashboard is appended to the persistent action log
+          (/var/lib/zypper-auto/webui-actions.log). When a job FAILS or breaks, a complete
+          incident record — the command, exit code, duration, and the FULL job output — is kept
+          forever under /var/lib/zypper-auto/incidents/ and shown below (newest first).
+        </div>
+        <div id="webui-actions-log" style="margin-top: 10px; max-height: 340px; overflow-y: auto; display:grid; gap: 8px; color: var(--muted); font-size: 0.82rem; font-weight: 700;">(loading the action log…)</div>
       </details>
 
       <div style="margin-top: 14px;">
@@ -37146,6 +37160,43 @@ generate_dashboard() {
         html.push('</div>');
         el.innerHTML = html.join('');
     }
+    // ---- v122.57 (the user's ask): the WebUI ACTION LOG drawer — every
+    // quick action logged + detailed incident records for failures.
+    var _znhActLogData = null;
+    function _znhActLogRender() {
+        var el = document.getElementById('webui-actions-log');
+        if (!el) return;
+        var d = _znhActLogData || {};
+        var html = [];
+        var acts = (d.actions && d.actions.length) ? d.actions : [];
+        var incs = (d.incidents && d.incidents.length) ? d.incidents : [];
+        html.push('<div style="font-weight:900; color:var(--text);">Last ' + String(acts.length) + ' action(s)</div>');
+        for (var i = acts.length - 1; i >= 0 && i >= acts.length - 60; i--) {
+            var ln = String(acts[i] || '');
+            var failed = /rc=[1-9]/.test(ln);
+            html.push('<div style="padding:1px 0; color:' + (failed ? 'rgba(239,68,68,0.95); font-weight:900' : 'var(--muted)') + ';">' + _znhAppWorldsEscape(ln) + '</div>');
+        }
+        if (incs.length) {
+            html.push('<div style="margin-top:8px; font-weight:900; color:rgba(239,68,68,0.95);">FAILED INCIDENTS (' + String(incs.length) + ' newest — full detail on disk: /var/lib/zypper-auto/incidents/)</div>');
+            for (var j = 0; j < incs.length; j++) {
+                var inc = incs[j] || {};
+                html.push('<details style="margin-top:4px;"><summary style="cursor:pointer; font-weight:800; color:var(--text);">' + _znhAppWorldsEscape(String(inc.file || 'incident')) + '</summary><pre style="white-space:pre-wrap; font-size:0.74rem; color:var(--muted);">' + _znhAppWorldsEscape(String(inc.tail || '')) + '</pre></details>');
+            }
+        }
+        if (!acts.length && !incs.length) html.push('<div>(no WebUI actions logged yet — every button press from this dashboard will appear here)</div>');
+        el.innerHTML = html.join('');
+    }
+    var _znhActLogBusy = false;
+    function _znhActLogFetch() {
+        var el = document.getElementById('webui-actions-log');
+        if (!el || _znhActLogBusy || typeof _api !== 'function') return;
+        _znhActLogBusy = true;
+        _api('/api/actions-log/log').then(function(r) {
+            return r.json().then(function(j) { _znhActLogData = j || {}; });
+        }).catch(function() {}).then(function() { _znhActLogBusy = false; _znhActLogRender(); });
+    }
+    setInterval(_znhActLogFetch, 60000);
+    _znhActLogFetch();
     var _znhWinWorldInFlight = false;
     var _znhWinWorldLastFetchAt = 0;
     var _znhWinWorldMinIntervalMs = 45000;
@@ -87456,9 +87507,11 @@ def _launch_quick_action_shared(
         f'AI_TRIGGERED={1 if ai_triggered else 0}',
         f'AI_SOURCE={shlex.quote(src)}',
         f'TIMEOUT_S={timeout_s}',
+        f'CMDLINE={shlex.quote(cmd_str)}',
         'mkdir -p /var/log/zypper-auto/service-logs || true',
         'mkdir -p /var/lib/zypper-auto || true',
         'STARTED_AT="$(date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)"',
+        'STARTED_EPOCH="$(date +%s)"',
         'write_status() {',
         '  local done="$1"; local rc="$2"; local stage="$3"',
         '  local tmp="${STATUS}.tmp.$$"',
@@ -87495,6 +87548,24 @@ def _launch_quick_action_shared(
         'set -e',
         'echo "" >>"$LOG" || true',
         f'echo "{pfx} quick action rc=${{rc}}" >>"$LOG" || true',
+        # v122.57 (the user's ask — 'must log all actions at webbui so it
+        # shows log and detailed incident when it fails or breaks'): EVERY
+        # quick action is appended to the persistent consolidated ACTION
+        # LOG (append-only; survives the per-job log cleanup) — placed BEFORE
+        # the timeout branch so timed-out jobs are logged too — and a FAILED
+        # job additionally writes a DETAILED INCIDENT record (metadata + the
+        # FULL job log, kept forever) under /var/lib/zypper-auto/incidents/
+        # so a break has a complete, timestamped story.
+        'ALOG=/var/lib/zypper-auto/webui-actions.log',
+        'IDIR=/var/lib/zypper-auto/incidents',
+        'DUR=$(( $(date +%s) - ${STARTED_EPOCH:-$(date +%s)} ))',
+        'echo "$(date -u "+%Y-%m-%dT%H:%M:%SZ") rc=${rc} dur=${DUR}s action=${ACTION} title=${TITLE} ai=${AI_TRIGGERED}(${AI_SOURCE:-none})" >>"${ALOG}" 2>/dev/null || true',
+        'if [ ${rc} -ne 0 ]; then',
+        '  mkdir -p "${IDIR}" 2>/dev/null || true',
+        '  INC="${IDIR}/$(date -u "+%Y%m%dT%H%M%SZ")-$(printf "%s" "${ACTION}" | tr -c "A-Za-z0-9_.-" "_").log"',
+        '  { echo "INCIDENT: WebUI quick action FAILED"; echo "time_utc: $(date -u "+%Y-%m-%dT%H:%M:%SZ")"; echo "action: ${ACTION}"; echo "title: ${TITLE}"; echo "rc: ${rc}"; echo "duration: ${DUR}s"; echo "started_utc: ${STARTED_AT}"; echo "cmd: ${CMDLINE}"; echo "job_log: ${LOG}"; echo "=========================================="; cat "${LOG}" 2>/dev/null || true; } >"${INC}" 2>/dev/null || true',
+        '  echo "incident_file=${INC}" >>"${ALOG}" 2>/dev/null || true',
+        'fi',
         'if [ ${rc} -eq 124 ] 2>/dev/null; then',
         '  write_status 1 ${rc} timed-out',
         f'  echo "{pfx} ERROR: timed out" >>"$LOG" || true',
@@ -89890,13 +89961,41 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
         # Snapper, self-update, system-update, scrub-ghost, quick-action, diag-logs, boot stats, history, AI, arch-repos, and streaming endpoints always require auth.
-        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/boot/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/") or path.startswith("/api/events/") or path.startswith("/api/app-worlds/") or path.startswith("/api/apps/") or path.startswith("/api/pm-bridge/"):
+        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/boot/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/") or path.startswith("/api/events/") or path.startswith("/api/app-worlds/") or path.startswith("/api/apps/") or path.startswith("/api/pm-bridge/") or path.startswith("/api/actions-log/"):
             if not self._auth_ok():
                 try:
                     getattr(self.server, "_znh_log", lambda *_: None)("warn", f"Unauthorized GET {path} from {self.client_address[0]}")
                 except Exception:
                     pass
                 return _json_response(self, 401, {"error": "unauthorized"}, origin)
+
+        # --- v122.57 (the user's ask): the WebUI ACTION LOG — read-only.
+        # The last 200 consolidated action lines + the newest 10 FAILED
+        # incident records (filename + a 40-line tail each). Pure file
+        # reads (no helper subprocess, nothing can hang).
+        if path == "/api/actions-log/log":
+            _alog = "/var/lib/zypper-auto/webui-actions.log"
+            _idir = "/var/lib/zypper-auto/incidents"
+            _actions = []
+            try:
+                with open(_alog, "r", encoding="utf-8", errors="replace") as fh:
+                    _actions = [ln.rstrip("\n") for ln in fh][-200:]
+            except Exception:
+                _actions = []
+            _incidents = []
+            try:
+                _files = sorted(os.listdir(_idir), reverse=True)[:10]
+                for _fn in _files:
+                    _fp = os.path.join(_idir, _fn)
+                    try:
+                        with open(_fp, "r", encoding="utf-8", errors="replace") as fh:
+                            _tail = "".join(fh.readlines()[-40:])
+                    except Exception:
+                        _tail = ""
+                    _incidents.append({"file": _fn, "tail": _tail})
+            except Exception:
+                _incidents = []
+            return _json_response(self, 200, {"actions": _actions, "incidents": _incidents}, origin)
 
         # --- Job log streaming (SSE over fetch) ---
         # NOTE: Browsers cannot use native EventSource here because it cannot send the required
@@ -92913,7 +93012,7 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, 200, data, origin)
 
         # If we got here and the path is under an auth-required prefix, it's not implemented.
-        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/") or path.startswith("/api/app-worlds/") or path.startswith("/api/apps/") or path.startswith("/api/pm-bridge/"):
+        if path.startswith("/api/snapper/") or path.startswith("/api/self-update/") or path.startswith("/api/system/") or path.startswith("/api/scrub/") or path.startswith("/api/quick/") or path.startswith("/api/diag-logs/") or path.startswith("/api/history/") or path.startswith("/api/ai/") or path.startswith("/api/arch-repos/") or path.startswith("/api/my-tools/") or path.startswith("/api/app-worlds/") or path.startswith("/api/apps/") or path.startswith("/api/pm-bridge/") or path.startswith("/api/actions-log/"):
             return _json_response(self, 404, {"error": "not found"}, origin)
 
         if path == "/api/ping":
