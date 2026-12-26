@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.57"
+ZNH_VERSION="122.58"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -89928,6 +89928,42 @@ def _job_update_progress_dup(job: dict, line: str, pm: str = "zypper") -> None:
     job["progress"] = prog
 
 
+# v122.58 (the user's live-caught pattern: every install restarts the API
+# and orphans every OPEN confirm dialog -> 'missing/expired confirm token'
+# right after each deploy): the confirm-token store now SURVIVES restarts —
+# loaded at server construction (expired entries dropped), written after
+# every issue. Root-only 0600 file, same TTL/binding security as before.
+_CONFIRM_TOKEN_FILE = "/var/lib/zypper-auto/confirm-tokens.json"
+
+
+def _confirm_tokens_persist(store: dict) -> None:
+    try:
+        import json as _json
+        with open(_CONFIRM_TOKEN_FILE, "w", encoding="utf-8") as fh:
+            _json.dump(store, fh)
+        try:
+            os.chmod(_CONFIRM_TOKEN_FILE, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _confirm_tokens_load() -> dict:
+    try:
+        import json as _json
+        with open(_CONFIRM_TOKEN_FILE, "r", encoding="utf-8") as fh:
+            data = _json.load(fh)
+        if not isinstance(data, dict):
+            return {}
+        import time as _time
+        _now = _time.time()
+        return {k: v for k, v in data.items()
+                if isinstance(v, dict) and float(v.get("exp", 0) or 0) >= _now}
+    except Exception:
+        return {}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ZNH-Dashboard-API/1.0"
 
@@ -94358,6 +94394,7 @@ class Handler(BaseHTTPRequestHandler):
                         "exp": exp,
                         "phrase": phrase,
                     }
+                    _confirm_tokens_persist(self.server.confirm_tokens)
             except Exception:
                 return _json_response(self, 500, {"error": "failed to store confirm token"}, origin)
 
@@ -94597,6 +94634,7 @@ class Handler(BaseHTTPRequestHandler):
                         "exp": exp,
                         "phrase": required_phrase,
                     }
+                    _confirm_tokens_persist(self.server.confirm_tokens)
             except Exception:
                 return _json_response(self, 500, {"error": "failed to store confirm token"}, origin)
 
@@ -94913,6 +94951,7 @@ class Handler(BaseHTTPRequestHandler):
                         "action": "system-dup",
                         "exp": exp,
                     }
+                    _confirm_tokens_persist(self.server.confirm_tokens)
             except Exception:
                 return _json_response(self, 500, {"error": "failed to store confirm token"}, origin)
 
@@ -95736,6 +95775,7 @@ class Handler(BaseHTTPRequestHandler):
                         "params": params,
                         "exp": exp,
                     }
+                    _confirm_tokens_persist(self.server.confirm_tokens)
             except Exception:
                 return _json_response(self, 500, {"error": "failed to store confirm token"}, origin)
 
@@ -96750,6 +96790,7 @@ class Handler(BaseHTTPRequestHandler):
                         "params": params,
                         "exp": exp,
                     }
+                    _confirm_tokens_persist(self.server.confirm_tokens)
             except Exception:
                 return _json_response(self, 500, {"error": "failed to store confirm token"}, origin)
 
@@ -97262,7 +97303,7 @@ def main():
         pass
 
     # Confirmation token cache must be thread-safe (ThreadingHTTPServer).
-    httpd.confirm_tokens = {}
+    httpd.confirm_tokens = _confirm_tokens_load()
     httpd.tokens_lock = threading.Lock()
 
     try:
