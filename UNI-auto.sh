@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.45"
+ZNH_VERSION="122.46"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65515,13 +65515,33 @@ znh_windows_world_health() {
     # ZNH_WINDOWS_ERGO_MIGRATED pattern) so the heal Outcome can count it.
     ZNH_WINDOWS_POD_FIXED=0
     command -v podman >/dev/null 2>&1 || return 0
-    local _wwh_home _wwh_toml _wwh_auto _wwh_state _wwh_exit _wwh_why _wwh_verb _wwh_say=log_info
+    local _wwh_home _wwh_toml _wwh_auto _wwh_state _wwh_exit _wwh_why _wwh_verb _wwh_say=log_info _wwh_prog _wwh_its
     # v122.22: the informational lines drop to debug in the 1-minute
     # timer mode (the same _ewe_say rule as the ergonomics pass).
     [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _wwh_say=log_debug || true
     _wwh_home="${SUDO_USER_HOME:-${HOME:-}}"
     _wwh_toml="${_wwh_home}/.config/winpodx/winpodx.toml"
     [ -f "${_wwh_toml}" ] || return 0    # no winpodx config -> no windows world
+    # v122.46 (live-caught in the reprovision boot-cycle incident): an
+    # IN-FLIGHT Windows install is never touched by the heal — the builder
+    # flows (setup/reprovision) stamp windows.install_ts + progress
+    # 'provisioning…/reprovisioning…/installing…' while winpodx's recreate
+    # and dockur's unattended install cycle the pod through stop/start
+    # phases, and a heal-side start/restart in that window races the
+    # installer. TIME-BOUNDED (≤ 90 min from the stamp, so a builder that
+    # died can never leave a sticky gate); no stamp = not gated (nothing
+    # can prove an install is in flight).
+    _wwh_prog="$(znh_app_worlds_state_read windows progress 2>/dev/null || true)"
+    case "${_wwh_prog}" in
+        provisioning*|reprovisioning*|installing*)
+            _wwh_its="$(znh_app_worlds_state_read windows install_ts 2>/dev/null || true)"
+            case "${_wwh_its}" in ''|*[!0-9]*) _wwh_its="" ;; esac
+            if [ -n "${_wwh_its}" ] && [ "$(( $(date +%s) - _wwh_its ))" -lt 5400 ]; then
+                "${_wwh_say}" "[windows][heal] an install is in flight (progress: ${_wwh_prog}) — the pod is left alone until the builder flow finishes (install window ≤ 90 min)."
+                return 0
+            fi
+            ;;
+    esac
     _wwh_auto="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*auto_start[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^auto_start=/,""); print; exit}' "${_wwh_toml}" 2>/dev/null || true)"
     znh_app_worlds_user_cmd
     if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
@@ -67018,6 +67038,8 @@ WSZ2
     znh_windows_ensure_rdp_user
     znh_app_worlds_state_set windows edition "${_ewsu_ed}"
     znh_app_worlds_state_set windows progress "provisioning ${_ewsu_ed}"
+    # v122.46: the install-window stamp (the pod heal's in-flight gate).
+    znh_app_worlds_state_set windows install_ts "$(date +%s)"
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" setup </dev/null; then
         znh_app_worlds_windows_menu_hygiene
         znh_app_registry_build
@@ -67026,16 +67048,32 @@ WSZ2
         # a closed terminal never aborts the pod. Best-effort: a timeout is
         # a warn, never a failed provision (the pod keeps installing).
         log_info "[windows] driving to completion — live install progress (re-attaches if setup already waited)..."
+        # v122.46 (live-caught in the reprovision incident, same class here):
+        # a wait-ready timeout was followed by an UNCONDITIONAL 'ready' +
+        # SUCCESS + the 'your apps are in the menu' notification — while
+        # nothing was confirmed (the pod keeps installing in the
+        # background). Unconfirmed is now PARTIAL — never SUCCESS.
+        local _ewsu_wr=0
         if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" pod wait-ready --logs --timeout 600 </dev/null; then
-            log_warn "[windows] wait-ready did not confirm within 600s — the pod keeps installing; re-attach with: $(basename "${_ewsu_cmd}") pod wait-ready --logs"
+            _ewsu_wr=1
         fi
-        znh_app_worlds_state_set windows progress "ready"
-        znh_notify_desktop "Windows ready" "Your Windows apps are in the menu (the X-AppWorlds-Windows category)." normal
-        log_success "[windows] provisioned — Windows apps are in your menu (the X-AppWorlds-Windows category)."
-        update_status "SUCCESS: windows world provisioned"
+        if [ "${_ewsu_wr}" -eq 0 ]; then
+            znh_app_worlds_state_set windows progress "ready"
+            znh_app_worlds_state_set windows install_ts "" >/dev/null 2>&1 || true
+            znh_notify_desktop "Windows ready" "Your Windows apps are in the menu (the X-AppWorlds-Windows category)." normal
+            log_success "[windows] provisioned — Windows apps are in your menu (the X-AppWorlds-Windows category)."
+            update_status "SUCCESS: windows world provisioned"
+            return 0
+        fi
+        znh_app_worlds_state_set windows progress "installing ${_ewsu_ed} (unconfirmed)"
+        znh_windows_session_warmup
+        log_warn "[windows] provision STARTED ('${_ewsu_ed}') but the install did not confirm within 600s — the pod KEEPS INSTALLING in the background. PARTIAL — not SUCCESS. Watch: $(basename "${_ewsu_cmd}") pod wait-ready --logs; once ready, register the apps: sudo zypper-auto-helper --app-worlds windows pod refresh"
+        update_status "PARTIAL: windows setup started, install unconfirmed (still installing in the background)"
         return 0
     fi
     znh_app_worlds_state_set windows progress "setup failed"
+    # v122.46: the install window is over — the heal's crash-resume may act again.
+    znh_app_worlds_state_set windows install_ts "" >/dev/null 2>&1 || true
     log_error "[windows] the winpodx setup failed — running the doctor for the exact cause..."
     timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" doctor </dev/null || true
     update_status "FAILED: windows world setup"
@@ -67101,6 +67139,8 @@ znh_app_worlds_windows_reprovision() {
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
     znh_app_worlds_state_set windows edition "${_ewrp_ed}"
     znh_app_worlds_state_set windows progress "reprovisioning ${_ewrp_ed}"
+    # v122.46: the install-window stamp (the pod heal's in-flight gate).
+    znh_app_worlds_state_set windows install_ts "$(date +%s)"
     # v122.28: the fresh guest resets MaxDisconnectionTime to the winpodx
     # default (30s) — clear the fastlaunch marker so the next heal re-applies
     # the warm-session standard.
@@ -67126,16 +67166,38 @@ znh_app_worlds_windows_reprovision() {
         # re-registers the new set (the sweep is the whole-windows-world
         # removal; the new guest's own apps come back at provision time).
         znh_windows_launchers_sweep
-        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 </dev/null || true
-        znh_app_worlds_windows_menu_hygiene
-        znh_app_registry_build
-        znh_app_worlds_state_set windows progress "ready"
-        znh_notify_desktop "Windows reprovisioned" "Rebuilt as ${_ewrp_ed}; apps are re-discovered — refresh from Windows to add yours." normal
-        log_success "[windows] reprovisioned as '${_ewrp_ed}'."
-        update_status "SUCCESS: windows reprovisioned (${_ewrp_ed})"
+        # v122.46 (the user's live-caught reprovision): 'wait-ready
+        # --timeout 1800' FAILED (the ISO download + unattended install
+        # outlasted the window; the boot cycles in the streamed logs are
+        # dockur's own install reboots) yet the rc was swallowed by
+        # '|| true' and the flow printed SUCCESS + 'apps re-discovered'
+        # while NOTHING was confirmed — the install actually finished
+        # ~20 min LATER, in the background (RDP came up on its own). The
+        # rc is now captured: unconfirmed = PARTIAL, never SUCCESS; the
+        # 'ready' state is NOT claimed, the premature notification is
+        # skipped, and the session warm-up notifies when the guest is
+        # REALLY up.
+        local _ewrp_wr=0
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod wait-ready --logs --timeout 1800 </dev/null || _ewrp_wr=$?
+        if [ "${_ewrp_wr}" -eq 0 ]; then
+            znh_app_worlds_windows_menu_hygiene
+            znh_app_registry_build
+            znh_app_worlds_state_set windows progress "ready"
+            znh_app_worlds_state_set windows install_ts "" >/dev/null 2>&1 || true
+            znh_notify_desktop "Windows reprovisioned" "Rebuilt as ${_ewrp_ed}; apps are re-discovered — refresh from Windows to add yours." normal
+            log_success "[windows] reprovisioned as '${_ewrp_ed}'."
+            update_status "SUCCESS: windows reprovisioned (${_ewrp_ed})"
+            return 0
+        fi
+        znh_app_worlds_state_set windows progress "installing ${_ewrp_ed} (unconfirmed)"
+        znh_windows_session_warmup
+        log_warn "[windows] reprovision STARTED ('${_ewrp_ed}') but the install did not confirm within 1800s — the pod KEEPS INSTALLING in the background (dockur finishes the unattended install on its own; live-proven on this host: it completed ~20 min after this timeout and RDP came up by itself). PARTIAL — not SUCCESS. Watch: $(basename "${_ewrp_cmd}") pod wait-ready --logs (or: winpodx pod status); once ready, re-register the apps: sudo zypper-auto-helper --app-worlds windows pod refresh"
+        update_status "PARTIAL: windows reprovision started, install unconfirmed (still installing in the background)"
         return 0
     fi
     znh_app_worlds_state_set windows progress "reprovision failed"
+    # v122.46: the install window is over — the heal's crash-resume may act again.
+    znh_app_worlds_state_set windows install_ts "" >/dev/null 2>&1 || true
     log_error "[windows] the reprovision failed — running the doctor for the exact cause..."
     timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" doctor </dev/null || true
     update_status "FAILED: windows reprovision"
