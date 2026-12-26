@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.51"
+ZNH_VERSION="122.52"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36661,7 +36661,7 @@ generate_dashboard() {
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
         html.push('<div style="font-weight:900; color:var(--text);">Android — Waydroid (full Android in an LXC container sharing this kernel)</div>');
         if (a.installed) {
-            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + '</div>');
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + '</div>');
         } else {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed. vanilla = plain LineageOS, no Google (default) • gapps = Play Store (register the device at google.com/android/uncertified first, 10-20 min wait).</div>');
         }
@@ -36723,7 +36723,14 @@ generate_dashboard() {
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
         html.push('<button class="pill" type="button" data-qa="app-worlds-linux-boxes" title="List every distrobox on this machine (read-only)">List boxes</button>');
         html.push('<button class="pill" type="button" data-qa="app-worlds-linux-new" title="Create a NEW distrobox to this helper\'s standard (systemd init enabled, the configured linux image) and make it the linux world\'s box. ALWAYS creates a fresh box — if the standard name is taken the new box gets an -2, -3, ... suffix (never selects an existing one; use the box buttons above for that). The first run downloads the image — slow. LINUXUSE confirmation.">New standard box</button>');
+        // v122.52 (the user's ask): the GLOBAL image updater + the remove-
+        // container button (the current box; LINUXDESTROY confirmation).
+        html.push('<button class="pill" type="button" data-qa="app-worlds-linux-images-update" title="Pull the newest image for EVERY distrobox container on this machine. Boxes still running an older image get the yellow badge below; nothing is recreated automatically (packages inside a box do not survive a recreate). IMAGEUPDATE confirmation.">Update all images</button>');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-linux-destroy" style="border-color: rgba(239,68,68,0.45);" title="Remove the linux world\'s CURRENT distrobox container. Exported launchers are swept; the box is rebuilt automatically on the next .deb install. LINUXDESTROY confirmation.">Remove container</button>');
         html.push('</div>');
+        if (l.image_updates && String(l.image_updates).length) {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">⚠ <span style="color: rgba(250,204,21,0.95); font-weight:900;">IMAGE UPDATE AVAILABLE</span> — these boxes still run an older image: ' + _znhAppWorldsEscape(String(l.image_updates)) + '. Run "Update all images" to pull; recreate a box with its own verb (New standard box / pm-bridge box recreate) to start running the new image.</div>');
+        }
         html.push('</div>');
         // --- Host capabilities strip (v115 P4) ---
         var caps = d.capabilities || {};
@@ -36843,6 +36850,24 @@ generate_dashboard() {
             desc: 'Read-only listing of every distrobox container on this machine (user context).',
             copy_cmd: 'zypper-auto-helper --app-worlds linux boxes',
             danger: false,
+            interactive: false
+        });
+        // v122.52 (the user's ask): the global image updater + the remove-
+        // container bindings.
+        awBind('[data-qa="app-worlds-linux-images-update"]', {
+            action: 'app-worlds-linux-images-update',
+            title: 'App Worlds: update every container image',
+            desc: 'Pull the newest image for EVERY distrobox container (IMAGEUPDATE confirmation). Boxes still running an older image get the yellow badge; nothing is recreated automatically.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds linux images-update --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-linux-destroy"]', {
+            action: 'app-worlds-linux-destroy',
+            title: 'App Worlds: remove the current linux container',
+            desc: 'Remove the linux world\'s CURRENT distrobox container (LINUXDESTROY confirmation). Exported launchers are swept; the box is rebuilt on the next .deb install.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds linux destroy --yes',
+            danger: true,
             interactive: false
         });
         awBind('[data-qa="app-worlds-linux-new"]', {
@@ -37083,6 +37108,22 @@ generate_dashboard() {
         // state + pod controls (start/stop + the autostart toggle).
         if (d.cpu || d.mem || d.rdp_user || d.autostart) {
             html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: ' + _znhAppWorldsEscape(String(d.cpu || 'n/a')) + ' CPU • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • RDP password: ' + (d.rdp_pass ? 'set' : '(not set — auto-filled on the next start)') + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
+        }
+        // v122.52 (the user's ask): the VM ALLOCATION SPECS + the change
+        // presets — every click UPDATES immediately (winpodx re-applies a
+        // running container by itself: the VM RESTARTS with the new
+        // allocation; the Windows disk + every installed app are KEPT) and
+        // the values become the protected baseline (they survive winpodx
+        // setup/wizard rewrites).
+        if (d.vm_ram || d.vm_cpu) {
+            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">VM allocation: ' + _znhAppWorldsEscape(String(d.vm_ram || '?')) + ' GB RAM / ' + _znhAppWorldsEscape(String(d.vm_cpu || '?')) + ' CPU cores — change it (UPDATES immediately; the VM restarts to apply, the Windows disk + apps are KEPT):</div>');
+            html.push('<div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">');
+            var allocs = [[6, 4], [8, 4], [8, 8], [12, 8], [16, 8], [16, 16], [24, 12], [32, 16]];
+            for (var ai = 0; ai < allocs.length; ai++) {
+                var curAlloc = (String(d.vm_ram) === String(allocs[ai][0]) && String(d.vm_cpu) === String(allocs[ai][1]));
+                html.push('<button class="pill" type="button" data-qa="windows-allocate-' + allocs[ai][0] + 'g' + allocs[ai][1] + 'c"' + (curAlloc ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Set the Windows VM to ' + allocs[ai][0] + ' GB RAM / ' + allocs[ai][1] + ' CPU cores. UPDATES immediately — the VM restarts with the new allocation (the Windows disk and every installed app are KEPT); the values become the protected baseline. WINALLOCATE confirmation.">' + allocs[ai][0] + 'G/' + allocs[ai][1] + 'C' + (curAlloc ? ' ✓' : '') + '</button>');
+            }
+            html.push('</div>');
         }
         var autoOn = (String(d.autostart || '').toLowerCase().indexOf('on') !== -1) && (String(d.autostart || '').toLowerCase().indexOf('off') === -1) && (String(d.autostart || '') !== 'unknown');
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
@@ -61860,12 +61901,34 @@ znh_app_worlds_android_probe() {
     ZNH_AW_ANDROID_IMAGE=""
     ZNH_AW_ANDROID_VERSION=""
     ZNH_AW_ANDROID_DESKTOP_ENTRIES=0
+    ZNH_AW_ANDROID_UPDATE=0
     local _awap_cmd _awap_apps _awap_n
     _awap_cmd="$(znh_app_worlds_waydroid_cmd)"
     [ -n "${_awap_cmd}" ] && ZNH_AW_ANDROID_INSTALLED=1
     if [ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ]; then
         ZNH_AW_ANDROID_IMAGE="$(znh_app_worlds_state_read android image)"
         ZNH_AW_ANDROID_VERSION="$(znh_app_worlds_state_read android version)"
+    fi
+    # v122.52 (the user's ask): the WAYDROID UPDATE flag (the drawer's
+    # yellow badge) — a newer waydroid package in the repos. Probed via
+    # cache-only dnf (fast, no network) with a 6-hour state cache so the
+    # status cycle never hammers the rpm metadata; the flag travels in the
+    # android state (waydroid_update / waydroid_update_ts).
+    _awap_wts="$(znh_app_worlds_state_read android waydroid_update_ts 2>/dev/null || true)"
+    if [ -z "${_awap_wts}" ] || [ "$(( $(date +%s) - _awap_wts ))" -gt 21600 ] 2>/dev/null; then
+        if command -v waydroid >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then
+            _awap_rc=0
+            env LC_ALL=C dnf --cacheonly -q check-update waydroid >/dev/null 2>&1 || _awap_rc=$?
+            if [ "${_awap_rc}" -eq 100 ]; then
+                ZNH_AW_ANDROID_UPDATE=1
+                znh_app_worlds_state_set android waydroid_update true >/dev/null 2>&1 || true
+            else
+                znh_app_worlds_state_set android waydroid_update false >/dev/null 2>&1 || true
+            fi
+        fi
+        znh_app_worlds_state_set android waydroid_update_ts "$(date +%s)" >/dev/null 2>&1 || true
+    elif [ "$(znh_app_worlds_state_read android waydroid_update 2>/dev/null || true)" = "true" ]; then
+        ZNH_AW_ANDROID_UPDATE=1
     fi
     if command -v systemctl >/dev/null 2>&1; then
         # systemctl is-active PRINTS the state word but exits NON-ZERO for
@@ -61943,7 +62006,7 @@ znh_app_worlds_status_json() {
     _awsj_lat_commit="${ZNH_APP_WORLDS_PROBE_COMMIT}"
     [ -n "${_awsj_lat_date}" ] || _awsj_lat_date="$(znh_app_worlds_state_read macos latest_build_date)"
     [ -n "${_awsj_lat_commit}" ] || _awsj_lat_commit="$(znh_app_worlds_state_read macos latest_commit)"
-    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s}' \
+    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s}' \
         "$([ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_SERVICE}")" \
         "$([ "${ZNH_AW_ANDROID_BINDER}" -eq 1 ] && printf true || printf false)" \
@@ -61951,7 +62014,8 @@ znh_app_worlds_status_json() {
         "$([ "${ZNH_AW_ANDROID_INITIALIZED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_IMAGE}")" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_VERSION}")" \
-        "${ZNH_AW_ANDROID_DESKTOP_ENTRIES}")"
+        "${ZNH_AW_ANDROID_DESKTOP_ENTRIES}" \
+        "$([ "${ZNH_AW_ANDROID_UPDATE:-0}" -eq 1 ] && printf true || printf false)")"
     _awsj_macos="$(printf '{"installed":%s,"build_date":"%s","commit":"%s","prefix_present":%s,"arch":"%s","glibc_ok":%s,"update_available":%s,"latest_build_date":"%s","latest_commit":"%s"}' \
         "$([ "${ZNH_AW_MACOS_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_BUILD_DATE}")" \
@@ -61966,7 +62030,7 @@ znh_app_worlds_status_json() {
     # v125.9: 'box' is the CURRENT box (the resolver — the recorded 'use'
     # choice wins) + the new 'boxes' CSV (every distrobox) feeds the WebUI
     # card's picker.
-    _awsj_linux="$(printf '{"installed":%s,"distrobox":%s,"podman":%s,"box_present":%s,"box":"%s","image":"%s","apps":%s,"boxes":"%s"}' \
+    _awsj_linux="$(printf '{"installed":%s,"distrobox":%s,"podman":%s,"box_present":%s,"box":"%s","image":"%s","apps":%s,"boxes":"%s","image_updates":"%s"}' \
         "$([ "${ZNH_AW_LINUX_DISTROBOX:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$([ "${ZNH_AW_LINUX_PODMAN:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$([ "${ZNH_AW_LINUX_PODMAN:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
@@ -61974,7 +62038,8 @@ znh_app_worlds_status_json() {
         "$(__znh_distro_upgrade_json_escape "$(znh_app_worlds_linux_box_current)")" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_LINUX_IMAGE:-}")" \
         "${ZNH_AW_LINUX_APPS:-0}" \
-        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_LINUX_BOXES:-}")")"
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_LINUX_BOXES:-}")" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_LINUX_IMAGE_UPDATES:-}")")"
     _awsj_flatpak="$(printf '{"installed":%s,"apps":%s,"remotes":"%s"}' \
         "$([ "${ZNH_AW_FLATPAK_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "${ZNH_AW_FLATPAK_APPS:-0}" \
@@ -63031,6 +63096,56 @@ znh_app_worlds_state_boxes_add() {
     return 0
 }
 
+znh_app_worlds_images_update() {
+    # Args: <dry> <yes> — v122.52 (the user's ask): the GLOBAL image updater
+    # for ALL distrobox containers: pulls the newest image for every box on
+    # this machine (rootless, as the desktop user), reports which images
+    # moved, and lights the yellow stale-image badge for every box still
+    # RUNNING an older image. The updater NEVER recreates a box by itself —
+    # packages installed inside a box do not survive a recreate, so that
+    # stays the user's explicit choice (the existing verbs: --app-worlds
+    # linux new / --pm-bridge box <pm> recreate); the badge + the report
+    # tell the truth about which boxes run old images.
+    local _awiu_dry="$1" _awiu_yes="$2" _awiu_boxes _awiu_box _awiu_img _awiu_old _awiu_new _awiu_moved=0
+    command -v podman >/dev/null 2>&1 || { log_error "[app-worlds] podman is not installed."; return 1; }
+    znh_app_worlds_user_cmd
+    _awiu_boxes="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Labels}}' 2>/dev/null | awk -F'\t' '$2 ~ /distrobox/ {print $1}' | paste -sd' ' - 2>/dev/null || true)"
+    [ -n "${_awiu_boxes}" ] || { log_info "[app-worlds] no distrobox containers on this machine — nothing to update."; return 0; }
+    echo ""
+    echo "App Worlds — global container image update (${_awiu_boxes})"
+    if [ "${_awiu_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: podman pull the newest image for every box above + report which boxes then run a stale image (the yellow badge)."
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would pull every box image + refresh the stale-image flags."
+        return 0
+    fi
+    znh_consent sandbox-provision IMAGEUPDATE "${_awiu_yes}" \
+        "to pull the newest image for every distrobox container now" \
+        "Not confirmed (expected IMAGEUPDATE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive image update requires --yes." || return 1
+    for _awiu_box in ${_awiu_boxes}; do
+        _awiu_img="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.ImageName}}' "${_awiu_box}" 2>/dev/null || true)"
+        [ -n "${_awiu_img}" ] || continue
+        _awiu_old="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.Image}}' "${_awiu_box}" 2>/dev/null || true)"
+        echo "  ${_awiu_box}: pulling ${_awiu_img}..."
+        if env LC_ALL=C timeout 600 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman pull "${_awiu_img}" >/dev/null 2>&1; then
+            _awiu_new="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman image inspect "${_awiu_img}" -f '{{.Id}}' 2>/dev/null || true)"
+            if [ -n "${_awiu_old}" ] && [ -n "${_awiu_new}" ] && [ "${_awiu_old}" != "${_awiu_new}" ]; then
+                _awiu_moved=$((_awiu_moved + 1))
+                log_info "[app-worlds] ${_awiu_box}: a NEWER image arrived — the box still runs the old one until it is recreated (the yellow badge shows it)."
+            fi
+        else
+            log_warn "[app-worlds] ${_awiu_box}: the pull of ${_awiu_img} failed (network/registry) — skipped, nothing changed."
+        fi
+    done
+    znh_app_worlds_linux_probe
+    log_success "[app-worlds] image update complete: ${_awiu_moved} newer image(s) arrived. Stale-image boxes (yellow badge): ${ZNH_AW_LINUX_IMAGE_UPDATES:-none} — recreate a box with its own verb (--app-worlds linux new / --pm-bridge box <pm> recreate) to run the new image; packages installed inside a box do NOT survive a recreate (that is why this updater never recreates by itself)."
+    update_status "SUCCESS: container images updated (${_awiu_moved} newer)"
+    return 0
+}
+
 znh_app_worlds_linux_probe() {
     # Read-only Linux/distrobox state probes -> the ZNH_AW_LINUX_* globals.
     # NOTE: podman/distrobox run in the DESKTOP USER's context (rootless) —
@@ -63042,6 +63157,7 @@ znh_app_worlds_linux_probe() {
     ZNH_AW_LINUX_IMAGE=""
     ZNH_AW_LINUX_APPS=0
     ZNH_AW_LINUX_BOXES=""
+    ZNH_AW_LINUX_IMAGE_UPDATES=""
     command -v distrobox >/dev/null 2>&1 && ZNH_AW_LINUX_DISTROBOX=1
     command -v podman >/dev/null 2>&1 && ZNH_AW_LINUX_PODMAN=1
     ZNH_AW_LINUX_IMAGE="$(znh_app_worlds_state_read linux image)"
@@ -63057,6 +63173,19 @@ znh_app_worlds_linux_probe() {
         # (shim-verified); distrobox-labeled only — a plain podman container
         # is not enterable and is never offered.
         ZNH_AW_LINUX_BOXES="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Labels}}' 2>/dev/null | awk -F'\t' '$4 ~ /distrobox/ {print $1}' | paste -sd, - 2>/dev/null || true)"
+        # v122.52 (the user's ask): the STALE-IMAGE flags — a box whose
+        # container runs an older image ID than the image's current local
+        # ID (a newer one was pulled) lights the drawer's yellow badge.
+        # Pure local podman inspect — no network, cheap.
+        local _awlu_box _awlu_cimg _awlu_limg
+        for _awlu_box in $(printf '%s' "${ZNH_AW_LINUX_BOXES}" | tr ',' ' '); do
+            [ -n "${_awlu_box}" ] || continue
+            _awlu_cimg="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.Image}}' "${_awlu_box}" 2>/dev/null || true)"
+            _awlu_limg="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.ImageName}}' "${_awlu_box}" 2>/dev/null | xargs -r podman image inspect -f '{{.Id}}' 2>/dev/null || true)"
+            if [ -n "${_awlu_cimg}" ] && [ -n "${_awlu_limg}" ] && [ "${_awlu_cimg}" != "${_awlu_limg}" ]; then
+                ZNH_AW_LINUX_IMAGE_UPDATES="${ZNH_AW_LINUX_IMAGE_UPDATES:+${ZNH_AW_LINUX_IMAGE_UPDATES},}${_awlu_box}"
+            fi
+        done
     fi
     ZNH_AW_LINUX_APPS="$(printf '%s' "$(znh_app_worlds_state_read linux apps)" | awk -F';' 'NF>0 && $1!="" {n++} END {print n+0}')"
     return 0
@@ -64356,7 +64485,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|use|new|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate)
+            install|update|remove|list|boxes|destroy|use|new|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -64558,6 +64687,13 @@ run_app_worlds_only() {
             znh_app_worlds_linux_update "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
+        linux:images-update)
+            # v122.52 (the user's ask): the GLOBAL image updater — pulls
+            # the newest image for EVERY distrobox container + lights the
+            # yellow stale-image badges.
+            znh_app_worlds_images_update "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
         linux:remove)
             [ -n "${_aw_target}" ] || { log_error "remove needs an app id or package: --app-worlds linux remove <app-id|pkg>"; return 1; }
             znh_app_worlds_linux_remove "${_aw_target}" "${_aw_box:-$(znh_app_worlds_linux_box_current)}" "${_aw_dry}" "${_aw_yes}"
@@ -64572,6 +64708,9 @@ run_app_worlds_only() {
             return $?
             ;;
         linux:destroy)
+            # v122.52 (the user's ask): no target = the CURRENT box (the
+            # WebUI Remove-container button uses exactly this form).
+            [ -n "${_aw_target}" ] || _aw_target="$(znh_app_worlds_linux_box_current)"
             [ -n "${_aw_target}" ] || { log_error "destroy needs a box name: --app-worlds linux destroy <box>"; return 1; }
             znh_app_worlds_linux_destroy "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
             return $?
@@ -66968,12 +67107,12 @@ znh_app_worlds_winpodx_install_script() {
 
 znh_app_worlds_windows_status() {
     # Args: <json 0|1> — read-only: engine caps + pod state + app count.
-    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_rdp_pass _ews_auto _ews_stats _ews_cpu _ews_mem _ews_fsrc _ews_mm _ews_sdl _ews_n2 _ews_sess _ews_client
+    local _ews_json="${1:-0}" _ews_cmd _ews_pod _ews_apps _ews_n _ews_raw _ews_rc _ews_toml _ews_rdp _ews_rdp_pass _ews_auto _ews_stats _ews_cpu _ews_mem _ews_fsrc _ews_mm _ews_sdl _ews_n2 _ews_sess _ews_client _ews_vmram _ews_vmcput
     znh_app_worlds_windows_caps
     _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
     _ews_pod="(winpodx not installed)"
     _ews_apps=""
-    _ews_fsrc=""; _ews_mm=""; _ews_sdl=""; _ews_sess="unknown"; _ews_client="unknown (winpodx not installed)"
+    _ews_fsrc=""; _ews_mm=""; _ews_sdl=""; _ews_sess="unknown"; _ews_client="unknown (winpodx not installed)"; _ews_vmram=""; _ews_vmcput=""
     if [ -n "${_ews_cmd}" ]; then
         znh_app_worlds_user_cmd
         # v122.4 (the live-caught rc=124 doctor job): the winpodx CLI hangs
@@ -67008,6 +67147,10 @@ znh_app_worlds_windows_status() {
         if [ -f "${_ews_toml}" ]; then
             _ews_fsrc="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*freerdp_source[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^freerdp_source=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
             _ews_mm="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*multimon[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^multimon=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            # v122.52 (the user's ask): the VM allocation specs — the drawer
+            # shows them + the change presets.
+            _ews_vmram="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*ram_gb[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^ram_gb=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            _ews_vmcput="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*cpu_cores[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^cpu_cores=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
         fi
         if command -v podman >/dev/null 2>&1 \
            && env LC_ALL=C timeout 8 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
@@ -67065,7 +67208,7 @@ znh_app_worlds_windows_status() {
         # hand-built JSON unparseable (json.loads fails -> the endpoint
         # 502s with 'windows status failed'). Tabs/newlines are flattened
         # to spaces above (raw control chars are invalid in JSON strings).
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s","rdp_client":"%s"}\n' \
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
@@ -67078,7 +67221,9 @@ znh_app_worlds_windows_status() {
             "$(printf '%s' "${_ews_auto}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_cpu}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_client}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+            "$(printf '%s' "${_ews_client}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_vmram}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_vmcput}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         return 0
     fi
     echo ""
@@ -67092,6 +67237,30 @@ znh_app_worlds_windows_status() {
     echo ""
     echo "  Set up (auto-deps + UNATTENDED Windows install, Podman): zypper-auto-helper --app-worlds windows setup --yes"
     echo "  Full Windows desktop on demand: --app-worlds windows desktop"
+    return 0
+}
+
+znh_win_progress_render() {
+    # v122.52 (the user's ask): the Windows install PROGRESS BAR — dockur's
+    # streamed log lines carry percentage progress during the ~4-8 GB ISO
+    # download; this renders a LIVE one-line bar (\r-updated) so the user
+    # SEES the download moving instead of a wall of log text. dockur phase
+    # lines (its '❯' marker / 'Windows') pass through; percentage lines
+    # become the bar; everything else is swallowed (the log file keeps the
+    # full stream). Reads stdin; never fails (the caller uses PIPESTATUS
+    # for the real rc — the v100 pipeline lesson).
+    local _wpr_line _wpr_pct
+    while IFS= read -r _wpr_line; do
+        _wpr_pct="$(printf '%s' "${_wpr_line}" | grep -oE '[0-9]{1,3}%' | head -n1 | tr -d '%' || true)"
+        if [ -n "${_wpr_pct}" ] && [ "${_wpr_pct}" -le 100 ] 2>/dev/null; then
+            printf '\r  [%-20s] %3s%%  downloading the Windows ISO…' "$(printf '%*s' $(( _wpr_pct / 5 )) '' | tr ' ' '#')" "${_wpr_pct}"
+        else
+            case "${_wpr_line}" in
+                *❯*|*Windows*|*ERROR*|*FAIL*|*Timeout*) printf '\n  %s\n' "${_wpr_line}" ;;
+            esac
+        fi
+    done
+    printf '\n'
     return 0
 }
 
@@ -67209,9 +67378,14 @@ WSZ2
         # nothing was confirmed (the pod keeps installing in the
         # background). Unconfirmed is now PARTIAL — never SUCCESS.
         local _ewsu_wr=0
-        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" pod wait-ready --logs --timeout 600 </dev/null; then
-            _ewsu_wr=1
-        fi
+        # v122.52 (the user's ask): the PROGRESS BAR — the streamed dockur
+        # log lines carry the ISO download percentages; the renderer shows
+        # a live one-line bar. PIPESTATUS preserves wait-ready's OWN rc
+        # (the v100 pipeline lesson); set +e guards the pipefail pipeline.
+        set +e
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" pod wait-ready --logs --timeout 600 </dev/null 2>&1 | znh_win_progress_render
+        _ewsu_wr=${PIPESTATUS[0]}
+        set -e
         if [ "${_ewsu_wr}" -eq 0 ]; then
             znh_app_worlds_state_set windows progress "ready"
             znh_app_worlds_state_set windows install_ts "" >/dev/null 2>&1 || true
@@ -88518,6 +88692,23 @@ def _quick_action_table() -> dict:
             "phrase": "",
             "explain": "Read-only winpodx health diagnostic: deps, compose provider, pod, host ports, RDP, agent, disk, config — with per-check fix hints.",
         },
+        "app-worlds-linux-images-update": {
+            "title": "App Worlds: update every container image",
+            "cmd": [HELPER_BIN, "--app-worlds", "linux", "images-update", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "IMAGEUPDATE",
+            "explain": "Pull the newest image for EVERY distrobox container (rootless, as your user). Boxes still running an older image get the yellow badge; recreating a box with its own verb (linux new / pm-bridge box recreate) starts the new image — packages inside a box do not survive a recreate, so nothing is recreated automatically.",
+        },
+        "app-worlds-linux-destroy": {
+            "title": "App Worlds: remove the current linux container",
+            "cmd": [HELPER_BIN, "--app-worlds", "linux", "destroy", "--yes"],
+            "timeout_s": 10 * 60,
+            "needs_confirm": True,
+            "phrase": "LINUXDESTROY",
+            "explain": "Remove the linux world's CURRENT distrobox container (the default box when no name is given). Exported launchers are swept; the box is rebuilt automatically on the next .deb install.",
+            "warning": "This destroys the current linux box — packages installed inside it are lost (your files on the host are never touched).",
+        },
         "windows-pod-start": {
             "title": "Windows world: start the Windows pod",
             "cmd": [HELPER_BIN, "--app-worlds", "windows", "pod", "start"],
@@ -88675,6 +88866,26 @@ def _quick_action_table() -> dict:
     # remove, each routed through the owning world with its confirm phrase.
     try:
         tbl.update(_app_registry_quick_actions())
+        # v122.52 (the user's ask): the Windows VM ALLOCATION PRESETS — one
+        # allowlisted action per curated RAM/CPU pair (fixed argv: the
+        # browser can never inject numbers). Each UPDATES immediately
+        # (winpodx re-applies a running container by itself: the VM
+        # restarts with the new allocation, the Windows disk + apps are
+        # KEPT) and records the protected baseline.
+        for _aram, _acpu in ((6, 4), (8, 4), (8, 8), (12, 8), (16, 8), (16, 16), (24, 12), (32, 16)):
+            tbl[f"windows-allocate-{_aram}g{_acpu}c"] = {
+                "title": f"Windows world: set the VM to {_aram} GB RAM / {_acpu} CPU cores",
+                "cmd": [HELPER_BIN, "--app-worlds", "windows", "allocate", str(_aram), str(_acpu), "--yes"],
+                "timeout_s": 10 * 60,
+                "needs_confirm": True,
+                "phrase": "WINALLOCATE",
+                "explain": (
+                    f"Set the Windows VM allocation to {_aram} GB RAM / {_acpu} CPU cores. UPDATES immediately: a running "
+                    "VM restarts with the new allocation (the Windows disk and every installed app are KEPT), and the "
+                    "values become the protected baseline — they survive winpodx setup/wizard rewrites."
+                ),
+                "warning": "The Windows VM restarts to apply the new allocation (unsaved work inside Windows may be lost).",
+            }
     except Exception:
         pass
 
