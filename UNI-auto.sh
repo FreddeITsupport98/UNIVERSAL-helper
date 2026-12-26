@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.48"
+ZNH_VERSION="122.49"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -64353,7 +64353,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|use|new|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation)
+            install|update|remove|list|boxes|destroy|use|new|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -64399,9 +64399,10 @@ run_app_worlds_only() {
                 # package) are collected here in order after the repo name.
                 if [ -z "${_aw_target}" ]; then
                     _aw_target="$1"
-                elif [ "${_aw_cmd}" = "run" ] || [ "${_aw_cmd}" = "pod" ] || [ "${_aw_cmd}" = "new" ]; then
+                elif [ "${_aw_cmd}" = "run" ] || [ "${_aw_cmd}" = "pod" ] || [ "${_aw_cmd}" = "new" ] || [ "${_aw_cmd}" = "allocate" ]; then
                     # v121: windows run <app> [file] / pod autostart on — the
                     # extra positionals are collected like addrepo's (in order).
+                    # v122.49: + windows allocate <ram_gb> [cpu_cores].
                     if [ -z "${_aw_extra_key:-}" ]; then
                         _aw_extra_key="$1"
                     elif [ -z "${_aw_extra_line:-}" ]; then
@@ -64633,6 +64634,13 @@ run_app_worlds_only() {
         windows:remove)
             [ -n "${_aw_target}" ] || { log_error "remove needs an app name: --app-worlds windows remove <app>"; return 1; }
             znh_app_worlds_windows_remove "${_aw_target}"
+            return $?
+            ;;
+        windows:allocate)
+            # v122.49 (the user's ask): the engine's RAM/CPU allocation
+            # verb — writes winpodx config + the protected baseline and
+            # applies it (a running pod is recreated with storage kept).
+            znh_windows_pod_allocate "${_aw_target:-}" "${_aw_extra_key:-}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         windows:pod)
@@ -65597,8 +65605,9 @@ znh_windows_world_health() {
     # Reports a completed restart via ZNH_WINDOWS_POD_FIXED=1 (the
     # ZNH_WINDOWS_ERGO_MIGRATED pattern) so the heal Outcome can count it.
     ZNH_WINDOWS_POD_FIXED=0
+    ZNH_WINDOWS_ALLOC_FIXED=0
     command -v podman >/dev/null 2>&1 || return 0
-    local _wwh_home _wwh_toml _wwh_auto _wwh_state _wwh_exit _wwh_why _wwh_verb _wwh_say=log_info _wwh_prog _wwh_its
+    local _wwh_home _wwh_toml _wwh_auto _wwh_state _wwh_exit _wwh_why _wwh_verb _wwh_say=log_info _wwh_prog _wwh_its _wwh_bram _wwh_bcpu _wwh_ram _wwh_cpu _wwh_w2r _wwh_w2c _wwh_xcmd
     # v122.22: the informational lines drop to debug in the 1-minute
     # timer mode (the same _ewe_say rule as the ergonomics pass).
     [ -n "${ZNH_AW_HEAL_TIMER:-}" ] && _wwh_say=log_debug || true
@@ -65625,6 +65634,61 @@ znh_windows_world_health() {
             fi
             ;;
     esac
+    # v122.49 (the user's ask — the ALLOCATION DRIFT GUARD): the VM's
+    # RAM/CPU values are recorded as the PROTECTED BASELINE (windows
+    # ram_gb/cpu_cores in the state; the 'windows allocate' verb and the
+    # fresh-setup sizing write them, and the first heal pass SEEDS the
+    # baseline from the live config — work out of the box). winpodx's own
+    # setup/wizard re-run REWRITES the config with its tier values
+    # (LIVE-VERIFIED: cli/setup_cmd.py writes cfg.pod.cpu_cores/ram_gb;
+    # winpodx defaults 4c/6G) — the known rewriter signatures are REPAIRED
+    # back to the baseline (a fast config-set on the SOURCE the compose
+    # regenerates from, so the values SURVIVE every regeneration);
+    # anything else is the USER'S own 'winpodx config set' change —
+    # ADOPTED as the new baseline, never fought (the v122.27 pattern).
+    # Self-extinguishing: the repair makes the toml match again, so the
+    # 1-minute heal can never loop; winpodx 0.13's config set re-applies
+    # a RUNNING container by itself (recreate ~30s, storage preserved —
+    # LIVE-VERIFIED), so the repair reaches the VM immediately.
+    _wwh_bram="$(znh_app_worlds_state_read windows ram_gb 2>/dev/null || true)"
+    _wwh_bcpu="$(znh_app_worlds_state_read windows cpu_cores 2>/dev/null || true)"
+    _wwh_ram="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*ram_gb[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^ram_gb=/,""); print; exit}' "${_wwh_toml}" 2>/dev/null || true)"
+    _wwh_cpu="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*cpu_cores[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^cpu_cores=/,""); print; exit}' "${_wwh_toml}" 2>/dev/null || true)"
+    if [ -n "${_wwh_ram}" ] && [ -n "${_wwh_cpu}" ]; then
+        if [ -z "${_wwh_bram}" ] || [ -z "${_wwh_bcpu}" ]; then
+            # no baseline yet — SEED it from the live config (the current
+            # allocation becomes the protected baseline, no action needed).
+            znh_app_worlds_state_set windows ram_gb "${_wwh_ram}"
+            znh_app_worlds_state_set windows cpu_cores "${_wwh_cpu}"
+            "${_wwh_say}" "[windows][heal] allocation baseline seeded: ${_wwh_ram}G/${_wwh_cpu}c (now protected against winpodx setup/wizard rewrites; change it with: --app-worlds windows allocate <ram> [cpu])."
+        elif [ "${_wwh_ram}" != "${_wwh_bram}" ] || [ "${_wwh_cpu}" != "${_wwh_bcpu}" ]; then
+            read -r _wwh_w2r _wwh_w2c <<WSA3
+$(znh_windows_autosize)
+WSA3
+            if [ "${_wwh_ram}:${_wwh_cpu}" = "6:4" ] || [ "${_wwh_ram}:${_wwh_cpu}" = "${_wwh_w2r}:${_wwh_w2c}" ]; then
+                # the KNOWN rewriter signature (winpodx's own defaults or
+                # the host-aware pair a setup re-run writes) — repair.
+                _wwh_xcmd="$(znh_app_worlds_winpodx_cmd)"
+                if [ -n "${_wwh_xcmd}" ]; then
+                    znh_app_worlds_user_cmd
+                    if timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_wwh_xcmd}" config set pod.ram_gb "${_wwh_bram}" >/dev/null 2>&1 </dev/null \
+                       && timeout 30 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_wwh_xcmd}" config set pod.cpu_cores "${_wwh_bcpu}" >/dev/null 2>&1 </dev/null; then
+                        ZNH_WINDOWS_ALLOC_FIXED=1
+                        log_success "[windows][heal] ALLOCATION DRIFT repaired: the config had been rewritten to ${_wwh_ram}G/${_wwh_cpu}c (a winpodx setup/wizard signature) — restored ${_wwh_bram}G/${_wwh_bcpu}c (the protected baseline; winpodx applies a running container by itself — storage preserved, ~30s recreate)."
+                        znh_notify_desktop "Windows allocation restored" "The VM config was rewritten to ${_wwh_ram}G/${_wwh_cpu}c — restored your ${_wwh_bram}G/${_wwh_bcpu}c (applied to the running VM; the Windows disk is preserved)." normal
+                    else
+                        log_warn "[windows][heal] allocation drift detected (config: ${_wwh_ram}G/${_wwh_cpu}c, baseline: ${_wwh_bram}G/${_wwh_bcpu}c) but the config-set repair failed — re-apply with: sudo zypper-auto-helper --app-worlds windows allocate ${_wwh_bram} ${_wwh_bcpu}"
+                    fi
+                fi
+            else
+                # not a rewriter signature — the USER'S own config change:
+                # ADOPT it as the new protected baseline (never fought).
+                znh_app_worlds_state_set windows ram_gb "${_wwh_ram}"
+                znh_app_worlds_state_set windows cpu_cores "${_wwh_cpu}"
+                "${_wwh_say}" "[windows][heal] allocation change ADOPTED as the protected baseline: ${_wwh_ram}G/${_wwh_cpu}c (your own winpodx config change — it now survives rewrites)."
+            fi
+        fi
+    fi
     _wwh_auto="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*auto_start[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^auto_start=/,""); print; exit}' "${_wwh_toml}" 2>/dev/null || true)"
     znh_app_worlds_user_cmd
     if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
@@ -67112,9 +67176,14 @@ WSZ
         read -r _ewsu_ram _ewsu_cpu <<WSZ2
 $(znh_windows_autosize)
 WSZ2
-        log_info "[windows] host-aware sizing: RAM=${_ewsu_ram}G, CPU=${_ewsu_cpu} cores (half the host; override via winpodx config set pod.ram_gb / pod.cpu_cores)."
+        log_info "[windows] host-aware sizing: RAM=${_ewsu_ram}G, CPU=${_ewsu_cpu} cores (half the host; change it any time with: --app-worlds windows allocate <ram> [cpu])."
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.ram_gb "${_ewsu_ram}" >/dev/null 2>&1 </dev/null || true
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewsu_cmd}" config set pod.cpu_cores "${_ewsu_cpu}" >/dev/null 2>&1 </dev/null || true
+        # v122.49: the fresh sizing is ALSO the first protected baseline
+        # (the drift guard keeps it against winpodx setup/wizard rewrites;
+        # 'windows allocate <ram> [cpu]' changes it deliberately).
+        znh_app_worlds_state_set windows ram_gb "${_ewsu_ram}"
+        znh_app_worlds_state_set windows cpu_cores "${_ewsu_cpu}"
     fi
     # v122.13: an existing pre-setup config can carry an EMPTY rdp.user —
     # fill it before the provision so the first RemoteApp launch works.
@@ -67411,6 +67480,87 @@ znh_app_worlds_windows_remove() {
     else
         log_info "[windows] no '${_ewrm_app}' launcher found — refresh the list with: --app-worlds windows pod refresh"
     fi
+    return 0
+}
+
+znh_windows_pod_allocate() {
+    # Args: <ram_gb> [cpu_cores] <dry> <yes> — v122.49 (the user's ask): the
+    # Windows engine's RAM/CPU ALLOCATION verb. The values are written to
+    # winpodx's OWN config (pod.ram_gb / pod.cpu_cores — the SOURCE the
+    # compose.yaml is generated from, so they SURVIVE every compose
+    # regeneration: the generated file carries them as RAM_SIZE/CPU_CORES,
+    # LIVE-VERIFIED), recorded in the helper state as the PROTECTED
+    # BASELINE (the heal's drift guard re-applies them whenever a winpodx
+    # setup/wizard run rewrites the config with its own defaults/tier
+    # values), and applied: a RUNNING pod is recreated WITHOUT wiping
+    # storage (the Windows disk + every installed app are KEPT; the VM
+    # reboots with the new allocation); a STOPPED pod just gets the config
+    # (the next start regenerates the compose with the new values).
+    local _awal_ram="${1:-}" _awal_cpu="${2:-}" _awal_dry="${3:-0}" _awal_yes="${4:-0}"
+    local _awal_cmd _awal_toml _awal_cur_ram _awal_cur_cpu
+    _awal_cmd="$(znh_app_worlds_winpodx_cmd)"
+    [ -n "${_awal_cmd}" ] || { log_error "[windows] winpodx is not installed — run: zypper-auto-helper --app-worlds windows setup."; return 1; }
+    case "${_awal_ram}" in
+        ''|*[!0-9]*) log_error "usage: --app-worlds windows allocate <ram_gb> [cpu_cores] (got ram='${_awal_ram}')"; return 1 ;;
+    esac
+    if [ "${_awal_ram}" -lt 2 ] || [ "${_awal_ram}" -gt 64 ]; then
+        log_error "[windows] RAM must be 2-64 GB (got ${_awal_ram})."
+        return 1
+    fi
+    if [ -n "${_awal_cpu}" ]; then
+        case "${_awal_cpu}" in
+            ''|*[!0-9]*) log_error "usage: --app-worlds windows allocate <ram_gb> [cpu_cores] (got cpu='${_awal_cpu}')"; return 1 ;;
+        esac
+        if [ "${_awal_cpu}" -lt 1 ] || [ "${_awal_cpu}" -gt 128 ]; then
+            log_error "[windows] CPU cores must be 1-128 (got ${_awal_cpu})."
+            return 1
+        fi
+    fi
+    _awal_toml="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/winpodx.toml"
+    _awal_cur_ram=""; _awal_cur_cpu=""
+    if [ -f "${_awal_toml}" ]; then
+        _awal_cur_ram="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*ram_gb[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^ram_gb=/,""); print; exit}' "${_awal_toml}" 2>/dev/null || true)"
+        _awal_cur_cpu="$(awk '/^\[pod\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*cpu_cores[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^cpu_cores=/,""); print; exit}' "${_awal_toml}" 2>/dev/null || true)"
+    fi
+    [ -n "${_awal_cpu}" ] || _awal_cpu="${_awal_cur_cpu:-$(nproc 2>/dev/null || printf '%s' 2)}"
+    echo ""
+    echo "Windows world — VM allocation"
+    echo "  Current: ${_awal_cur_ram:-unknown} GB RAM / ${_awal_cur_cpu:-unknown} CPU cores  ->  NEW: ${_awal_ram} GB / ${_awal_cpu} cores"
+    if [ "${_awal_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: winpodx config set pod.ram_gb ${_awal_ram} + pod.cpu_cores ${_awal_cpu} -> record the protected baseline. A RUNNING pod is re-applied by winpodx itself (recreate ~30s, storage preserved)."
+        return 0
+    fi
+    # the install-window guard (the same contract as the pod heal).
+    case "$(znh_app_worlds_state_read windows progress 2>/dev/null || true)" in
+        provisioning*|reprovisioning*|installing*)
+            log_error "[windows] an install is in flight — retry the allocation after it finishes (watch: winpodx pod wait-ready --logs)."
+            return 1
+            ;;
+    esac
+    znh_consent physical WINALLOCATE "${_awal_yes}" \
+        "to set the Windows VM allocation to ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (a RUNNING VM restarts to apply it — the Windows disk and every installed app are KEPT)" \
+        "Not confirmed (expected WINALLOCATE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive allocation requires --yes." || return 1
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awal_cmd}" config set pod.ram_gb "${_awal_ram}" >/dev/null 2>&1 </dev/null || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awal_cmd}" config set pod.cpu_cores "${_awal_cpu}" >/dev/null 2>&1 </dev/null || true
+    # v122.49: record the PROTECTED BASELINE (the drift guard's truth).
+    znh_app_worlds_state_set windows ram_gb "${_awal_ram}"
+    znh_app_worlds_state_set windows cpu_cores "${_awal_cpu}"
+    # v122.49 (LIVE-VERIFIED on this host): winpodx 0.13's 'config set'
+    # AUTO-APPLIES to a running container by itself ("Applying to the
+    # running container (recreate ~30s, storage preserved)") — no explicit
+    # 'pod recreate' here (that would just reboot the VM a second time);
+    # a stopped pod picks the values up at its next start (the compose is
+    # always regenerated from the config).
+    if command -v podman >/dev/null 2>&1 \
+       && env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
+        znh_windows_session_warmup
+        log_success "[windows] allocation applied: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (winpodx config set re-applies a running container by itself — storage preserved, ~30s recreate; recorded as the protected baseline — it survives winpodx setup/wizard rewrites)."
+    else
+        log_success "[windows] allocation recorded: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the pod is stopped — the next start regenerates the compose with the new values; recorded as the protected baseline)."
+    fi
+    update_status "SUCCESS: windows allocation ${_awal_ram}G/${_awal_cpu}c"
     return 0
 }
 
@@ -70556,6 +70706,7 @@ znh_app_worlds_heal() {
     [ "${ZNH_WINDOWS_CLIENT_LEVER:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }RDP client lever"
     [ "${ZNH_WINDOWS_FASTLAUNCH:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }warm-session standard"
     [ "${ZNH_WINDOWS_MULTIMON_LEVER:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }multimon span (wayland RemoteApp)"
+    [ "${ZNH_WINDOWS_ALLOC_FIXED:-0}" -eq 1 ] && _hl_wergo="${_hl_wergo:+${_hl_wergo}, }VM allocation drift repaired"
     [ -n "${_hl_wergo}" ] && _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows RemoteApp: ${_hl_wergo}"
     # v122.22 (the user's ask): the WINDOWS-World fault detector — fast
     # podman-only (never the hangy winpodx CLI): a faulty pod (auto_start
