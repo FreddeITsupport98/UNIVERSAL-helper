@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.47"
+ZNH_VERSION="122.48"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -62586,6 +62586,70 @@ znh_app_worlds_darling_install() {
     znh_app_worlds_state_set macos arch "${_awmi_base}"
     znh_app_worlds_state_set macos installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date 2>/dev/null || printf '%s' 'unknown')"
     znh_app_worlds_state_set macos update_available false
+    # 8) v122.48 (the live-caught broken nightly — 20261221 SIGABRTed on
+    #    EVERY launch yet installed 'successfully'): the flow verified
+    #    checksums but never that mldr actually RUNS.
+    #    (a) STALE-PID CLEANUP: a crashed/killed old session leaves
+    #        ~/.darling/.init.pid naming a dead darlingserver, and darling
+    #        then refuses to boot until a manual 'darling shutdown'
+    #        (exactly this host's 'If Darling was updated while the
+    #        container was running' refusal) — a pid that is not a LIVE
+    #        darlingserver is removed.
+    #    (b) The bounded SMOKE TEST (as the DESKTOP USER, HOME-correct):
+    #        'darling shell -c echo'. rc=0 + the marker = the build is
+    #        verified LIVE (not just checksum-verified); rc=124 = the
+    #        first boot is migrating the prefix to the new image (SLOW IS
+    #        NORMAL — reported, never failed); a fast failure = the
+    #        nightly is broken on this host. Best-effort: the install
+    #        itself never flips to FAILED on the smoke (the bytes are
+    #        sha-verified; breakage is upstream's) — the state records
+    #        smoke_ok so status tells the truth, and the final result
+    #        becomes the honest PARTIAL instead of SUCCESS.
+    local _awmi_smoke=slow _awmi_user2 _awmi_home2 _awmi_pidf _awmi_pid2 _awmi_run2=() _awmi_src=0 _awmi_out2=""
+    if ! znh_app_worlds_fixture_mode; then
+        _awmi_user2="${SUDO_USER:-}"
+        if [ "$(id -u)" -eq 0 ] 2>/dev/null && [ -n "${_awmi_user2}" ] && command -v sudo >/dev/null 2>&1; then
+            _awmi_home2="$(getent passwd "${_awmi_user2}" 2>/dev/null | cut -d: -f6 || true)"
+            _awmi_run2=(sudo -H -u "${_awmi_user2}" --)
+        else
+            _awmi_user2="$(id -un 2>/dev/null || printf '%s' "${USER:-user}")"
+            _awmi_home2="${HOME:-}"
+        fi
+        if [ -n "${_awmi_home2}" ] && [ -f "${_awmi_home2}/.darling/.init.pid" ]; then
+            _awmi_pidf="${_awmi_home2}/.darling/.init.pid"
+            _awmi_pid2="$(head -n1 "${_awmi_pidf}" 2>/dev/null | tr -dc '0-9' || true)"
+            if [ -z "${_awmi_pid2}" ] || ! ps -p "${_awmi_pid2}" -o comm= 2>/dev/null | grep -q darlingserver; then
+                rm -f -- "${_awmi_pidf}" 2>/dev/null || true
+                log_info "[app-worlds] stale Darling session pid removed (${_awmi_pidf} named pid ${_awmi_pid2:-none}, not a live darlingserver — the post-update boot refusal is gone)."
+            fi
+        fi
+        _awmi_out2="$(${_awmi_run2[@]+"${_awmi_run2[@]}"} timeout 240 "$(znh_app_worlds_darling_cmd)" shell -c 'echo ZNH_SMOKE_OK' </dev/null 2>&1 || _awmi_src=$?)"
+        case "${_awmi_src}" in
+            0)
+                if printf '%s' "${_awmi_out2}" | grep -q ZNH_SMOKE_OK; then
+                    _awmi_smoke=ok
+                    znh_app_worlds_state_set macos smoke_ok true
+                    log_success "[app-worlds] mldr smoke test PASSED ('darling shell -c echo' answered as the desktop user) — the nightly ${_awmi_date} actually runs on this host, not just checksum-verified."
+                else
+                    _awmi_smoke=fail
+                    znh_app_worlds_state_set macos smoke_ok false
+                    log_error "[app-worlds] mldr smoke test FAILED — 'darling shell -c echo' exited 0 but printed nothing (rc=0, no marker; output: ${_awmi_out2:-empty}). The nightly may be broken on this host — retry with a newer build later: sudo zypper-auto-helper --app-worlds macos update"
+                fi
+                ;;
+            124)
+                _awmi_smoke=slow
+                znh_app_worlds_state_set macos smoke_ok unverified
+                log_info "[app-worlds] mldr smoke test still booting after 240s — NORMAL on the first boot after an image change (the prefix directories migrate to the new image). Verify later with: darling shell (give it a minute)."
+                ;;
+            *)
+                _awmi_smoke=fail
+                znh_app_worlds_state_set macos smoke_ok false
+                log_error "[app-worlds] mldr smoke test FAILED (rc=${_awmi_src}: the nightly ${_awmi_date} does not run on this host — the bytes are sha-verified, the build is upstream's). Retry with a newer nightly later: sudo zypper-auto-helper --app-worlds macos update — or remove: sudo zypper-auto-helper --app-worlds macos remove"
+                ;;
+        esac
+    else
+        log_info "[app-worlds][fixture] would clean a stale Darling session pid + run the bounded mldr smoke test ('darling shell -c echo' as the desktop user)."
+    fi
     echo "" | tee -a "${LOG_FILE}"
     echo "How to use macOS software now:" | tee -a "${LOG_FILE}"
     echo "  1. Start a Darling shell (creates ~/.darling on first run):  darling shell" | tee -a "${LOG_FILE}"
@@ -62594,7 +62658,13 @@ znh_app_worlds_darling_install() {
     echo "  4. GUI apps are EXPERIMENTAL — CLI tools are the reliable surface (the honest limit)." | tee -a "${LOG_FILE}"
     echo "  Update to a newer nightly later with: sudo zypper-auto-helper --app-worlds macos update" | tee -a "${LOG_FILE}"
     log_success "[app-worlds] macOS (Darling) ${_awmi_mode} complete (nightly ${_awmi_date} @ ${_awmi_commit})."
-    update_status "SUCCESS: App Worlds macos ${_awmi_mode} (${_awmi_date})"
+    # v122.48: the honest result — the smoke verdict decides SUCCESS vs
+    # PARTIAL (files sha-verified + a FAILED smoke is not a clean SUCCESS).
+    if [ "${_awmi_smoke}" = "fail" ]; then
+        update_status "PARTIAL: App Worlds macos ${_awmi_mode} (${_awmi_date}) — files sha-verified but the mldr smoke test FAILED (the nightly may be broken on this host)"
+    else
+        update_status "SUCCESS: App Worlds macos ${_awmi_mode} (${_awmi_date})"
+    fi
     return 0
 }
 
