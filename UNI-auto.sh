@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="123.1"
+ZNH_VERSION="123.2"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -72525,10 +72525,16 @@ znh_pm_bridge_use() {
     local _pbu_pm="$1" _pbu_box="$2" _pbu_spec
     [ -n "${_pbu_pm}" ] && [ -n "${_pbu_box}" ] \
         || { log_error "usage: --pm-bridge use <pm> <box>  (see --pm-bridge discover)"; return 1; }
+    # v123.2 (the user's ask — the HARD BLOCK, message-order polish): the
+    # native check now runs BEFORE the catalog lookup so 'use dnf <box>' gets
+    # the clear native refusal (previously dnf is not in the catalog, so the
+    # user saw the vague 'unknown PM' first — the block held, the message
+    # did not say WHY). A Fedora container on a Fedora host can never become
+    # the dnf default — the host's own package manager is never bridged.
+    znh_pm_bridge_is_native_on_host "${_pbu_pm}" \
+        && { log_error "[pm-bridge] '${_pbu_pm}' is the HOST's own package manager — never bridged. Run it directly on the host."; return 1; }
     _pbu_spec="$(znh_pm_bridge_lookup "${_pbu_pm}")"
     [ -n "${_pbu_spec}" ] || { log_error "[pm-bridge] unknown PM '${_pbu_pm}' (not in the bridge catalog)."; return 1; }
-    znh_pm_bridge_is_native_on_host "${_pbu_pm}" \
-        && { log_error "[pm-bridge] '${_pbu_pm}' is the HOST's own package manager — never bridged."; return 1; }
     znh_pm_bridge_box_exists "${_pbu_box}" \
         || { log_error "[pm-bridge] no container named '${_pbu_box}' exists (run --pm-bridge discover)."; return 1; }
     # v121+ (B8): a loud warning for a rootful pick (allowed — the user said
@@ -73438,9 +73444,37 @@ znh_pm_bridge_enable() {
     # confirm; boxes are created lazily on first use (one confirm each).
     local _pbe_pms="$1" _pbe_yes="$2"
     local _pbe_interactive _pbe_c _pbe_spec _pbe_pm _pbe_native _pbe_list="" _pbe_n=0
+    local _pbe_native_named=""
+    # v123.2 (the user's ask — the HARD BLOCK, named refusal): an
+    # EXPLICITLY-named PM that is native on this host is refused BY NAME
+    # BEFORE the catalog loop — dnf/rpm are NOT in the bridge catalog (they
+    # map to NATIVE), so the loop below would never see them and the user
+    # would get only the generic no-match error. 'enable dnf' on a Fedora
+    # host now says exactly what was blocked and why.
+    if [ "${_pbe_pms}" != "all" ] && [ -n "${_pbe_pms}" ]; then
+        local _pbe_np
+        for _pbe_np in $(printf '%s' "${_pbe_pms}" | tr ',' ' '); do
+            if znh_pm_bridge_is_native_on_host "${_pbe_np}"; then
+                log_error "[pm-bridge] HARD BLOCK: '${_pbe_np}' is this HOST's own package manager — a native PM is never shimmed and never routed to any container (a Fedora container on this Fedora system can never capture it). Run it directly."
+                return 1
+            fi
+        done
+    fi
     while IFS= read -r _pbe_spec; do
         _pbe_pm="${_pbe_spec%%|*}"
-        znh_pm_bridge_is_native_on_host "${_pbe_pm}" && continue
+        # v123.2 (the user's ask — the HARD BLOCK, made LOUD): an
+        # EXPLICITLY-named native PM (e.g. 'enable dnf' on a Fedora host)
+        # now says so by name instead of being silently skipped — the user
+        # asked for a hard block on a Fedora container capturing dnf; the
+        # block held before, the refusal must also be impossible to miss.
+        if znh_pm_bridge_is_native_on_host "${_pbe_pm}"; then
+            if [ "${_pbe_pms}" != "all" ] && [ -n "${_pbe_pms}" ]; then
+                case ",${_pbe_pms}," in *",${_pbe_pm},"*)
+                    _pbe_native_named="${_pbe_native_named:+${_pbe_native_named},}${_pbe_pm}"
+                    ;; esac
+            fi
+            continue
+        fi
         if [ "${_pbe_pms}" = "all" ] || [ -z "${_pbe_pms}" ]; then
             [ "$(printf '%s' "${_pbe_spec}" | cut -d'|' -f6)" = "1" ] || continue
         else
@@ -73448,6 +73482,10 @@ znh_pm_bridge_enable() {
         fi
         _pbe_list="${_pbe_list:+${_pbe_list} }${_pbe_pm}"
     done < <(znh_pm_bridge_pms_spec)
+    if [ -n "${_pbe_native_named}" ]; then
+        log_error "[pm-bridge] HARD BLOCK: '${_pbe_native_named}' is this HOST's own package manager — a native PM is never shimmed and never routed to any container (a Fedora container on this Fedora system can never capture it). Run it directly."
+        return 1
+    fi
     [ -n "${_pbe_list}" ] || { log_error "[pm-bridge] no foreign PMs matched (native PMs are never shimmed)."; return 1; }
     echo ""
     echo "PM bridge enable [${_pbe_list}]"
