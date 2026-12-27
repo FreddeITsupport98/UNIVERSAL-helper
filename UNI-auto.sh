@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="123.2"
+ZNH_VERSION="124.0"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -53642,6 +53642,14 @@ PYUCA3
         /var/lib/zypper-auto/app-worlds-state.json \
         /var/lib/zypper-auto/app-registry.json \
         /var/lib/zypper-auto/app-worlds-notify.state || true
+    # v124.0 (always-updated rule): the Wine world user trees — the per-app
+    # prefixes + the least-privilege data drives are USER data (a root rm -rf
+    # of a user tree is refused by design); only the EMPTY dirs are removed,
+    # with the honest manual hint otherwise.
+    if [ -n "${SUDO_USER_HOME:-}" ]; then
+        execute_guarded "Remove the empty-only Wine world dirs (prefixes/data)" rmdir "${SUDO_USER_HOME}/.local/share/zypper-auto/wine-prefixes" "${SUDO_USER_HOME}/.local/share/zypper-auto/wine-data" 2>/dev/null || true
+        log_info "[uninstall] Wine app prefixes + data under ${SUDO_USER_HOME}/.local/share/zypper-auto/wine-* are KEPT (user data; remove yourself: rm -rf ${SUDO_USER_HOME}/.local/share/zypper-auto/wine-prefixes ${SUDO_USER_HOME}/.local/share/zypper-auto/wine-data) — the Wine box is a podman container: podman rm appworlds-wine."
+    fi
     # Same empty-only cleanup for the App Worlds download cache dir.
     execute_guarded "Remove App Worlds cache dir if empty (/var/cache/zypper-auto/app-worlds)" rmdir "/var/cache/zypper-auto/app-worlds" || true
 
@@ -64613,6 +64621,24 @@ try:
         })
 except Exception:
     pass
+# v124.0: the WINE world feed — every installed wine app (per-app prefix,
+# least-privilege drives) appears in the unified registry + the All Apps
+# drawer, and is removable via the standard 'app remove' routing.
+win = state.get("wine", {}) if isinstance(state.get("wine"), dict) else {}
+try:
+    for entry in str(win.get("apps", "")).split(";"):
+        if not entry or ":" not in entry:
+            continue
+        appid, _rest = entry.split(":", 1)
+        apps.append({
+            "world": "wine", "id": appid, "name": appid, "version": "",
+            "origin": "Wine (compatibility layer)",
+            "box": str(win.get("box", "")),
+            "update_available": False,
+            "isolation": "rootless distrobox + Wine (least-privilege drives)",
+        })
+except Exception:
+    pass
 mac = state.get("macos", {}) if isinstance(state.get("macos"), dict) else {}
 if str(mac.get("installed", "")).lower() == "true":
     apps.append({
@@ -64885,7 +64911,7 @@ run_app_worlds_only() {
                     *) _aw_cmd="status" ;;
                 esac
                 ;;
-            android|macos|linux|flatpak|windows)
+            android|macos|linux|flatpak|windows|wine)
                 [ -z "${_aw_world}" ] || { log_error "Only one world per invocation (got '$1' after '${_aw_world}')."; return 1; }
                 _aw_world="$1"
                 _aw_cmd="status"
@@ -65028,6 +65054,29 @@ run_app_worlds_only() {
         flatpak:status)
             if [ "${_aw_json}" -eq 1 ]; then znh_app_worlds_status_json flatpak; else znh_app_worlds_print_status flatpak; fi
             return 0
+            ;;
+        wine:status)
+            znh_wine_status "${_aw_json}"
+            return 0
+            ;;
+        wine:list)
+            znh_wine_list
+            return 0
+            ;;
+        wine:install)
+            [ -n "${_aw_target}" ] || { log_error "wine install needs a .exe/.msi file: --app-worlds wine install <file>"; return 1; }
+            znh_wine_install_app "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        wine:run)
+            [ -n "${_aw_target}" ] || { log_error "wine run needs an app id: --app-worlds wine run <appid>"; return 1; }
+            znh_wine_run_app "${_aw_target}"
+            return $?
+            ;;
+        wine:remove)
+            [ -n "${_aw_target}" ] || { log_error "wine remove needs an app id: --app-worlds wine remove <appid>"; return 1; }
+            znh_wine_remove_app "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
             ;;
         macos:check)
             if znh_app_worlds_darling_check; then
@@ -65653,7 +65702,9 @@ znh_app_install_file() {
             [ "${_iff_dry}" -eq 1 ] && { echo "[dry-run] Would run $(basename "${_iff_f}") in the WINDOWS guest (WinPodX) — see the windows dry-run for the full phase list."; return 0; }
             # v125.7: the full magic-detect + prompt-to-install + phases live
             # in the windows handler (one implementation, both fronts).
-            znh_app_worlds_windows_install_app "${_iff_f}" "${_iff_dry}" "${_iff_yes}"
+            # v124.0 (the user's ask): the file-manager front also gets the
+            # Wine-vs-real-Windows ASK (with the automatic VM fallback).
+            znh_wine_or_windows_install "${_iff_f}" "${_iff_dry}" "${_iff_yes}"
             _iff_rc=$?
             ;;
         android-apk)
@@ -69820,11 +69871,11 @@ run_app_command() {
                     return 1
                     ;;
                 *.exe|*.EXE|*.msi|*.MSI)
-                    # v121: the Windows world — real Windows in a Podman/KVM
-                    # container, RemoteApp native windows (replaces the old
-                    # Bottles/VFIO guidance stub; the VFIO VM stays the
-                    # GPU-heavy route — both use KVM, not at the same time).
-                    znh_app_worlds_windows_install_app "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
+                    # v124.0 (the user's ask): a Windows program now gets the
+                    # WORLD CHOICE — Wine (fast, the compatibility stack in a
+                    # rootless container) or real Windows (WinPodX, guaranteed
+                    # KVM VM); a Wine failure falls back to the VM automatically.
+                    znh_wine_or_windows_install "${_ap_target}" "${_ap_dry}" "${_ap_yes}"
                     return $?
                     ;;
                 # v122.39: .dmg/.pkg now route through the AUTOMATED macOS
@@ -71423,6 +71474,440 @@ EOF
     return 0
 }
 
+# --- v124.0: THE WINE WORLD (the unified plan) ---
+# --- the lightweight, no-licensing counterpart to the WinPodX world: ---
+# --- Wine first (fast), real Windows as the guaranteed fallback. ---
+ZNH_APP_WORLDS_WINE_BOX="${ZNH_APP_WORLDS_WINE_BOX:-appworlds-wine}"
+ZNH_APP_WORLDS_WINE_IMAGE="${ZNH_APP_WORLDS_WINE_IMAGE:-docker.io/library/archlinux:latest}"
+
+znh_wine_box_current() {
+    # The wine world box name (config-overridable, env hook for tests).
+    printf '%s' "${ZNH_APP_WORLDS_WINE_BOX}"
+    return 0
+}
+
+znh_wine_prefixes_dir() {
+    printf '%s' "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/wine-prefixes"
+    return 0
+}
+
+znh_wine_data_dir() {
+    printf '%s' "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/wine-data"
+    return 0
+}
+
+znh_wine_state_apps_set() {
+    # Args: <appid> <spec|''> — set (or drop, when spec is empty) one wine
+    # app entry in the state apps list ("appid:exename;appid2:exe2").
+    local _was_app="$1" _was_spec="$2" _was_cur _was_new="" _was_e
+    _was_cur="$(znh_app_worlds_state_read wine apps)"
+    local IFS=';'
+    # shellcheck disable=SC2086
+    for _was_e in ${_was_cur}; do
+        [ -n "${_was_e}" ] || continue
+        case "${_was_e}" in "${_was_app}:*") continue ;; esac
+        _was_new="${_was_new:+${_was_new};}${_was_e}"
+    done
+    unset IFS
+    [ -z "${_was_spec}" ] || _was_new="${_was_new:+${_was_new};}${_was_app}:${_was_spec}"
+    znh_app_worlds_state_set wine apps "${_was_new}"
+    return 0
+}
+
+znh_wine_state_apps_count() {
+    printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | awk -F';' 'NF>0 && $1!="" {n++} END {print n+0}'
+    return 0
+}
+
+znh_app_worlds_ensure_engine_wine() {
+    # Args: <yes> — v124.0: provision the WINE world engine — a dedicated
+    # rootless distrobox (freshest Wine + winetricks + the Vulkan userspace
+    # so DXVK-class graphics work later) as the desktop user. ONE
+    # ENGINEINSTALL confirm (remembered, idempotent — the v115 pattern).
+    local _znw_yes="$1" _znw_box _znw_image _znw_rc
+    _znw_box="$(znh_wine_box_current)"
+    _znw_image="${ZNH_APP_WORLDS_WINE_IMAGE}"
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would provision the Wine box '${_znw_box}' from ${_znw_image} (wine + winetricks + Vulkan)."
+        znh_app_worlds_state_set wine installed true
+        return 0
+    fi
+    znh_app_worlds_user_cmd
+    # Fast path: the box exists AND wine answers inside it.
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_znw_box}" 2>/dev/null \
+       && ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1' 2>/dev/null; then
+        znh_app_worlds_state_set wine installed true
+        znh_app_worlds_state_set wine box "${_znw_box}"
+        return 0
+    fi
+    echo ""
+    echo "The Wine world needs its engine: a rootless distrobox '${_znw_box}' from ${_znw_image}"
+    echo "  with Wine + winetricks + the Vulkan userspace (graphics-ready). Installs land INSIDE the"
+    echo "  box (surfaced to menu/PATH), NOT in the host rpm database."
+    znh_consent sandbox-provision ENGINEINSTALL "${_znw_yes}" \
+        "to provision the Wine world engine (box ${_znw_box} from ${_znw_image})" \
+        "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
+    if ! znh_app_worlds_linux_ensure_box "${_znw_box}" "${_znw_image}"; then
+        log_error "[wine] the box creation failed (network? image pull?)."
+        return 1
+    fi
+    # v124.0 (live-caught in the round-trip): the FIRST distrobox enter
+    # runs the full distrobox-init (user + passwordless sudo setup) — an
+    # engine install entering immediately after the create races it and
+    # pacman fails before sudo exists. WAIT for in-box passwordless sudo
+    # (podman exec as the desktop user; bounded, honest timeout).
+    local _znw_su_try _znw_su_ok=0
+    for _znw_su_try in 1 2 3 4 5 6; do
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 20 podman exec "${_znw_box}" sudo -n true 2>/dev/null; then
+            _znw_su_ok=1
+            break
+        fi
+        log_info "[wine] waiting for the fresh box init (in-box sudo not ready yet; try ${_znw_su_try}/6)..."
+        sleep 10
+    done
+    if [ "${_znw_su_ok}" -ne 1 ]; then
+        log_error "[wine] the box init never made sudo usable — inspect: podman logs ${_znw_box}"
+        return 1
+    fi
+    # In-box engine install (idempotent: only when wine does not answer).
+    # NOTE: no apostrophes inside the single-quoted in-box script (the
+    # v122.76 sh-c-quote lint class). One retry for a slow mirror.
+    local _znw_ins_try _znw_ins_rc=1
+    for _znw_ins_try in 1 2; do
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; sudo pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader mesa-vulkan-drivers >/dev/null 2>&1; command -v wine >/dev/null 2>&1 || exit 1; sudo sed -i "/^#\[multilib\]/,+1{s/^#//}" /etc/pacman.conf 2>/dev/null || true; sudo pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-mesa-vulkan-drivers >/dev/null 2>&1 || true; exit 0'; then
+            _znw_ins_rc=0
+            break
+        fi
+        [ "${_znw_ins_try}" -lt 2 ] && log_info "[wine] the in-box engine install did not complete — retrying once (a slow mirror can do this)..."
+    done
+    if [ "${_znw_ins_rc}" -ne 0 ]; then
+        log_error "[wine] the in-box engine install failed — inspect: distrobox enter ${_znw_box} -- pacman -S wine"
+        return 1
+    fi
+    znh_app_worlds_state_set wine installed true
+    znh_app_worlds_state_set wine box "${_znw_box}"
+    znh_app_worlds_state_set wine image "${_znw_image}"
+    log_success "[wine] the engine is ready (box '${_znw_box}'; wine answers inside it)."
+    return 0
+}
+
+znh_wine_app_id_from_file() {
+    # Args: <file> — a safe app id from the filename (lowercase alnum + dashes).
+    local _wid_b _wid_out _wid_c
+    _wid_b="$(basename "${1:-}" | sed 's/\.[Ee][Xx][Ee]$//; s/\.[Mm][Ss][Ii]$//')"
+    _wid_out=""
+    for (( _wid_i=0; _wid_i<${#_wid_b}; _wid_i++ )); do
+        _wid_c="${_wid_b:_wid_i:1}"
+        case "${_wid_c}" in
+            [a-zA-Z0-9._-]) _wid_out="${_wid_out}${_wid_c}" ;;
+            *) _wid_out="${_wid_out}-" ;;
+        esac
+    done
+    printf '%s' "${_wid_out}" | tr '[:upper:]' '[:lower:]' | cut -c1-60 | sed 's/^-*//; s/-*$//'
+    return 0
+}
+
+znh_wine_prefix_setup() {
+    # Args: <appid> — create (idempotent) the per-app WINEPREFIX with the
+    # LEAST-PRIVILEGE system integration (the plan Phase 5 — the drives and
+    # the folder redirects ship TOGETHER or the wall is incomplete):
+    #   - NO blanket z: -> / (the stock-Wine footgun: the app would see the
+    #     whole disk); instead a per-app data drive d: only.
+    #   - The user shell folders (Documents/Downloads/Desktop/Pictures/
+    #     Music/Videos) are symlinked to the HOST equivalents — exactly what
+    #     winecfg Desktop Integration does — so Open/Save show the real files.
+    #   - Optional opt-in (ZNH_APP_WORLDS_WINE_FULL_FS=on) re-adds z: -> /.
+    local _zps_app="$1" _zps_pfx _zps_data _zps_users _zps_f _zps_user _zps_box
+    _zps_pfx="$(znh_wine_prefixes_dir)/${_zps_app}"
+    _zps_data="$(znh_wine_data_dir)/${_zps_app}"
+    _zps_box="$(znh_wine_box_current)"
+    _zps_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _zps_user="${_zps_user:-${USER:-user}}"
+    mkdir -p "${_zps_pfx}" "${_zps_data}" 2>/dev/null || true
+    # v124.0 (live-caught, the v122.35 class): a ROOT-context helper created
+    # these dirs root-owned — the user wine then dies with "wine: cannot use
+    # directory ... Permission denied". Hand the WHOLE wine tree back to the
+    # desktop user whenever we run as root (the established chown-back
+    # pattern; recursive on OUR OWN tree only).
+    if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${_zps_user}" ]; then
+        chown -R "${_zps_user}:${_zps_user}" "$(znh_wine_prefixes_dir)" "$(znh_wine_data_dir)" 2>/dev/null || true
+    fi
+    if [ ! -d "${_zps_pfx}/drive_c" ]; then
+        # First init (in-box; home is shared so the prefix path matches).
+        # v124.0: the wine world operates in the USER session — pass the
+        # DISPLAY/XDG env through (sudo strips it; distrobox propagates
+        # whatever env the enter carries; the root-context fallback :0
+        # keeps it working from the helper).
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 300 distrobox enter "${_zps_box}" -- env WINEPREFIX="${_zps_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u "${_zps_user}" 2>/dev/null || echo 1000)}" wineboot -i >/dev/null 2>&1; then
+            log_error "[wine] the prefix init failed (wineboot -i)."
+            return 1
+        fi
+    fi
+    # LEAST-PRIVILEGE drives — remove the blanket z: unless opted in.
+    if [ "${ZNH_APP_WORLDS_WINE_FULL_FS:-off}" = "on" ]; then
+        rm -f "${_zps_pfx}/dosdevices/z:" 2>/dev/null || true
+        ln -sfn / "${_zps_pfx}/dosdevices/z:" 2>/dev/null || true
+    else
+        rm -f "${_zps_pfx}/dosdevices/z:" 2>/dev/null || true
+    fi
+    rm -f "${_zps_pfx}/dosdevices/d:" 2>/dev/null || true
+    ln -sfn "${_zps_data}" "${_zps_pfx}/dosdevices/d:" 2>/dev/null || true
+    # Folder redirects (the winecfg Desktop Integration mechanism).
+    _zps_users="${_zps_pfx}/drive_c/users/${_zps_user}"
+    mkdir -p "${_zps_users}" 2>/dev/null || true
+    for _zps_f in Documents Downloads Desktop Pictures Music Videos; do
+        if [ -d "${SUDO_USER_HOME:-${HOME}}/${_zps_f}" ]; then
+            rm -rf "${_zps_users}/${_zps_f}" 2>/dev/null || true
+            ln -sfn "${SUDO_USER_HOME:-${HOME}}/${_zps_f}" "${_zps_users}/${_zps_f}" 2>/dev/null || true
+        fi
+    done
+    return 0
+}
+
+znh_wine_recipe_write() {
+    # Args: <appid> <exename> — the two-section recipe JSON (the plan Phase 2):
+    # compatibility + system_integration. The recipe is the SOURCE OF TRUTH —
+    # the prefix is disposable and rebuildable from it. The initial recipe is
+    # the conservative rung (system Wine, WineD3D, no sync); the plan-s
+    # fallback-ladder rungs (DXVK -> WineD3D, fsync -> esync -> none, flavor
+    # swap, Mono <-> dotnet) are recorded as the documented next steps so the
+    # engine can walk them without a recipe-format change.
+    local _zrw_app="$1" _zrw_exe="$2" _zrw_pfx
+    _zrw_pfx="$(znh_wine_prefixes_dir)/${_zrw_app}"
+    ZNH_WINE_APP="${_zrw_app}" ZNH_WINE_EXE="${_zrw_exe}" ZNH_WINE_PFX="${_zrw_pfx}" \
+    ZNH_WINE_DATA="$(znh_wine_data_dir)/${_zrw_app}" ZNH_WINE_FULL_FS="${ZNH_APP_WORLDS_WINE_FULL_FS:-off}" \
+    python3 - <<'PYWINE'
+import json, os
+app = os.environ["ZNH_WINE_APP"]
+recipe = {
+    "schema": 1,
+    "app_id": app,
+    "created": __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime()),
+    "compatibility": {
+        "runner": "wine-system",
+        "winearch": "win64",
+        "graphics": "wined3d",
+        "dotnet": "wine-mono-prompt",
+        "web": "wine-gecko-prompt",
+        "audio": "default",
+        "verbs": [],
+        "sync": "none",
+        "env": {},
+        "ladder_next": ["dxvk", "fsync", "wine-staging", "proton-ge"],
+    },
+    "system_integration": {
+        "prefix": os.environ["ZNH_WINE_PFX"],
+        "data_drive": os.environ["ZNH_WINE_DATA"],
+        "drives": {"c:": "prefix", "d:": "per-app data"},
+        "z_drive": "removed" if os.environ.get("ZNH_WINE_FULL_FS") != "on" else "full-fs-opt-in",
+        "folder_redirects": ["Documents", "Downloads", "Desktop", "Pictures", "Music", "Videos"],
+        "picker": "opportunistic",
+        "exposure": "user-folders",
+        "exe": os.environ["ZNH_WINE_EXE"],
+    },
+}
+import tempfile
+path = os.path.join(os.environ["ZNH_WINE_PFX"], "recipe.json")
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False, mode="w")
+with tmp as f:
+    json.dump(recipe, f, indent=2)
+    f.write("\n")
+import os as _os
+_os.replace(tmp.name, path)
+print("recipe written: " + path)
+PYWINE
+    return 0
+}
+
+znh_wine_launcher_write() {
+    # Args: <appid> <display-name> — the host .desktop that launches the app
+    # through the helper (self-contained: the run verb resolves the prefix
+    # + the exe from the state/recipe) — the X-AppWorlds tag + the world tag.
+    local _zlw_app="$1" _zlw_name="$2" _zlw_file _zlw_dir
+    _zlw_dir="$(znh_app_worlds_apps_dir)"
+    _zlw_file="${_zlw_dir}/${_zlw_app}.desktop"
+    mkdir -p "${_zlw_dir}" 2>/dev/null || true
+    cat >"${_zlw_file}" <<WINEDESK
+[Desktop Entry]
+Type=Application
+Name=${_zlw_name}
+Exec=zypper-auto-helper --app-worlds wine run ${_zlw_app}
+Icon=applications-other
+Categories=X-AppWorlds;
+Terminal=false
+WINEDESK
+    chmod 644 "${_zlw_file}" 2>/dev/null || true
+    printf '%s' "${_zlw_file}"
+    return 0
+}
+
+znh_wine_install_app() {
+    # Args: <file.exe|.msi> <dry> <yes> — v124.0: the Wine world install:
+    # engine -> per-app least-privilege prefix -> run the installer in the
+    # box (live I/O) -> export the launcher -> registry. ON FAILURE the
+    # honest message + the plan-s fallback: automatic redirect to the
+    # real-Windows (WinPodX) world (the user-s explicit ask).
+    local _zwi_file="$1" _zwi_dry="$2" _zwi_yes="$3" _zwi_app _zwi_pfx _zwi_rc _zwi_launcher _zwi_name
+    [ -f "${_zwi_file}" ] || { log_error "no such file: ${_zwi_file}"; return 1; }
+    _zwi_app="$(znh_wine_app_id_from_file "${_zwi_file}")"
+    _zwi_name="$(basename "${_zwi_file}" | sed 's/\.[Ee][Xx][Ee]$//; s/\.[Mm][Ss][Ii]$//')"
+    echo ""
+    echo "Wine world — install [${_zwi_name}] (app id: ${_zwi_app})"
+    echo "  Runs the installer through Wine inside the rootless ${ZNH_APP_WORLDS_WINE_BOX} box; the app gets a"
+    echo "  per-app prefix with LEAST-PRIVILEGE integration (no blanket Z: to your whole disk; Documents/Downloads/Desktop point at your real folders)."
+    echo "  GUI apps appear in the KDE menu; installed files stay INSIDE the container world (never in the host rpm database)."
+    if [ "${_zwi_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: ensure the engine -> create the per-app prefix (least-privilege) -> run the installer in the box -> export the menu launcher."
+        return 0
+    fi
+    znh_consent sandbox-provision WINEINSTALL "${_zwi_yes}" \
+        "to install '${_zwi_name}' in the Wine world (per-app prefix, least-privilege drives)" \
+        "Not confirmed (expected WINEINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive install requires --yes." || return 1
+    znh_app_worlds_ensure_engine_wine "${_zwi_yes}" || return 1
+    znh_wine_prefix_setup "${_zwi_app}" || return 1
+    _zwi_pfx="$(znh_wine_prefixes_dir)/${_zwi_app}"
+    # The home is SHARED with the box (distrobox) so the file path works
+    # in-box as-is (the linux-world stage-dir lesson). Live I/O: prompts and
+    # installers stay interactive on the calling terminal.
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 wine "$(readlink -f "${_zwi_file}")"
+    _zwi_rc=$?
+    if [ "${_zwi_rc}" -ne 0 ]; then
+        log_warn "[wine] the installer run failed (rc=${_zwi_rc}) — Wine could not complete this install."
+        # THE FALLBACK (the user-s ask + the plan Phase 9/10): redirect to
+        # the real-Windows (WinPodX) world — the guaranteed path. The windows
+        # flow has its own provisioning + consent for the heavy steps.
+        echo ""
+        echo "  Falling back to the REAL WINDOWS (WinPodX) world — the guaranteed path (it provisions its own VM with its own confirm)."
+        znh_app_worlds_windows_install_app "${_zwi_file}" "${_zwi_dry}" "${_zwi_yes}"
+        return $?
+    fi
+    znh_wine_recipe_write "${_zwi_app}" "$(basename "${_zwi_file}")" >/dev/null 2>&1 || true
+    _zwi_launcher="$(znh_wine_launcher_write "${_zwi_app}" "${_zwi_name}")"
+    znh_wine_state_apps_set "${_zwi_app}" "$(basename "${_zwi_file}")"
+    znh_app_registry_build
+    log_success "[wine] '${_zwi_name}' installed in the Wine world (prefix: ${_zwi_pfx}; launcher: ${_zwi_launcher}). Launch it from the KDE menu (X-AppWorlds) or: zypper-auto-helper --app-worlds wine run ${_zwi_app}"
+    update_status "SUCCESS: wine install (${_zwi_app})"
+    return 0
+}
+
+znh_wine_run_app() {
+    # Args: <appid> — launch an installed wine app (its launcher Exec).
+    local _zwr_app="$1" _zwr_exe _zwr_pfx _zwr_box
+    _zwr_exe="$(printf '%s' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -m1 "^${_zwr_app}:" | cut -d: -f2)"
+    [ -n "${_zwr_exe}" ] || { log_error "no wine app named '${_zwr_app}' (see: zypper-auto-helper --app-worlds wine list)"; return 1; }
+    _zwr_pfx="$(znh_wine_prefixes_dir)/${_zwr_app}"
+    if [ ! -d "${_zwr_pfx}" ]; then
+        log_error "the prefix for '${_zwr_app}' is gone — remove the app and re-install it (the recipe is kept in the state)."
+        return 1
+    fi
+    _zwr_box="$(znh_wine_box_current)"
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_zwr_box}" -- env WINEPREFIX="${_zwr_pfx}" WINEARCH=win64 wine "${_zwr_exe}"
+    return $?
+}
+
+znh_wine_remove_app() {
+    # Args: <appid> <dry> <yes> — remove the per-app prefix + data drive +
+    # launcher + registry entry. The BOX and the engine stay (other apps).
+    local _zwm_app="$1" _zwm_dry="$2" _zwm_yes="$3" _zwm_pfx _zwm_data _zwm_home
+    _zwm_pfx="$(znh_wine_prefixes_dir)/${_zwm_app}"
+    _zwm_data="$(znh_wine_data_dir)/${_zwm_app}"
+    _zwm_home="$(dirname "$(dirname "${_zwm_pfx}")")"
+    if [ ! -d "${_zwm_pfx}" ] && [ -z "$(printf '%s' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -m1 "^${_zwm_app}:")" ]; then
+        log_error "no wine app named '${_zwm_app}' (see: zypper-auto-helper --app-worlds wine list)"
+        return 1
+    fi
+    echo ""
+    echo "Wine world — remove [${_zwm_app}]"
+    echo "  Removes: the per-app prefix (all its files) + its data drive + the menu launcher + the registry entry."
+    echo "  Keeps: the Wine box itself (other wine apps) and everything else on the host."
+    if [ "${_zwm_dry}" -eq 1 ]; then
+        echo "[dry-run] Would remove: ${_zwm_pfx} + ${_zwm_data} + the launcher + the registry row."
+        return 0
+    fi
+    znh_consent destructive WINEREMOVE "${_zwm_yes}" \
+        "to remove the wine app '${_zwm_app}' (its prefix and data are deleted)" \
+        "Not confirmed (expected WINEREMOVE); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
+    rm -rf -- "${_zwm_pfx}" "${_zwm_data}" 2>/dev/null || true
+    rm -f "$(znh_app_worlds_apps_dir)/${_zwm_app}.desktop" 2>/dev/null || true
+    znh_wine_state_apps_set "${_zwm_app}" ""
+    znh_app_registry_build
+    log_success "[wine] '${_zwm_app}' removed (the box and other wine apps are untouched)."
+    update_status "SUCCESS: wine remove (${_zwm_app})"
+    return 0
+}
+
+znh_wine_list() {
+    printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -v '^$' | while IFS= read -r _zwl_row; do
+        [ -n "${_zwl_row}" ] || continue
+        printf '  %-40s %s\n' "${_zwl_row%%:*}" "wine prefix: $(znh_wine_prefixes_dir)/${_zwl_row%%:*}"
+    done
+    return 0
+}
+
+znh_wine_status() {
+    # Args: <json 0|1> — the wine world status (read-only, no root).
+    local _zws_json="$1" _zws_n _zws_installed _zws_box _zws_vul
+    _zws_n="$(znh_wine_state_apps_count)"
+    _zws_installed="false"
+    _zws_box="$(znh_wine_box_current)"
+    _zws_vul="unknown"
+    if ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_zws_box}" 2>/dev/null \
+           && ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 distrobox enter "${_zws_box}" -- sh -lc 'command -v wine >/dev/null 2>&1' 2>/dev/null; then
+            _zws_installed="true"
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 distrobox enter "${_zws_box}" -- sh -lc 'command -v vulkaninfo >/dev/null 2>&1' 2>/dev/null; then _zws_vul="present"; else _zws_vul="missing"; fi
+        fi
+    else
+        _zws_installed="$(znh_app_worlds_state_read wine installed)"
+        [ -n "${_zws_installed}" ] || _zws_installed="false"
+    fi
+    if [ "${_zws_json}" -eq 1 ]; then
+        printf '{"world":"wine","engine":"wine+distrobox (rootless)","installed":"%s","box":"%s","vulkan":"%s","apps":%s}\n' "${_zws_installed}" "${_zws_box}" "${_zws_vul}" "${_zws_n}"
+    else
+        echo ""
+        echo "Wine world (the fast Windows compatibility layer — real Windows stays the guaranteed fallback)"
+        echo "  Engine   : ${_zws_installed} (box ${_zws_box})"
+        echo "  Vulkan   : ${_zws_vul} (needed for DXVK-class graphics later)"
+        echo "  Apps     : ${_zws_n} (list: --app-worlds wine list)"
+        echo "  Install  : zypper-auto-helper app install <file.exe>  (asks: Wine or real Windows VM)"
+    fi
+    return 0
+}
+
+znh_wine_or_windows_install() {
+    # Args: <file> <dry> <yes> — v124.0 (the user-s explicit ask): a Windows
+    # program (.exe/.msi) gets the WORLD CHOICE —
+    #   1) Wine (fast: the compatibility stack in a rootless container)
+    #   2) real Windows (WinPodX: guaranteed, provisions a KVM Windows VM)
+    # Interactive: ask. Non-interactive (--yes / no tty): Wine first (the
+    # plan auto-pick), and znh_wine_install_app falls back to the VM on
+    # failure — so the redirect is automatic either way.
+    local _zow_file="$1" _zow_dry="$2" _zow_yes="$3" _zow_choice
+    [ -f "${_zow_file}" ] || { log_error "no such file: ${_zow_file}"; return 1; }
+    if [ -t 0 ] && [ "${_zow_yes}" -ne 1 ] && [ "${ZNH_NON_INTERACTIVE:-0}" -ne 1 ]; then
+        echo ""
+        echo "A Windows program detected: $(basename "${_zow_file}")"
+        echo "  1) Wine world        FAST — runs through the Wine compatibility stack in a rootless container (no licensing, seconds to start; a compatibility risk for some apps)"
+        echo "  2) Real Windows VM   GUARANTEED — WinPodX: a full Windows in a KVM container (unattended install, native RemoteApp windows; ~7.5 GB, 5-10 min first time)"
+        echo ""
+        read -p "Which one? [1-Wine / 2-Windows VM / 3-cancel] > " -r _zow_choice
+        case "${_zow_choice}" in
+            1|w|wine|Wine) : ;;
+            2|v|vm|windows|Windows) znh_app_worlds_windows_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
+            *) echo "Cancelled. Nothing was changed."; return 1 ;;
+        esac
+    else
+        log_info "[wine] non-interactive: Wine first (the fast path) — the real-Windows VM is the automatic fallback if it fails."
+    fi
+    znh_wine_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"
+    return $?
+}
+
 znh_app_worlds_ensure_engine() {
     # Args: <world> <yes> — the provision-on-first-use dispatcher.
     local _ee_world="$1" _ee_yes="$2"
@@ -71431,6 +71916,7 @@ znh_app_worlds_ensure_engine() {
         flatpak) znh_app_worlds_ensure_engine_flatpak "${_ee_yes}" ;;
         android) znh_app_worlds_ensure_engine_android "${_ee_yes}" ;;
         windows) znh_app_worlds_ensure_engine_windows "${_ee_yes}" ;;
+        wine) znh_app_worlds_ensure_engine_wine "${_ee_yes}" ;;
         appimage) znh_app_worlds_ensure_engine_appimage "${_ee_yes}" ;;
         *) return 0 ;;
     esac
@@ -74800,6 +75286,17 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          loginctl session and delivers to each session bus; engine"
     echo "                          installs also tag exported launchers with the X-AppWorlds"
     echo "                          menu category + Electron StartupWMClass (P10)."
+    echo "  --app-worlds wine [status|install <file.exe>|list|run <id>|remove <id>]"
+    echo "                          v124.0 THE WINE WORLD (the fast counterpart to the Windows VM):"
+    echo "                          .exe/.msi apps run through the Wine compatibility stack in a"
+    echo "                          ROOTLESS distrobox (no licensing, seconds to start). Per-app"
+    echo "                          prefixes with LEAST-PRIVILEGE integration (NO blanket Z: to"
+    echo "                          your whole disk — a per-app data drive + your real"
+    echo "                          Documents/Downloads/Desktop folders only). 'app install <file.exe>'"
+    echo "                          ASKS: Wine (fast) or real Windows VM (guaranteed) — and a Wine"
+    echo "                          failure falls back to the VM automatically. Apps appear in the"
+    echo "                          KDE menu (X-AppWorlds) + the All Apps registry, removable via"
+    echo "                          'app remove'."
     echo "  --app-worlds windows [status|setup --edition <ed>|reprovision <ed>|list|run|desktop|remove|pod|doctor]"
     echo "                          v121 THE WINDOWS WORLD: REAL Windows in a Podman/KVM container (WinPodX +"
     echo "                          dockur; Podman is FORCED — Docker never used), unattended ISO install (answer"
