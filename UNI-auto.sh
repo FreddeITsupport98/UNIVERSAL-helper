@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.68"
+ZNH_VERSION="122.69"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -67987,7 +67987,7 @@ znh_app_worlds_stale_launchers_others() {
     # Fixture-gated; counts in ZNH_STALE_LAUNCHERS_SWEPT; the same menu-DB
     # refresh + honest logs as the darling sweep.
     ZNH_STALE_LAUNCHERS_SWEPT=0
-    local _swo_apps _swo_f _swo_n=0 _swo_box _swo_boxes _swo_prog
+    local _swo_apps _swo_f _swo_n=0 _swo_box _swo_boxes _swo_prog _swo_pm _swo_pb _swo_names=""
     _swo_apps="$(znh_app_worlds_apps_dir)"
     [ -d "${_swo_apps}" ] || return 0
     if znh_app_worlds_fixture_mode; then
@@ -68025,12 +68025,31 @@ znh_app_worlds_stale_launchers_others() {
     fi
     # 3) LINUX + BRIDGE: a tracked box that no longer exists -> its
     #    exported <box>-<id>.desktop launchers are dead.
+    # v122.69 (the live-caught recurring-sweep bug): this list used to be
+    # built from the PM NAMES (pms_spec field 1 = apt/pacman/zypper/...), so
+    # 'zypper' was treated as a tracked BOX — no container is ever NAMED
+    # 'zypper', so the sweep deleted every zypper-*.desktop, including the
+    # helper's OWN dashboard menu shortcut (zypper-auto-dashboard.desktop),
+    # on EVERY heal; every install/--dash-open then re-created the shortcut
+    # and the next heal swept it again (the recurring '1 orphaned launcher'
+    # notification + a repeatedly-destroyed menu shortcut). The tracked
+    # boxes are now the REAL box names: the state's box: records + every
+    # PM's recorded box/default_box.
     _swo_boxes="$(znh_app_worlds_state_read linux box 2>/dev/null || true)"
     [ -n "${_swo_boxes}" ] || _swo_boxes="${ZNH_APP_WORLDS_LINUX_BOX:-appworlds-linux}"
-    if command -v znh_pm_bridge_pms_spec >/dev/null 2>&1; then
+    if command -v znh_pm_bridge_state_boxes >/dev/null 2>&1; then
         while IFS= read -r _swo_box; do
             [ -n "${_swo_box}" ] || continue
             _swo_boxes="${_swo_boxes} ${_swo_box}"
+        done < <(znh_pm_bridge_state_boxes 2>/dev/null | cut -d'|' -f1)
+    fi
+    if command -v znh_pm_bridge_pms_spec >/dev/null 2>&1; then
+        while IFS= read -r _swo_pm; do
+            [ -n "${_swo_pm}" ] || continue
+            _swo_pb="$(znh_pm_bridge_state_read "${_swo_pm}" box 2>/dev/null || true)"
+            [ -n "${_swo_pb}" ] && _swo_boxes="${_swo_boxes} ${_swo_pb}"
+            _swo_pb="$(znh_pm_bridge_state_read "${_swo_pm}" default_box 2>/dev/null || true)"
+            [ -n "${_swo_pb}" ] && _swo_boxes="${_swo_boxes} ${_swo_pb}"
         done < <(znh_pm_bridge_pms_spec 2>/dev/null | cut -d'|' -f1)
     fi
     if command -v podman >/dev/null 2>&1; then
@@ -68042,7 +68061,13 @@ znh_app_worlds_stale_launchers_others() {
             fi
             for _swo_f in "${_swo_apps}"/${_swo_box}-*.desktop; do
                 [ -f "${_swo_f}" ] || continue
+                # v122.69 belt: only the helper's OWN app-worlds exports carry
+                # the X-AppWorlds tag — a name collision with any OTHER
+                # launcher (the helper's own shortcuts like the dashboard
+                # launcher, user files, distro packages) can never be swept.
+                grep -q "X-AppWorlds" "${_swo_f}" 2>/dev/null || continue
                 rm -f -- "${_swo_f}" 2>/dev/null || true
+                _swo_names="${_swo_names} ${_swo_f##*/}"
                 _swo_n=$((_swo_n + 1))
             done
         done
@@ -68053,7 +68078,7 @@ znh_app_worlds_stale_launchers_others() {
         if command -v kbuildsycoca6 >/dev/null 2>&1; then
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env XDG_RUNTIME_DIR="/run/user/$(id -u "${SUDO_USER:-${USER:-fb}}" 2>/dev/null || echo 0)" timeout 60 kbuildsycoca6 >/dev/null 2>&1 || true
         fi
-        log_success "[app-worlds] stale shortcut sweep (all worlds): ${_swo_n} orphaned launcher(s) removed (a destroyed windows pod / the waydroid layer gone / a destroyed distrobox box) + the menu databases refreshed."
+        log_success "[app-worlds] stale shortcut sweep (all worlds): ${_swo_n} orphaned launcher(s) removed${_swo_names:+ (${_swo_names# })} (a destroyed windows pod / the waydroid layer gone / a destroyed distrobox box) + the menu databases refreshed."
         znh_notify_desktop "Stale shortcuts removed" "${_swo_n} orphaned app launcher(s) swept from your menu (their windows/android/linux container is gone)." normal
     fi
     return 0
