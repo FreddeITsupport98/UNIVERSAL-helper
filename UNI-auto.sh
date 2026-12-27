@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="124.1"
+ZNH_VERSION="124.10"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -3726,6 +3726,14 @@ ZNH_APP_WORLDS_AUTO_UPDATE="${ZNH_APP_WORLDS_AUTO_UPDATE:-notify}"
 # runs 'waydroid upgrade' (as if --apply-waydroid had been given), so the
 # Android images follow the OTA channels without a manual pass.
 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY="${ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY:-false}"
+
+# Android root by default (v124.2, the out-of-the-box choice): when true,
+# Magisk (via the Waydroid-endorsed waydroid_script tool) is injected into
+# the Android world — at android install time, once by the heal pass on an
+# existing world, and re-applied after a waydroid upgrade — so Android apps
+# can request su. Opt out: ZNH_APP_WORLDS_WAYDROID_ROOT=false (or remove it:
+# --app-worlds android root disable). Per-run override honoured via the :- form.
+ZNH_APP_WORLDS_WAYDROID_ROOT="${ZNH_APP_WORLDS_WAYDROID_ROOT:-true}"
 
 # Zero-input / out-of-the-box automation policy (the zero-input plan, v124
 # Phase 0). ONE switch classifies every consent by blast radius:
@@ -11246,6 +11254,17 @@ ZNH_APP_WORLDS_AUTO_UPDATE=notify
 # passing --apply-waydroid to every scheduled check).
 # Default: false (opt-in).
 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY=false
+
+# ZNH_APP_WORLDS_WAYDROID_ROOT (v124.2)
+# When true (default — the out-of-the-box choice), the Android world is
+# ROOTED: Magisk Delta is injected via the Waydroid-endorsed waydroid_script
+# tool at android install time + once by the heal pass on an existing world,
+# and re-applied after a waydroid upgrade, so Android apps can request su.
+# Honest caveats: some apps detect root and refuse to run (banking, some
+# games); a rooted Android in the rootful Waydroid LXC is a bigger escape
+# surface; Magisk updates are never automatic. false = never root; remove an
+# active root with: sudo zypper-auto-helper --app-worlds android root disable.
+ZNH_APP_WORLDS_WAYDROID_ROOT=true
 
 # ZNH_APP_WORLDS_AUTOMATION (the zero-input plan, v124)
 # The ONE automation policy switch (classified by blast radius):
@@ -22643,6 +22662,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS', type: 'int', label: 'App Worlds: cross-world update check interval (hours, 0 = off)', advanced: true, help: 'Hours between the automatic app-update probe (zypper-auto-app-worlds.timer runs --app-worlds check --all: flatpak remote-ls --updates + the Darling nightly probe + an app-registry rebuild + ONE dedup\'d notification when the update set changes). Default 24 (daily); 0 removes the units on the next install. The service exits cleanly when no worlds are configured.' },
         { key: 'ZNH_APP_WORLDS_AUTO_UPDATE', type: 'enum', label: 'App Worlds: update policy (notify / safe auto-apply / off)', advanced: true, help: 'What the daily timer does with detected app updates. notify (default) = one dedup\'d desktop notification; safe = AUTO-APPLY the sandboxed flatpak world\'s updates overnight and notify what changed (Darling/distrobox/Waydroid stay notify-only forever); off = silent.' },
         { key: 'ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY', type: 'bool', label: 'App Worlds: auto-run waydroid upgrade on the timer', advanced: true, help: 'When ON, the daily timer also runs sudo waydroid upgrade so the Android images follow the OTA channels without a manual pass (same as --apply-waydroid).' },
+        { key: 'ZNH_APP_WORLDS_WAYDROID_ROOT', type: 'bool', label: 'App Worlds: Android root via Magisk (default ON)', advanced: true, help: 'When ON (the default), Magisk is injected into the Waydroid Android system image at install time and by the heal pass, and re-applied after a waydroid upgrade — Android apps can then request su. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface. Remove it with: sudo zypper-auto-helper --app-worlds android root disable --yes' },
         { key: 'ZNH_APP_WORLDS_AUTOMATION', type: 'enum', label: 'Zero-input: automation policy (guided / assisted / unattended)', advanced: true, help: 'guided (default) confirms every action. assisted: one yes covers the SAFE classes — sandbox engine provisioning + sandbox installs run silently (each logged "[auto] allowed by policy"); host installs, removes/destroys, and physical actions still prompt. unattended: also host .rpm installs via the OPT-IN narrow elevation (--app-worlds elevation) and auto-picks on ambiguity. Removes/destroys + physical (BIOS, reboot, Windows ISO) are NEVER silent at any level.' },
         { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
         { key: 'ZNH_APP_WORLDS_WINDOWS_PREBOOT', type: 'enum', label: 'Windows world: background pre-boot (off / login / drawer)', advanced: true, help: 'Opt-in. login: a niced per-user systemd oneshot boots the already-provisioned Windows pod at graphical login so the first RemoteApp click lands on a warm session (no 60-90s cold logon). drawer: the App Worlds drawer data-cycle kicks the same guarded background boot. off (default): nothing starts automatically. A resident VM holds its RAM while it runs. NEVER pulls the Windows image and never provisions — a plain pod start of the existing container. Independent from the image pre-warm key (which stays never-pull for Windows).' },
@@ -36756,7 +36776,7 @@ generate_dashboard() {
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
         html.push('<div style="font-weight:900; color:var(--text);">Android — Waydroid (full Android in an LXC container sharing this kernel)</div>');
         if (a.installed) {
-            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + '</div>');
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off' : 'not applied yet (default ON — the heal pass applies it)')) + '</div>');
         } else {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed. vanilla = plain LineageOS, no Google (default) • gapps = Play Store (register the device at google.com/android/uncertified first, 10-20 min wait).</div>');
         }
@@ -36765,6 +36785,8 @@ generate_dashboard() {
         html.push('<button class="pill" type="button" data-qa="app-worlds-android-install-gapps" title="The same install flow with the GAPPS image (Play Store included). Register the device at google.com/android/uncertified before the first login. ANDROIDINSTALL confirmation.">Install (gapps)</button>');
         if (a.installed) {
             html.push('<button class="pill" type="button" data-qa="app-worlds-android-remove" style="border-color: rgba(239,68,68,0.45);" title="Stop + remove Waydroid. Android data (images + ~/.local/share/waydroid) is KEPT; purge it afterwards with: sudo zypper-auto-helper --app-worlds android remove --purge-data. ANDROIDREMOVE confirmation.">Remove</button>');
+            html.push('<button class="pill" type="button" data-qa="app-worlds-android-root-enable" title="Inject Magisk into the Android system image via the Waydroid-endorsed waydroid_script tool (fetched once; the lzip + venv deps are auto-installed), restart the container once, and verify su live (uid=0). Root is ON by default — this forces it now. ANDROIDROOT confirmation.">Root (Magisk)</button>');
+            html.push('<button class="pill" type="button" data-qa="app-worlds-android-root-disable" style="border-color: rgba(239,68,68,0.45);" title="Remove Magisk from Android (waydroid_script uninstall magisk), restart the container, and verify su is gone. Android apps and data are untouched. ANDROIDROOTOFF confirmation.">Unroot</button>');
         }
         html.push('</div>');
         html.push('</div>');
@@ -36904,6 +36926,22 @@ generate_dashboard() {
             title: 'App Worlds: Remove Android (Waydroid)',
             desc: 'Stop the session + container, disable the service, and remove the waydroid package. Android data (images + ~/.local/share/waydroid) is KEPT — purge it afterwards with --purge-data.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds android remove --yes',
+            danger: true,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-android-root-enable"]', {
+            action: 'app-worlds-android-root-enable',
+            title: 'App Worlds: Root Android (Magisk)',
+            desc: 'Inject Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed waydroid_script tool (fetched once into the managed dir; the lzip + venv deps are auto-installed), restart the container once, and verify su live (uid=0). Root is ON by default — this forces it now. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds android root enable --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-worlds-android-root-disable"]', {
+            action: 'app-worlds-android-root-disable',
+            title: 'App Worlds: Remove Android root (Magisk)',
+            desc: 'Run waydroid_script uninstall magisk (restores the original boot hooks), restart the container, and verify su is gone. Android apps and data are untouched; root can be re-enabled anytime.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds android root disable --yes',
             danger: true,
             interactive: false
         });
@@ -53302,6 +53340,7 @@ run_uninstall_helper_only() {
     echo "(/var/cache/zypper-auto/app-worlds) are removed; the DEPLOYED Waydroid and Darling" | tee -a "${LOG_FILE}"
     echo "installs are intentionally KEPT (installed Android/macOS apps still depend on" | tee -a "${LOG_FILE}"
     echo "them) — remove them BEFORE uninstalling the helper with:" | tee -a "${LOG_FILE}"
+    echo "  (v124.2: remove the Android Magisk root first: sudo zypper-auto-helper --app-worlds android root disable --yes)" | tee -a "${LOG_FILE}"
     echo "  sudo zypper-auto-helper --app-worlds android remove" | tee -a "${LOG_FILE}"
     echo "  sudo zypper-auto-helper --app-worlds macos remove" | tee -a "${LOG_FILE}"
     echo "The enable history stays at /var/lib/zypper-auto/copr-history.tsv"
@@ -53642,6 +53681,9 @@ PYUCA3
         /var/lib/zypper-auto/app-worlds-state.json \
         /var/lib/zypper-auto/app-registry.json \
         /var/lib/zypper-auto/app-worlds-notify.state || true
+    # v124.2: the waydroid root tool dir (Magisk itself is removed through
+    # the android world: --app-worlds android root disable / android remove).
+    execute_guarded "Remove the waydroid root tool dir (waydroid_script clone + venv)" rm -rf /var/lib/zypper-auto/waydroid-root || true
     # v124.0 (always-updated rule): the Wine world user trees — the per-app
     # prefixes + the least-privilege data drives are USER data (a root rm -rf
     # of a user tree is refused by design); only the EMPTY dirs are removed,
@@ -53683,6 +53725,7 @@ PYUCA3
             "$SUDO_USER_HOME/.config/systemd/user/zypper-notify-user.service" \
             "$SUDO_USER_HOME/.config/systemd/user/zypper-notify-user.timer" \
             "$SUDO_USER_HOME/.config/systemd/user/zypper-auto-dashboard-bg.service" \
+            "$SUDO_USER_HOME/.config/systemd/user/zypper-auto-waydroid-session.service" \
             "$SUDO_USER_HOME/.local/bin/zypper-notify-updater.py" \
             "$SUDO_USER_HOME/.local/bin/zypper-run-install" \
             "$SUDO_USER_HOME/.local/bin/zypper-with-ps" \
@@ -62313,6 +62356,13 @@ znh_app_worlds_android_probe() {
     ZNH_AW_ANDROID_VERSION=""
     ZNH_AW_ANDROID_DESKTOP_ENTRIES=0
     ZNH_AW_ANDROID_UPDATE=0
+    # v124.2: the root globals (the marker is filesystem truth; state +
+    # wanted ride along for the status JSON + the WebUI drawer).
+    ZNH_AW_ANDROID_ROOTED=0
+    ZNH_AW_ANDROID_ROOT_STATE="$(znh_app_worlds_state_read android root)"
+    ZNH_AW_ANDROID_ROOT_WANTED=false
+    if znh_app_worlds_android_root_wanted; then ZNH_AW_ANDROID_ROOT_WANTED=true; fi
+    [ "$(znh_app_worlds_android_root_marker)" = "1" ] && ZNH_AW_ANDROID_ROOTED=1
     local _awap_cmd _awap_apps _awap_n
     _awap_cmd="$(znh_app_worlds_waydroid_cmd)"
     [ -n "${_awap_cmd}" ] && ZNH_AW_ANDROID_INSTALLED=1
@@ -62417,7 +62467,7 @@ znh_app_worlds_status_json() {
     _awsj_lat_commit="${ZNH_APP_WORLDS_PROBE_COMMIT}"
     [ -n "${_awsj_lat_date}" ] || _awsj_lat_date="$(znh_app_worlds_state_read macos latest_build_date)"
     [ -n "${_awsj_lat_commit}" ] || _awsj_lat_commit="$(znh_app_worlds_state_read macos latest_commit)"
-    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s}' \
+    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s,"rooted":%s,"root_wanted":"%s","root_state":"%s"}' \
         "$([ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_SERVICE}")" \
         "$([ "${ZNH_AW_ANDROID_BINDER}" -eq 1 ] && printf true || printf false)" \
@@ -62426,7 +62476,10 @@ znh_app_worlds_status_json() {
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_IMAGE}")" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_VERSION}")" \
         "${ZNH_AW_ANDROID_DESKTOP_ENTRIES}" \
-        "$([ "${ZNH_AW_ANDROID_UPDATE:-0}" -eq 1 ] && printf true || printf false)")"
+        "$([ "${ZNH_AW_ANDROID_UPDATE:-0}" -eq 1 ] && printf true || printf false)" \
+        "$([ "${ZNH_AW_ANDROID_ROOTED:-0}" -eq 1 ] && printf true || printf false)" \
+        "${ZNH_AW_ANDROID_ROOT_WANTED:-false}" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_ROOT_STATE:-}")")"
     _awsj_macos="$(printf '{"installed":%s,"build_date":"%s","commit":"%s","prefix_present":%s,"arch":"%s","glibc_ok":%s,"update_available":%s,"latest_build_date":"%s","latest_commit":"%s"}' \
         "$([ "${ZNH_AW_MACOS_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_BUILD_DATE}")" \
@@ -62515,6 +62568,14 @@ znh_app_worlds_print_status() {
             echo "  binderfs mounted  : $([ "${ZNH_AW_ANDROID_BINDERFS}" -eq 1 ] && printf '%s' 'yes (/dev/binderfs)' || printf '%s' 'not yet (the service mounts it on start)')"
             echo "  initialized       : $([ "${ZNH_AW_ANDROID_INITIALIZED}" -eq 1 ] && printf '%s' "yes (image: ${ZNH_AW_ANDROID_IMAGE:-unknown})" || printf '%s' 'NO — run: sudo zypper-auto-helper --app-worlds android install')"
             echo "  menu entries      : ${ZNH_AW_ANDROID_DESKTOP_ENTRIES} Android/Waydroid .desktop launcher(s) in ~/.local/share/applications"
+            # v124.2: the root line — the honest three-state view.
+            if [ "${ZNH_AW_ANDROID_ROOTED:-0}" -eq 1 ]; then
+                echo "  Magisk root      : present (apps can request su; state: ${ZNH_AW_ANDROID_ROOT_STATE:-on})"
+            elif [ "${ZNH_AW_ANDROID_ROOT_WANTED}" = "true" ]; then
+                echo "  Magisk root      : not applied yet (wanted — ON by default; the heal pass or 'root enable' applies it)"
+            else
+                echo "  Magisk root      : off (ZNH_APP_WORLDS_WAYDROID_ROOT=false / root disable)"
+            fi
         else
             echo "  Not installed."
             echo "  Install with: sudo zypper-auto-helper --app-worlds android install [--image gapps]"
@@ -62678,7 +62739,7 @@ znh_app_worlds_android_install() {
     [ "${_awai_image}" = "gapps" ] && _awai_flag="GAPPS" || _awai_flag="VANILLA"
     echo "" | tee -a "${LOG_FILE}"
     echo "App Worlds — Android (Waydroid) install [image: ${_awai_image}]" | tee -a "${LOG_FILE}"
-    echo "  Steps: kernel binder failcheck -> install the waydroid package via ${SYSTEM_PKG_MANAGER} -> enable waydroid-container.service -> waydroid init -s ${_awai_flag} (the OTA URLs are ALWAYS passed: Fedora's waydroid build ships EMPTY OTA channels, so a bare init fails) -> state + usage notes" | tee -a "${LOG_FILE}"
+    echo "  Steps: kernel binder failcheck -> install the waydroid package via ${SYSTEM_PKG_MANAGER} -> enable waydroid-container.service -> waydroid init -s ${_awai_flag} (the OTA URLs are ALWAYS passed: Fedora's waydroid build ships EMPTY OTA channels, so a bare init fails) -> Magisk root (ON by default — ZNH_APP_WORLDS_WAYDROID_ROOT=false opts out) -> state + usage notes" | tee -a "${LOG_FILE}"
     if [ "${_awai_dry}" -eq 1 ]; then
         echo "[dry-run] Would: install '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}, enable + start waydroid-container.service, and run 'waydroid init -s ${_awai_flag} -c ${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA} -v ${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}' (downloads ~1.4GB of Android images)." | tee -a "${LOG_FILE}"
         log_info "Dry-run mode: nothing was changed."
@@ -62689,7 +62750,7 @@ znh_app_worlds_android_install() {
     # (the waydroid package + the rootful service + waydroid init) — it runs
     # silently ONLY at unattended, never at assisted.
     znh_consent host-install ANDROIDINSTALL "${_awai_yes}" \
-        "to install Waydroid (${_awai_image} image) now" \
+        "to install Waydroid (${_awai_image} image, Magisk root ON by default) now" \
         "Not confirmed (expected ANDROIDINSTALL); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive install requires --yes." \
         "[app-worlds] non-interactive install confirmed via --yes." || return 1
@@ -62764,6 +62825,15 @@ znh_app_worlds_android_install() {
     znh_app_worlds_state_set android system_ota "${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA}"
     znh_app_worlds_state_set android vendor_ota "${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}"
     znh_app_worlds_state_set android installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date 2>/dev/null || printf '%s' 'unknown')"
+    # v124.2: root BY DEFAULT — Magisk rides the ANDROIDINSTALL consent this
+    # flow just took (the steps + prompt above name it); the world install
+    # itself stays successful even when the root step fails (honest warn;
+    # the heal pass / root enable own the retry).
+    if znh_app_worlds_android_root_wanted; then
+        log_info "[app-worlds] applying the default Android root (Magisk) as part of this install — the container restarts once..."
+        znh_app_worlds_android_root_apply apply 0 \
+            || log_warn "[app-worlds] the default root apply failed — the world itself IS installed; retry root with: sudo zypper-auto-helper --app-worlds android root enable --yes"
+    fi
     echo "" | tee -a "${LOG_FILE}"
     echo "How to use Android apps now:" | tee -a "${LOG_FILE}"
     echo "  1. Launch 'Waydroid' from the KDE menu, or run: waydroid show-full-ui  (session commands run as YOUR user — never sudo)" | tee -a "${LOG_FILE}"
@@ -64828,6 +64898,9 @@ znh_app_worlds_check_all() {
             if ${_ZNH_AW_AS_ROOT[@]+"${_ZNH_AW_AS_ROOT[@]}"} "${_awca_wd_cmd}" upgrade; then
                 _awca_wd_rc="applied"
                 log_success "[app-worlds] waydroid upgrade applied (Android images follow the OTA channels)."
+                # v124.2: the upgrade re-flashes the images and wipes Magisk
+                # — re-apply immediately when root was on (state restore).
+                znh_app_worlds_android_root_after_upgrade
             else
                 _awca_wd_rc="failed"
                 log_error "[app-worlds] 'waydroid upgrade' failed (network? OTA channels?)."
@@ -64858,6 +64931,7 @@ znh_app_worlds_check_all() {
         if ${_ZNH_AW_AS_ROOT[@]+"${_ZNH_AW_AS_ROOT[@]}"} "$(znh_app_worlds_waydroid_cmd)" upgrade; then
             _awca_wd_rc="applied (auto)"
             log_success "[app-worlds] waydroid upgrade applied (ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY=true)."
+            znh_app_worlds_android_root_after_upgrade
         else
             _awca_wd_rc="failed (auto)"
         fi
@@ -64923,8 +64997,12 @@ run_app_worlds_only() {
                 # to 'status', so the whole-layer surfaces never dispatched.
                 # A latched WHOLE-LAYER command keeps the latch; 'status'
                 # becomes its argument (the :-status default handles it).
+                # v124.3 (live-caught: 'android root status' dispatched as
+                # the world status): a latched WORLD SUBCOMMAND with its own
+                # action target — root — keeps the latch too; the trailing
+                # 'status' is the ACTION, not a reset.
                 case "${_aw_cmd}" in
-                    heal|prewarm|elevation) : ;;
+                    heal|prewarm|elevation|root) : ;;
                     *) _aw_cmd="status" ;;
                 esac
                 ;;
@@ -64933,7 +65011,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|use|new|apk|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update)
+            install|update|remove|list|boxes|destroy|use|new|apk|root|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -65122,6 +65200,17 @@ run_app_worlds_only() {
         android:apk)
             [ -n "${_aw_target}" ] || { log_error "apk needs a file: --app-worlds android apk <file.apk>"; return 1; }
             znh_app_worlds_android_apk "${_aw_target}" "${_aw_dry}"
+            return $?
+            ;;
+        android:root)
+            # v124.2: the Magisk root lifecycle — enable (ANDROIDROOT),
+            # disable (ANDROIDROOTOFF), status (read-only, --json supported).
+            case "${_aw_target:-status}" in
+                enable)  znh_app_worlds_android_root_enable "${_aw_dry}" "${_aw_yes}" ;;
+                disable) znh_app_worlds_android_root_disable "${_aw_dry}" "${_aw_yes}" ;;
+                status)  znh_app_worlds_android_root_status "${_aw_json}" ;;
+                *) log_error "android root actions: enable | disable | status"; return 1 ;;
+            esac
             return $?
             ;;
         macos:install|macos:update)
@@ -71564,6 +71653,584 @@ znh_app_worlds_waydroid_apply_prefs() {
     return 0
 }
 
+# --- v124.2: THE ANDROID ROOT LAYER (the Magisk plan, root ON by default) ---
+# --- Android apps can request su: Magisk Delta is injected into the ---
+# --- Waydroid system overlay by the Waydroid-endorsed waydroid_script ---
+# --- tool (casualsnek/waydroid_script; its CLI 'main.py install magisk' ---
+# --- is NON-INTERACTIVE — verified from main.py before building this). ---
+# --- The second candidate tool (nitanmarcel/waydroid-magisk) is DEAD: ---
+# --- archived, on hold since 2024, and its Magisk download source (the ---
+# --- HuskyDG repos) was compromised in 2025-03 — NOT used. ---
+# --- The DEFAULT is ROOTED (the user-s explicit v124.2 choice): a fresh ---
+# --- android install applies it inside the ANDROIDINSTALL consent; the ---
+# --- heal pass applies it ONCE to an existing world (loudly logged + ---
+# --- notified; the once-only state machine can never loop) and re-applies ---
+# --- it after a waydroid upgrade wipes the overlay. OFF: ---
+# --- ZNH_APP_WORLDS_WAYDROID_ROOT=false or --app-worlds android root disable. ---
+ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR:-${ZNH_APP_WORLDS_STATE_DIR}/waydroid-root}"
+ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL:-https://github.com/casualsnek/waydroid_script}"
+ZNH_APP_WORLDS_WAYDROID_ROOT_TIMEOUT="${ZNH_APP_WORLDS_WAYDROID_ROOT_TIMEOUT:-900}"
+ZNH_APP_WORLDS_WAYDROID_ROOT_WAIT="${ZNH_APP_WORLDS_WAYDROID_ROOT_WAIT:-300}"
+# v124.4/v124.6 (live-caught upstream rot): the tool's OWN Magisk mirror
+# is dead (github 404 — casualsnek/waydroid_script#293; verified live) and
+# official topjohnwu Magisk does not support Waydroid's no-SELinux boot.
+# The PINNED source is the tool maintainer's OWN last-working build — the
+# Magisk Delta 25210 canary from casualsnek/miscpackages (the exact APK he
+# pinned in waydroid_script history as a working version; live-probed 200,
+# ~11.4MB). The Kitsune v27.2 backup APK (AndnixSH) also downloads cleanly
+# but its daemon failed to activate on the A13 GAPPS image (live-caught:
+# every init hook exec exited status 1, sbin never mounted). Override with
+# any live Magisk-Delta/Kitsune APK url via ZNH_APP_WORLDS_WAYDROID_MAGISK_URL.
+ZNH_APP_WORLDS_WAYDROID_MAGISK_URL="${ZNH_APP_WORLDS_WAYDROID_MAGISK_URL:-https://github.com/casualsnek/miscpackages/raw/main/Magisk_Delta_25210_canary_fdac22ba.apk}"
+ZNH_AW_ROOT_HEAL_NOTE=""
+
+znh_app_worlds_android_root_wanted() {
+    # Root is WANTED when the config default is on (the v124.2 default) AND
+    # the recorded state is not an explicit 'off'. Opt-outs: the config/env
+    # key ZNH_APP_WORLDS_WAYDROID_ROOT=false (global) or the recorded 'root'
+    # state 'off' (an explicit 'root disable').
+    [ "${ZNH_APP_WORLDS_WAYDROID_ROOT:-true}" = "false" ] && return 1
+    [ "$(znh_app_worlds_state_read android root)" = "off" ] && return 1
+    return 0
+}
+
+znh_app_worlds_android_root_marker() {
+    # Prints 1 when the Magisk overlay marker is present (filesystem truth —
+    # cheap, read-only, safe for the dashboard status probes). waydroid_script
+    # writes /var/lib/waydroid/overlay/system/etc/init/magisk when Waydroid
+    # uses mount_overlays (this host: True); the rw-upper and nested forms are
+    # covered too so a differently-laid-out install is still detected.
+    local _awrm_d
+    for _awrm_d in \
+        "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/overlay/system/etc/init/magisk" \
+        "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/overlay/system/system/etc/init/magisk" \
+        "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/overlay_rw/system/system/etc/init/magisk"; do
+        [ -d "${_awrm_d}" ] && { printf '%s' '1'; return 0; }
+    done
+    # v124.6: the fb-readable user-side marker (the whole /var/lib/waydroid
+    # tree is SELinux waydroid_data_t — even a stat through it is denied for
+    # the desktop user, so the unprivileged dashboard drawer cannot see the
+    # overlay marker; this file is its signal).
+    [ -f "$(znh_app_worlds_android_root_user_marker_path)" ] && { printf '%s' '1'; return 0; }
+    printf '%s' '0'
+    return 0
+}
+
+znh_app_worlds_android_root_user_marker_path() {
+    # v124.6: the FB-READABLE root marker path. The whole /var/lib/waydroid
+    # tree is SELinux waydroid_data_t (Enforcing) — even a stat through it is
+    # denied for the desktop user, so the UNPRIVILEGED dashboard drawer (the
+    # user-mode API) can never see the overlay marker. This user-side file
+    # (~/.local/share/zypper-auto/waydroid-rooted) is the unprivileged
+    # signal, kept in sync by the apply/remove/heal flows. Sandbox hook:
+    # ZNH_APP_WORLDS_WAYDROID_ROOT_MARKER (never set in production).
+    if [ -n "${ZNH_APP_WORLDS_WAYDROID_ROOT_MARKER:-}" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_WAYDROID_ROOT_MARKER}"
+        return 0
+    fi
+    if [ -n "${SUDO_USER_HOME:-}" ]; then
+        printf '%s' "${SUDO_USER_HOME}/.local/share/zypper-auto/waydroid-rooted"
+        return 0
+    fi
+    local _awrmp_user _awrmp_home
+    _awrmp_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+    if [ -n "${_awrmp_user}" ]; then
+        _awrmp_home="$(getent passwd "${_awrmp_user}" 2>/dev/null | cut -d: -f6 || true)"
+        if [ -n "${_awrmp_home}" ]; then
+            printf '%s' "${_awrmp_home}/.local/share/zypper-auto/waydroid-rooted"
+            return 0
+        fi
+    fi
+    printf '%s' "${HOME:-}/.local/share/zypper-auto/waydroid-rooted"
+    return 0
+}
+
+znh_app_worlds_android_root_user_marker_sync() {
+    # Args: <on|off> — keep the fb-readable user-side marker in sync with the
+    # real root state (idempotent; the file gets the marker DIR's owner,
+    # never root — the v122.35 root-owned-user-tree class).
+    local _awrms_path _awrms_dir _awrms_owner
+    _awrms_path="$(znh_app_worlds_android_root_user_marker_path)"
+    [ -n "${_awrms_path}" ] || return 0
+    if [ "$1" = "off" ]; then
+        rm -f "${_awrms_path}" 2>/dev/null || true
+        return 0
+    fi
+    _awrms_dir="$(dirname "${_awrms_path}")"
+    mkdir -p "${_awrms_dir}" 2>/dev/null || true
+    _awrms_owner="$(stat -c '%u:%g' "${_awrms_dir}" 2>/dev/null || printf '%s' '0:0')"
+    touch "${_awrms_path}" 2>/dev/null || true
+    chown "${_awrms_owner}" "${_awrms_path}" 2>/dev/null || true
+    return 0
+}
+
+znh_app_worlds_waydroid_session_unit_start() {
+    # v124.6: (re)start the waydroid SESSION through the durable keep-alive
+    # user unit — the ONE form live-proven to hold the session AND cold-boot
+    # a stopped container (a bare 'timeout 30 waydroid session start' dies
+    # with its timer; 'waydroid container start' only manages the service —
+    # both live-caught on this host). Best-effort, never fatal.
+    local _awsu_user _awsu_home _awsu_uid _awsu_bus
+    _awsu_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    [ -n "${_awsu_user}" ] || return 0
+    _awsu_home="$(getent passwd "${_awsu_user}" 2>/dev/null | cut -d: -f6)"
+    [ -n "${_awsu_home}" ] || return 0
+    _awsu_uid="$(id -u "${_awsu_user}" 2>/dev/null || echo 1000)"
+    znh_app_worlds_waydroid_write_session_unit
+    _awsu_bus="unix:path=/run/user/${_awsu_uid}/bus"
+    execute_guarded "Start the waydroid session keep-alive unit (cold boot)" \
+        sudo -u "${_awsu_user}" DBUS_SESSION_BUS_ADDRESS="${_awsu_bus}" XDG_RUNTIME_DIR="/run/user/${_awsu_uid}" systemctl --user start zypper-auto-waydroid-session.service || true
+    return 0
+}
+
+znh_app_worlds_android_root_su_probe() {
+    # LIVE root probe — prints exactly one word:
+    #   rooted  su answers uid=0 inside Android (Magisk active)
+    #   no      the container answers plain exec but su is absent
+    #   down    the container is not running / not attachable
+    # Root context; bounded (never hangs a status). 'waydroid shell -- <cmd>'
+    # is the argparse-safe form (a bare '-c' would parse as an option); the
+    # lxc-attach fallback is the waydroid-magisk probe form for hosts where
+    # the waydroid CLI cannot attach.
+    local _awrs_cmd _awrs_out
+    _awrs_cmd="$(znh_app_worlds_waydroid_cmd)"
+    [ -n "${_awrs_cmd}" ] || { printf '%s' 'down'; return 0; }
+    # v124.8 (live-caught: waydroid shell's lxc-attach PATH carries NO /sbin
+    # and Magisk's su lives at /sbin/su — the PATH probe reported a working
+    # root as absent): probe the EXPLICIT path first, then the PATH form.
+    _awrs_out="$(timeout 25 "${_awrs_cmd}" shell -- /sbin/su -c id 2>/dev/null || true)"
+    if printf '%s' "${_awrs_out}" | grep -q 'uid=0'; then printf '%s' 'rooted'; return 0; fi
+    _awrs_out="$(timeout 25 "${_awrs_cmd}" shell -- su -c id 2>/dev/null || true)"
+    if printf '%s' "${_awrs_out}" | grep -q 'uid=0'; then printf '%s' 'rooted'; return 0; fi
+    if command -v lxc-attach >/dev/null 2>&1 \
+       && [ -d "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/lxc" ]; then
+        _awrs_out="$(timeout 25 lxc-attach -P "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/lxc" -n waydroid -- /sbin/su -c id 2>/dev/null || true)"
+        if printf '%s' "${_awrs_out}" | grep -q 'uid=0'; then printf '%s' 'rooted'; return 0; fi
+        _awrs_out="$(timeout 25 lxc-attach -P "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/lxc" -n waydroid -- su -c id 2>/dev/null || true)"
+        if printf '%s' "${_awrs_out}" | grep -q 'uid=0'; then printf '%s' 'rooted'; return 0; fi
+    fi
+    if timeout 25 "${_awrs_cmd}" shell -- true >/dev/null 2>&1; then
+        printf '%s' 'no'
+    else
+        printf '%s' 'down'
+    fi
+    return 0
+}
+
+znh_app_worlds_android_root_tool_ensure() {
+    # Ensures the rooting tool + its deps, one time, into the managed dir
+    # (root-owned: the tool itself must run as root against /var/lib/waydroid).
+    # Deps: lzip (the tool README hard dep — used by the gapps .lz archives;
+    # BEST-EFFORT here because the magisk-only path never extracts .lz and the
+    # sandboxed app-worlds systemd unit cannot run dnf anyway) + a python venv
+    # with the tool's requirements (tqdm, requests, InquirerPy — InquirerPy is
+    # imported at main.py top level even in CLI mode, so it is REQUIRED).
+    local _awrt_dir="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}" _awrt_repo _awrt_pkg
+    _awrt_repo="${_awrt_dir}/waydroid_script"
+    if ! command -v lzip >/dev/null 2>&1; then
+        if znh_app_worlds_fixture_mode; then
+            log_info "[app-worlds][fixture] would install lzip (the waydroid_script dependency)."
+        else
+            _awrt_pkg="$(znh_resolve_package_name "lzip")"
+            if znh_install_package_via_system_pm "${_awrt_pkg}"; then
+                log_info "[app-worlds] lzip installed (the waydroid_script dependency)."
+            else
+                log_warn "[app-worlds] could not install lzip (${_awrt_pkg}) — continuing: the magisk path does not need it (the gapps path does; install it yourself if you later add gapps: sudo dnf install lzip)."
+            fi
+        fi
+    fi
+    if [ ! -f "${_awrt_repo}/main.py" ]; then
+        command -v git >/dev/null 2>&1 || { log_error "[app-worlds] git is required to fetch waydroid_script (sudo dnf install git)."; return 1; }
+        if znh_app_worlds_fixture_mode; then
+            log_info "[app-worlds][fixture] would git clone ${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL} into ${_awrt_repo}."
+            return 0
+        fi
+        mkdir -p "${_awrt_dir}" 2>/dev/null || { log_error "[app-worlds] cannot create ${_awrt_dir}."; return 1; }
+        log_info "[app-worlds] fetching the waydroid_script tool (one time; ${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL})..."
+        if ! git clone --depth 1 "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL}" "${_awrt_repo}" >/dev/null 2>&1; then
+            log_error "[app-worlds] the waydroid_script clone failed (network?). Retry: sudo zypper-auto-helper --app-worlds android root enable --yes"
+            return 1
+        fi
+    fi
+    if [ ! -x "${_awrt_repo}/venv/bin/python3" ]; then
+        if znh_app_worlds_fixture_mode; then
+            log_info "[app-worlds][fixture] would create the tool venv + pip install -r requirements.txt."
+            return 0
+        fi
+        log_info "[app-worlds] preparing the tool venv (python3 -m venv + the pip requirements)..."
+        if ! (cd "${_awrt_repo}" && python3 -m venv venv); then
+            log_error "[app-worlds] the venv creation failed (python3-venv missing?)."
+            return 1
+        fi
+        if ! (cd "${_awrt_repo}" && ./venv/bin/pip install -q -r requirements.txt); then
+            log_error "[app-worlds] the tool pip requirements failed (network?)."
+            return 1
+        fi
+    fi
+    # Record the pinned commit — an upstream change can never silently alter
+    # a flow we validated; the state row makes every apply auditable.
+    if [ -d "${_awrt_repo}/.git" ]; then
+        znh_app_worlds_state_set android root_tool_sha "$(git -C "${_awrt_repo}" rev-parse --short HEAD 2>/dev/null || printf '%s' 'unknown')"
+    fi
+    # v124.4: PIN the managed clone's Magisk dl_link to our verified source
+    # (the upstream mirror is dead). Idempotent (a matching link is a no-op),
+    # recorded in the state, re-applied to a fresh clone automatically, and
+    # overridable via ZNH_APP_WORLDS_WAYDROID_MAGISK_URL.
+    local _awrt_magisk_py="${_awrt_repo}/stuff/magisk.py" _awrt_stock_link _awrt_live
+    if [ -f "${_awrt_magisk_py}" ]; then
+        # v124.10 (the user's stock-first rule): the tool's OWN link wins
+        # whenever it is LIVE — we only substitute the verified fallback (the
+        # maintainer's own 25210 backup APK) while the stock link is dead,
+        # and the STOCK link is restored automatically the moment upstream
+        # answers again. Every choice is probed live + recorded in the state.
+        _awrt_stock_link="$(sed -n 's|^    dl_link = "\(.*\)"$|\1|p' "${_awrt_magisk_py}" | head -n1)"
+        _awrt_live=0
+        [ -n "${_awrt_stock_link}" ] && curl -fsIL --max-time 20 "${_awrt_stock_link}" >/dev/null 2>&1 && _awrt_live=1
+        if [ "${_awrt_live}" -eq 1 ]; then
+            if ! grep -qF "dl_link = \"${_awrt_stock_link}\"" "${_awrt_magisk_py}" 2>/dev/null; then
+                sed -i "s|^    dl_link = .*|    dl_link = \"${_awrt_stock_link}\"|" "${_awrt_magisk_py}" 2>/dev/null || true
+                znh_app_worlds_state_set android root_magisk_url "${_awrt_stock_link}"
+                log_info "[app-worlds] the tool's own Magisk link is live — using the STOCK source (the fallback pin is only used while upstream is dead)."
+            fi
+        elif ! grep -qF "dl_link = \"${ZNH_APP_WORLDS_WAYDROID_MAGISK_URL}\"" "${_awrt_magisk_py}" 2>/dev/null; then
+            sed -i "s|^    dl_link = .*|    dl_link = \"${ZNH_APP_WORLDS_WAYDROID_MAGISK_URL}\"|" "${_awrt_magisk_py}" 2>/dev/null || true
+            znh_app_worlds_state_set android root_magisk_url "${ZNH_APP_WORLDS_WAYDROID_MAGISK_URL}"
+            log_info "[app-worlds] the tool's own Magisk link is DEAD (404, live-probed) — using the maintainer's own 25210 backup APK as the pinned source (override: ZNH_APP_WORLDS_WAYDROID_MAGISK_URL)."
+        fi
+    fi
+    # v124.9 (revert of the v124.8 rc-path patch — live-caught BOOT CRASH):
+    # rewriting the tool's generated bootanim.rc exec paths to /sbin/magisk
+    # made Android init die at boot (the container stopped booting entirely
+    # until the tool's own bootanim.rc.gz backup was restored; the STOCK rc
+    # boots fine — the user confirmed the stock flow works). The tool is kept
+    # STOCK from here on: the dl_link pin above is the ONLY deviation (its
+    # upstream mirror is dead). The daemon-at-boot gap stays an honest
+    # upstream limitation — recorded as a failed activation, never patched
+    # around again. This revert also un-patches an already-patched clone so
+    # the stock staging paths come back on the next apply.
+    if [ -f "${_awrt_magisk_py}" ] && grep -q -- '/sbin/magisk --auto-selinux' "${_awrt_magisk_py}" 2>/dev/null; then
+        sed -i "s|/sbin/magisk --auto-selinux|/dev/magisk_iqeoVo2mDrO/magisk --auto-selinux|g" "${_awrt_magisk_py}" 2>/dev/null || true
+        znh_app_worlds_state_set android root_rc_patched reverted
+        log_info "[app-worlds] reverted the earlier bootanim generator patch to the tool's stock form (the patched form crashed Android init at boot — live-caught; the stock flow is the supported one)."
+    fi
+    return 0
+}
+
+znh_app_worlds_android_root_apply() {
+    # Args: <mode apply|remove> <dry> — the ACTUAL injection/removal via
+    # waydroid_script (run as ROOT: it writes /var/lib/waydroid/overlay and
+    # bounces the container). Magisk activates on the NEXT container boot,
+    # so the apply restarts, waits (bounded), and verifies su LIVE. State
+    # machine: root=applying during the run (the heal pass never double-runs
+    # a live apply), on/off/failed at the end. Verdicts are honest — PARTIAL
+    # when the injection landed but Android has not booted back, FAILED when
+    # Magisk did not activate, never a fake SUCCESS.
+    local _awra_mode="$1" _awra_dry="$2" _awra_verb _awra_tool _awra_wait _awra_probe
+    _awra_verb="install"
+    [ "${_awra_mode}" = "remove" ] && _awra_verb="uninstall"
+    _awra_tool="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}/waydroid_script"
+    [ -n "$(znh_app_worlds_waydroid_cmd)" ] || { log_error "[app-worlds] waydroid is not installed."; return 1; }
+    [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] || { log_error "[app-worlds] Waydroid is not initialized — run the android install first."; return 1; }
+    if [ "${_awra_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: ensure the waydroid_script tool + deps -> run 'main.py ${_awra_verb} magisk' as root -> restart waydroid-container.service -> wait for the Android boot -> verify su live."
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would run waydroid_script ${_awra_verb} magisk + restart + verify."
+        if [ "${_awra_mode}" = "remove" ]; then
+            znh_app_worlds_state_set android root off
+        else
+            znh_app_worlds_state_set android root on
+            znh_app_worlds_state_set android root_method script
+        fi
+        return 0
+    fi
+    znh_app_worlds_android_root_tool_ensure || return 1
+    [ -f "${_awra_tool}/main.py" ] || { log_error "[app-worlds] the tool is missing (${_awra_tool})."; return 1; }
+    # v124.4 (live-caught: the dead upstream mirror made the tool download a
+    # 404 HTML page AS the APK): pre-flight the pinned URL BEFORE anything is
+    # touched — an unreachable APK source is an honest REFUSAL, never a
+    # broken install. Remove mode needs no download (uninstall works offline).
+    if [ "${_awra_mode}" = "apply" ] && command -v curl >/dev/null 2>&1; then
+        if ! curl -fsIL --max-time 30 "${ZNH_APP_WORLDS_WAYDROID_MAGISK_URL}" >/dev/null 2>&1; then
+            log_error "[app-worlds] the pinned Magisk APK URL is NOT reachable (${ZNH_APP_WORLDS_WAYDROID_MAGISK_URL}) — refusing to run (the tool would save the error page as magisk.apk). Point ZNH_APP_WORLDS_WAYDROID_MAGISK_URL at a live Magisk-Delta/Kitsune APK and retry."
+            return 1
+        fi
+    fi
+    znh_app_worlds_need_root "run waydroid_script ${_awra_verb} magisk" || return 1
+    znh_app_worlds_state_set android root applying
+    znh_app_worlds_state_set android root_attempted_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # v124.4: keep the tool's downloads/cache inside the MANAGED dir
+    # (get_download_dir honors XDG_CACHE_HOME; without it the tool writes
+    # root-owned files into the desktop user's ~/.cache) + hand an older
+    # run's polluted user cache dir back to the user (the v122.35 class fix).
+    mkdir -p "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}/cache" 2>/dev/null || true
+    if [ -n "${SUDO_USER:-}" ] && [ -d "${SUDO_USER_HOME:-/nonexistent}/.cache/waydroid-script" ]; then
+        chown -R "${SUDO_USER}:${SUDO_USER}" "${SUDO_USER_HOME}/.cache/waydroid-script" 2>/dev/null || true
+    fi
+    update_status "Applying Magisk root to Android (waydroid_script)..."
+    echo "" | tee -a "${LOG_FILE}"
+    echo "Android root — waydroid_script ${_awra_verb} magisk (Magisk Delta into the system overlay; it activates on the next container boot)" | tee -a "${LOG_FILE}"
+    if ! (cd "${_awra_tool}" && env XDG_CACHE_HOME="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}/cache" timeout "${ZNH_APP_WORLDS_WAYDROID_ROOT_TIMEOUT}" ${_ZNH_AW_AS_ROOT[@]+"${_ZNH_AW_AS_ROOT[@]}"} ./venv/bin/python3 main.py "${_awra_verb}" magisk); then
+        znh_app_worlds_state_set android root failed
+        log_error "[app-worlds] waydroid_script ${_awra_verb} magisk FAILED (network? overlay?). Nothing else was changed. Retry: sudo zypper-auto-helper --app-worlds android root enable --yes"
+        update_status "FAILED: android root (${_awra_verb})"
+        return 1
+    fi
+    # v124.6 (live-caught twice on this host): a bare 'systemctl restart
+    # waydroid-container.service' HANGS for minutes when a live session
+    # holds the container (the stop waits on the session — the stuck-apply
+    # class), and 'waydroid container start' only manages the SERVICE (it
+    # printed already-running while the LXC stayed stopped). The RELIABLE
+    # cold-boot choreography (both halves live-proven): session STOP as the
+    # desktop user (stops the LXC cleanly) -> session START through the
+    # keep-alive user unit (cold-boots the container; Android init re-reads
+    # the patched bootanim.rc and Magisk activates on that boot).
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 waydroid session stop >/dev/null 2>&1 || true
+    znh_app_worlds_waydroid_session_unit_start
+    # v124.9: stamp the cooldown so the 1-min heal cannot bounce the session
+    # again while this apply's cold boot is settling (the live-caught loop).
+    printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
+    # Bounded boot wait + live su verification (Magisk installs on next boot).
+    log_info "[app-worlds] waiting for Android to boot and su to answer (up to ${ZNH_APP_WORLDS_WAYDROID_ROOT_WAIT}s)..."
+    _awra_wait=0
+    while [ "${_awra_wait}" -lt "${ZNH_APP_WORLDS_WAYDROID_ROOT_WAIT}" ] 2>/dev/null; do
+        _awra_probe="$(znh_app_worlds_android_root_su_probe)"
+        [ "${_awra_probe}" = "rooted" ] && break
+        sleep 10
+        _awra_wait=$((_awra_wait + 10))
+    done
+    _awra_probe="$(znh_app_worlds_android_root_su_probe)"
+    if [ "${_awra_mode}" = "remove" ]; then
+        if [ "${_awra_probe}" = "rooted" ]; then
+            znh_app_worlds_state_set android root failed
+            log_warn "[app-worlds] Magisk removal ran but su STILL answers root — PARTIAL. Re-run: sudo zypper-auto-helper --app-worlds android root disable --yes (or check the Magisk app inside Android)."
+            update_status "PARTIAL: android root removal (su still live)"
+            return 1
+        fi
+        znh_app_worlds_state_set android root off
+        znh_app_worlds_state_set android root_applied_at ""
+        znh_app_worlds_state_set android root_img_stamp ""
+        znh_app_worlds_android_root_user_marker_sync off
+        log_success "[app-worlds] Android root removed (verified live: su no longer answers)."
+        update_status "SUCCESS: android root removed"
+        return 0
+    fi
+    if [ "${_awra_probe}" = "rooted" ]; then
+        znh_app_worlds_state_set android root on
+        znh_app_worlds_state_set android root_method script
+        znh_app_worlds_state_set android root_applied_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        znh_app_worlds_state_set android root_img_stamp "$(stat -c '%Y:%s' "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/images/system.img" 2>/dev/null || printf '%s' 'unknown')"
+        znh_app_worlds_android_root_user_marker_sync on
+        log_success "[app-worlds] Android is ROOTED (Magisk Delta via waydroid_script; su verified live: uid=0)."
+        update_status "SUCCESS: android root (Magisk)"
+        return 0
+    fi
+    if [ "$(znh_app_worlds_android_root_marker)" = "1" ]; then
+        znh_app_worlds_state_set android root on
+        znh_app_worlds_state_set android root_method script
+        znh_app_worlds_state_set android root_applied_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        znh_app_worlds_android_root_user_marker_sync on
+        if [ "${_awra_probe}" = "down" ]; then
+            log_warn "[app-worlds] Magisk injected (overlay marker present) but Android has not fully booted back yet — PARTIAL. su verifies after boot: sudo zypper-auto-helper --app-worlds android root status"
+            update_status "PARTIAL: android root injected, boot still settling"
+            return 0
+        fi
+    fi
+    znh_app_worlds_state_set android root failed
+    log_error "[app-worlds] Magisk did NOT activate (su absent after ${ZNH_APP_WORLDS_WAYDROID_ROOT_WAIT}s; probe: ${_awra_probe}). Honest state: failed. Retry cleanly: sudo zypper-auto-helper --app-worlds android root disable --yes && sudo zypper-auto-helper --app-worlds android root enable --yes"
+    update_status "FAILED: android root (Magisk inactive)"
+    return 1
+}
+
+znh_app_worlds_android_root_enable() {
+    # Args: <dry> <yes> — the EXPLICIT, consented root enable. ANDROIDROOT is
+    # a host-install class phrase (this modifies the Android system image),
+    # so it stays behind a typed phrase at guided/assisted and needs --yes
+    # headless — the default-on first-apply itself rides the heal pass /
+    # the world-install consent instead.
+    local _awre_dry="$1" _awre_yes="$2"
+    [ -n "$(znh_app_worlds_waydroid_cmd)" ] && [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] \
+        || { log_error "[app-worlds] Android (Waydroid) is not installed/initialized — run: sudo zypper-auto-helper --app-worlds android install"; return 1; }
+    echo ""
+    echo "App Worlds — Android root (Magisk) enable"
+    echo "  What : injects Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed"
+    echo "         waydroid_script tool (fetched once into ${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}; the lzip + venv"
+    echo "         deps are auto-installed), restarts the container once, and verifies su live (uid=0)."
+    echo "  Honest caveats: some apps DETECT root and refuse to run (banking, some games); a rooted"
+    echo "         Android inside the already-rootful Waydroid LXC is a bigger escape surface; Magisk"
+    echo "         updates are NEVER automatic (the in-app updater can lose root on Waydroid — re-run"
+    echo "         this flow instead); fully reversible with: --app-worlds android root disable."
+    if [ "${_awre_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: ensure the tool (lzip + git clone + venv + pip) -> main.py install magisk -> restart waydroid-container -> bounded live su verify."
+        return 0
+    fi
+    znh_consent host-install ANDROIDROOT "${_awre_yes}" \
+        "to inject Magisk root into the Android system image now" \
+        "Not confirmed (expected ANDROIDROOT); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive root enable requires --yes." \
+        "[app-worlds] non-interactive android root enable confirmed via --yes." || return 1
+    znh_app_worlds_android_root_apply apply 0
+    return $?
+}
+
+znh_app_worlds_android_root_disable() {
+    # Args: <dry> <yes> — remove Magisk. ANDROIDROOTOFF is a destructive-class
+    # phrase (another system-image modification; never silent at any level).
+    local _awrd_dry="$1" _awrd_yes="$2"
+    [ "$(znh_app_worlds_android_root_marker)" = "1" ] || [ "$(znh_app_worlds_state_read android root)" = "on" ] \
+        || { log_info "[app-worlds] Android root does not appear to be present — nothing to remove (state: $(znh_app_worlds_state_read android root) / marker: $(znh_app_worlds_android_root_marker))."; return 0; }
+    echo ""
+    echo "App Worlds — Android root (Magisk) disable"
+    echo "  Runs waydroid_script 'uninstall magisk' (restores the original boot hooks), restarts the"
+    echo "  container once, and verifies su is GONE. Your Android apps and data are untouched."
+    if [ "${_awrd_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: main.py uninstall magisk -> restart waydroid-container -> verify su is gone."
+        return 0
+    fi
+    znh_consent destructive ANDROIDROOTOFF "${_awrd_yes}" \
+        "to remove Magisk root from Android now" \
+        "Not confirmed (expected ANDROIDROOTOFF); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive root disable requires --yes." \
+        "[app-worlds] non-interactive android root disable confirmed via --yes." || return 1
+    znh_app_worlds_android_root_apply remove 0
+    return $?
+}
+
+znh_app_worlds_android_root_status() {
+    # Args: [json 0|1] — read-only root status (wanted / state / marker /
+    # live su). The live su probe only runs as root (the dashboard status
+    # uses the cheap marker + state instead).
+    local _awrs2_json="${1:-0}" _awrs2_state _awrs2_mark _awrs2_want _awrs2_live="not probed (needs root)"
+    _awrs2_state="$(znh_app_worlds_state_read android root)"
+    [ -n "${_awrs2_state}" ] || _awrs2_state="never-applied"
+    _awrs2_mark="$(znh_app_worlds_android_root_marker)"
+    if znh_app_worlds_android_root_wanted; then _awrs2_want="true"; else _awrs2_want="false"; fi
+    if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "$(znh_app_worlds_waydroid_cmd)" ] && ! znh_app_worlds_fixture_mode; then
+        _awrs2_live="$(znh_app_worlds_android_root_su_probe)"
+    fi
+    if [ "${_awrs2_json}" -eq 1 ]; then
+        printf '{"world":"android","root_wanted":"%s","root_state":"%s","magisk_marker":"%s","su_live":"%s","method":"%s","applied_at":"%s"}\n' \
+            "${_awrs2_want}" \
+            "$(__znh_distro_upgrade_json_escape "${_awrs2_state}")" \
+            "${_awrs2_mark}" \
+            "$(__znh_distro_upgrade_json_escape "${_awrs2_live}")" \
+            "$(__znh_distro_upgrade_json_escape "$(znh_app_worlds_state_read android root_method)")" \
+            "$(__znh_distro_upgrade_json_escape "$(znh_app_worlds_state_read android root_applied_at)")"
+        return 0
+    fi
+    echo ""
+    echo "Android root (Magisk) — status"
+    echo "  wanted       : ${_awrs2_want} (default ON; off via ZNH_APP_WORLDS_WAYDROID_ROOT=false or root disable)"
+    echo "  state        : ${_awrs2_state}"
+    echo "  Magisk files : $([ "${_awrs2_mark}" = "1" ] && printf '%s' 'present in the system overlay' || printf '%s' 'absent')"
+    echo "  su (live)    : ${_awrs2_live}"
+    echo "  applied_at   : $(znh_app_worlds_state_read android root_applied_at)"
+    echo "  verbs        : sudo zypper-auto-helper --app-worlds android root enable|disable --yes"
+    return 0
+}
+
+znh_app_worlds_android_root_heal_pass() {
+    # v124.2: the root keep-alive (called from every heal pass). ROOT IS ON
+    # BY DEFAULT, so the pass (a) applies it ONCE to an existing world that
+    # never had it (loudly: log + desktop notification; the once-only state
+    # machine can never loop), (b) re-applies it when a waydroid upgrade
+    # wiped the overlay (state 'on' + marker gone — a restore of recorded
+    # state, exactly like the session keep-alive), (c) clears a stale
+    # 'applying'. 'off' (explicit disable) and 'failed' are never
+    # auto-touched — the explicit root enable/disable verbs own retries.
+    # Sets ZNH_AW_ROOT_HEAL_NOTE for the heal outcome line.
+    ZNH_AW_ROOT_HEAL_NOTE=""
+    [ -n "$(znh_app_worlds_waydroid_cmd)" ] || return 0
+    [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] || return 0
+    znh_app_worlds_android_root_wanted || return 0
+    znh_app_worlds_fixture_mode && return 0
+    local _awrh_state _awrh_mark
+    _awrh_state="$(znh_app_worlds_state_read android root)"
+    _awrh_mark="$(znh_app_worlds_android_root_marker)"
+    if [ "${_awrh_state}" = "applying" ]; then
+        # in-flight guard (another apply owns it) + stale clear (>30 min)
+        local _awrh_ts _awrh_age
+        _awrh_ts="$(znh_app_worlds_state_read android root_attempted_at)"
+        _awrh_age=999999
+        if [ -n "${_awrh_ts}" ]; then
+            _awrh_age="$(( $(date -u +%s) - $(env LC_ALL=C date -u -d "${_awrh_ts}" +%s 2>/dev/null || printf '%s' '0') ))"
+        fi
+        if [ "${_awrh_age}" -gt 1800 ] 2>/dev/null; then
+            znh_app_worlds_state_set android root failed
+            log_warn "[app-worlds] heal: a stale android-root apply (older than 30 min) was marked failed — retry: sudo zypper-auto-helper --app-worlds android root enable --yes"
+            ZNH_AW_ROOT_HEAL_NOTE="android root apply marked failed (stale)"
+        fi
+        return 0
+    fi
+    if [ "${_awrh_state}" = "failed" ]; then
+        # v124.5 (live-caught: an interrupted apply left root=failed while
+        # the marker AND live su proved root active): a 'failed' record with
+        # a LIVE uid=0 answer is a stale record — repair it to 'on' (the live
+        # probe is the truth); failed with su absent stays failed (honest —
+        # that is the marker-but-inactive case the apply records).
+        if [ "${_awrh_mark}" = "1" ] && [ "$(znh_app_worlds_android_root_su_probe)" = "rooted" ]; then
+            znh_app_worlds_state_set android root on
+            znh_app_worlds_state_set android root_method script
+            znh_app_worlds_android_root_user_marker_sync on
+            log_info "[app-worlds] heal: the android root record said failed but su answers uid=0 live — repaired the record to on."
+            ZNH_AW_ROOT_HEAL_NOTE="android root record repaired (su verified live)"
+        fi
+        return 0
+    fi
+    [ "${_awrh_state}" = "off" ] && return 0
+    if [ "${_awrh_mark}" = "1" ]; then
+        # healthy — self-heal a missing 'on' record (marker is the truth)
+        if [ "${_awrh_state}" != "on" ]; then
+            znh_app_worlds_state_set android root on
+            znh_app_worlds_state_set android root_method script
+        fi
+        znh_app_worlds_android_root_user_marker_sync on
+        return 0
+    fi
+    # marker GONE: never applied (the default-on first apply) or wiped by an upgrade
+    local _awrh_why="root is ON by default (ZNH_APP_WORLDS_WAYDROID_ROOT)"
+    [ "${_awrh_state}" = "on" ] && _awrh_why="the recorded root was wiped (a waydroid upgrade re-flashed the images)"
+    log_info "[app-worlds] heal: applying Android root (${_awrh_why}) — Magisk via waydroid_script; the container restarts once."
+    if znh_app_worlds_android_root_apply apply 0; then
+        ZNH_AW_ROOT_HEAL_NOTE="android root applied (Magisk)"
+        znh_notify_desktop "Android root applied" "Magisk is on by default — Android apps can request su. Off: sudo zypper-auto-helper --app-worlds android root disable --yes" normal
+    else
+        ZNH_AW_ROOT_HEAL_NOTE="android root apply FAILED (retry: --app-worlds android root enable --yes)"
+        znh_notify_desktop "Android root failed" "The Magisk apply failed — retry with: sudo zypper-auto-helper --app-worlds android root enable --yes" critical
+    fi
+    return 0
+}
+
+znh_app_worlds_android_root_after_upgrade() {
+    # v124.2: called right after a waydroid upgrade applied (check --all
+    # --apply-waydroid or the ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY key): the
+    # upgrade re-flashes the images and WIPES the Magisk overlay — re-apply
+    # immediately when root was on (a restore of recorded state) and say so
+    # in the check output. Never touches off/failed states (the heal owns
+    # the default first-apply).
+    [ -n "$(znh_app_worlds_waydroid_cmd)" ] || return 0
+    znh_app_worlds_android_root_wanted || { echo "  Android root: off — nothing to re-apply."; return 0; }
+    local _awru_state
+    _awru_state="$(znh_app_worlds_state_read android root)"
+    if [ "${_awru_state}" != "on" ]; then
+        echo "  Android root: state '${_awru_state}' — not auto-touched (the heal pass owns the default first-apply)."
+        return 0
+    fi
+    if [ "$(znh_app_worlds_android_root_marker)" = "1" ]; then
+        echo "  Android root: survived the upgrade (Magisk overlay marker present)."
+        return 0
+    fi
+    echo "  Android root: the upgrade wiped Magisk — re-applying now (root was on)..."
+    if znh_app_worlds_android_root_apply apply 0; then
+        znh_notify_desktop "Android root re-applied" "The waydroid upgrade wiped Magisk; it was re-applied automatically." normal
+    else
+        echo "  Android root: the re-apply FAILED — retry: sudo zypper-auto-helper --app-worlds android root enable --yes"
+    fi
+    return 0
+}
+
 # --- v124.0: THE WINE WORLD (the unified plan) ---
 # --- the lightweight, no-licensing counterpart to the WinPodX world: ---
 # --- Wine first (fast), real Windows as the guaranteed fallback. ---
@@ -72301,11 +72968,25 @@ znh_app_worlds_heal() {
         # ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE=false.
         if [ "${ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE:-true}" = "true" ] && ! znh_app_worlds_fixture_mode; then
             znh_app_worlds_user_cmd
-            local _hl_wd_st
+            local _hl_wd_st _hl_wd_bounce_ok=1 _hl_wd_bounce_ts
             _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
-            if ! printf '%s' "${_hl_wd_st}" | grep -qE "Session:[[:space:]]+RUNNING"; then
+            # v124.9 (live-caught: the 1-min heal bounced the session EVERY
+            # tick — each bounce interrupted the container MID-BOOT so it
+            # never came up, a self-inflicted stop/start loop in the service
+            # journal): a session/container bounce is rate-limited to ONE per
+            # 120 s (the cooldown file stamps the last bounce).
+            _hl_wd_bounce_ts="$(cat "${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || printf '%s' '0')"
+            if [ "$(( $(date +%s) - ${_hl_wd_bounce_ts:-0} ))" -lt 120 ] 2>/dev/null; then
+                _hl_wd_bounce_ok=0
+            fi
+            if [ "${_hl_wd_bounce_ok}" -eq 1 ] && ! printf '%s' "${_hl_wd_st}" | grep -qE "Session:[[:space:]]+RUNNING"; then
                 log_info "[app-worlds] heal: the waydroid session is not running — starting it (the keep-alive default)."
-                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "$(znh_app_worlds_waydroid_cmd)" session start >/dev/null 2>&1 || true
+                # v124.7: through the keep-alive UNIT (the durable form — a
+                # bare 'timeout 30 waydroid session start' dies with its
+                # timer and takes the session with it, live-caught on this
+                # host; the unit holds it + cold-boots the container).
+                znh_app_worlds_waydroid_session_unit_start
+                printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
                 sleep 5
                 _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
             fi
@@ -72317,7 +72998,35 @@ znh_app_worlds_heal() {
                     log_info "[app-worlds] heal: the waydroid container is frozen; unfreeze needs root (sudo zypper-auto-helper --app-worlds heal)."
                 fi
             fi
+            # v124.5 (live-caught on this host: an interrupted root-apply
+            # restart left Session RUNNING + Container STOPPED — a half state
+            # none of the keep-alive branches above repaired): a RUNNING
+            # session IS the user intent, so a STOPPED container under an
+            # active service is started again (the crash-recovery case).
+            if [ "${_hl_wd_bounce_ok}" -eq 1 ] \
+               && printf '%s' "${_hl_wd_st}" | grep -qE "Session:[[:space:]]+RUNNING" \
+               && printf '%s' "${_hl_wd_st}" | grep -qE "Container:[[:space:]]+STOPPED"; then
+                # v124.6: the stale session never re-requests the container —
+                # bounce it through the keep-alive unit (the live-proven
+                # choreography; 'waydroid container start' alone is a no-op on
+                # this state — live-caught). v124.9: rate-limited (above).
+                if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+                    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 waydroid session stop >/dev/null 2>&1 || true
+                    znh_app_worlds_waydroid_session_unit_start
+                    printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
+                    log_info "[app-worlds] heal: the waydroid container was STOPPED under a stale session — the session was bounced through the keep-alive unit (fresh session, cold container boot)."
+                else
+                    log_info "[app-worlds] heal: the waydroid container is STOPPED under a stale session; the bounce needs root (sudo zypper-auto-helper --app-worlds heal)."
+                fi
+            fi
             znh_app_worlds_waydroid_apply_prefs 0 || true
+        fi
+        # v124.2: the Android root keep-alive (the default-ON first apply /
+        # the post-upgrade re-apply; the once-only state machine inside the
+        # pass itself can never loop — off/failed are never auto-touched).
+        znh_app_worlds_android_root_heal_pass
+        if [ -n "${ZNH_AW_ROOT_HEAL_NOTE}" ]; then
+            _hl_fixed="${_hl_fixed:+${_hl_fixed}; }${ZNH_AW_ROOT_HEAL_NOTE}"
         fi
         if command -v systemctl >/dev/null 2>&1; then
             if ! env LC_ALL=C systemctl is-active waydroid-container.service >/dev/null 2>&1; then
@@ -80947,7 +81656,8 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows; and __fish_seen_subcommand_from --edition' -f -a "tiny11 11 ltsc11 tiny10"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows; and __fish_seen_subcommand_from reprovision' -f -a "tiny11 11 ltsc11 tiny10"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from pod' -f -a "start stop status wait-ready autostart refresh"
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android' -f -a "status install remove apk --image --purge-data --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android' -f -a "status install remove apk root --image --purge-data --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from android; and __fish_seen_subcommand_from root' -f -a "enable disable status --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from macos' -f -a "status check install update remove --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from linux' -f -a "status install remove list boxes destroy addrepo delrepo update --box --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from flatpak' -f -a "status install update remove list --dry-run --yes --json"
@@ -90123,6 +90833,24 @@ def _quick_action_table() -> dict:
             "phrase": "ANDROIDREMOVE",
             "explain": "Stop the Waydroid session + container, disable the service, and remove the waydroid package via the system package manager. Android DATA (the /var/lib/waydroid images + ~/.local/share/waydroid) is KEPT by default; purge it afterwards with: sudo zypper-auto-helper --app-worlds android remove --purge-data --yes",
             "warning": "This removes the waydroid package system-wide. Android app data is kept unless you purge it explicitly.",
+        },
+        "app-worlds-android-root-enable": {
+            "title": "App Worlds: Root Android (Magisk)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "root", "enable", "--yes"],
+            "timeout_s": 20 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDROOT",
+            "explain": "Inject Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed waydroid_script tool (casualsnek; fetched once into /var/lib/zypper-auto/waydroid-root with lzip + a python venv), restart waydroid-container once, and verify su live (uid=0). Root is ON by default (ZNH_APP_WORLDS_WAYDROID_ROOT) — the heal pass applies it automatically; this button forces it now.",
+            "warning": "Security-affecting: apps inside Android can request root; some apps (banking, some games) detect root and refuse to run; a rooted Android inside the already-rootful Waydroid LXC is a bigger escape surface. Reversible: --app-worlds android root disable.",
+        },
+        "app-worlds-android-root-disable": {
+            "title": "App Worlds: Remove Android root (Magisk)",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "root", "disable", "--yes"],
+            "timeout_s": 15 * 60,
+            "needs_confirm": True,
+            "phrase": "ANDROIDROOTOFF",
+            "explain": "Run waydroid_script uninstall magisk (restores the original boot hooks), restart the container, and verify su no longer answers. Android apps and data are untouched.",
+            "warning": "Apps that use root stop working until root is re-enabled.",
         },
         "app-worlds-macos-install": {
             "title": "App Worlds: Install macOS (Darling nightly)",
