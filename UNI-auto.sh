@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.71"
+ZNH_VERSION="122.72"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68692,6 +68692,9 @@ znh_enter_spin_start() {
         log_info "Container '${_sp_box}' is OFF — starting it first..."
         if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start "${_sp_box}"; then
             log_success "Container '${_sp_box}' started (now ON)."
+            # v122.72 Phase 5 (the plan): eager pty-path prevention right
+            # after a start — self-guarded no-op on healthy boxes.
+            znh_box_pts_remediate "${_sp_box}"
             return 0
         fi
         return 1
@@ -68717,10 +68720,90 @@ znh_enter_spin_start() {
     printf '\r%64s\r' ''
     if [ "${_sp_rc}" -eq 0 ]; then
         printf '  %s[OK]%s %s is ON (green) — started in %ss; entering...\n' "${_sp_grn}" "${_sp_rst}" "${_sp_box}" "$((_sp_i / 10))"
+        # v122.72 Phase 5: eager pty-path prevention (self-guarded no-op on
+        # healthy boxes; the enter-time preflight re-checks behaviorally).
+        znh_box_pts_remediate "${_sp_box}"
     else
         printf '  %s[!!]%s could NOT start %s (podman start rc=%s)\n' "${_sp_red}" "${_sp_rst}" "${_sp_box}" "${_sp_rc}"
     fi
     return "${_sp_rc}"
+}
+
+znh_box_pts_remediate() {
+    # Args: <box> — v122.72 (the reviewed plan, Phase 2 — LIVE-PROVEN on the
+    # broken gentoo box): repair the box's pseudo-terminal path so a
+    # 'podman exec -t' (what every interactive enter is) can allocate a pty.
+    # SELF-GUARDING: a no-op when a TTY exec already works — the eager
+    # start-time prevention (Phase 5) costs nothing on healthy boxes and
+    # repeated enters never stack mounts. The observed failure shape
+    # (crun: ptsname: Inappropriate ioctl) is STRUCTURAL, not timing:
+    #   - the box's devpts instance carries ptmxmode=000 (an init that never
+    #     finished its distrobox-style ptmx-enabling remount) so /dev/pts/ptmx
+    #     is missing, and/or
+    #   - /dev/ptmx is a WRONG node (the live gentoo case: c 1,3 = the null
+    #     device — a stage3-style image artifact); crun opens /dev/ptmx for
+    #     the session and ptsname() on a null fd is exactly the ENOTTY error.
+    # THE REMEDY (both steps INSIDE the box as its root; the rootless userns
+    # allows these mounts — distrobox-init does the same on its own first
+    # run; every step live-proven on gentoo):
+    #   1. mount a FRESH devpts instance (newinstance,ptmxmode=0666,mode=0620)
+    #      at /dev/pts — creating a working /dev/pts/ptmx (c 5,2);
+    #   2. make /dev/ptmx resolve to it: rm+symlink when /dev is writable,
+    #      else mount --bind /dev/pts/ptmx OVER the broken node (the live
+    #      case: gentoo's /dev is read-only — the bind worked and the
+    #      host-side TTY exec went rc=0 immediately).
+    # Best-effort, never fatal: the caller's behavioral re-probe decides the
+    # honest verdict when the pty path is still broken after this.
+    local _bpr_box="$1"
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec -t "${_bpr_box}" true </dev/null >/dev/null 2>&1 && return 0
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_bpr_box}" sh -c '
+        mount -t devpts devpts /dev/pts -o newinstance,ptmxmode=0666,mode=0620 2>/dev/null \
+            || mount -t devpts devpts /dev/pts 2>/dev/null || true
+        if [ -e /dev/pts/ptmx ] && [ "$(stat -c "%t:%T" /dev/ptmx 2>/dev/null || true)" != "5:2" ]; then
+            rm -f /dev/ptmx 2>/dev/null && ln -sf /dev/pts/ptmx /dev/ptmx 2>/dev/null \
+                || mount --bind /dev/pts/ptmx /dev/ptmx 2>/dev/null || true
+        fi
+    ' </dev/null >/dev/null 2>&1 || true
+    return 0
+}
+
+znh_box_enter_preflight() {
+    # Args: <box> — v122.72 (the reviewed plan): the behavioral preflight
+    # every interactive enter passes through. Two observed-behavior
+    # questions, NO distro case arms — universal by construction:
+    #   Q1 readiness: the non-TTY exec poll (znh_container_wait_exec_ready,
+    #       v122.71) — proceed the instant the runtime accepts execs; a box
+    #       that dies or never readies gets its specific honest verdict.
+    #   Q2 pty: a TTY exec ('podman exec -t <box> true' — -t allocates the
+    #       pty in the box regardless of the caller's own tty) proves the
+    #       box can host the interactive session; on the ptsname class the
+    #       devpts/ptmx remediation runs ONCE and the probe re-tests.
+    # Returns 0 = the enter may proceed; 1 = a verdict was already reported.
+    local _bep_box="$1" _bep_gate=0
+    znh_app_worlds_user_cmd
+    znh_container_wait_exec_ready "${_bep_box}" "${ZNH_ENTER_READY_TIMEOUT:-180}" || _bep_gate=$?
+    case "${_bep_gate}" in
+        0) : ;;
+        2)
+            log_warn "[enter] '${_bep_box}' EXITED during its boot — its init crashed (not a transient error). Inspect: podman logs ${_bep_box} (if it keeps dying, recreate the box)."
+            return 1
+            ;;
+        *)
+            log_warn "[enter] '${_bep_box}' is running but not enterable after ${ZNH_ENTER_READY_TIMEOUT:-180}s — its init is stuck or unusually slow. Inspect: podman logs ${_bep_box} (then retry: enter ${_bep_box})."
+            return 1
+            ;;
+    esac
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec -t "${_bep_box}" true </dev/null >/dev/null 2>&1; then
+        return 0
+    fi
+    log_info "[enter] '${_bep_box}' cannot hand out a pseudo-terminal (no usable /dev/pts //dev/ptmx) — repairing its pty path once (fresh devpts + point /dev/ptmx at it)..."
+    znh_box_pts_remediate "${_bep_box}"
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec -t "${_bep_box}" true </dev/null >/dev/null 2>&1; then
+        log_success "[enter] '${_bep_box}' pty path repaired — the interactive session gets a terminal."
+        return 0
+    fi
+    log_warn "[enter] '${_bep_box}' has no usable pseudo-terminal path even after the repair — this image cannot host an interactive shell session. Inspect: podman logs ${_bep_box}; non-interactive use still works: podman exec ${_bep_box} <command>."
+    return 1
 }
 
 znh_container_wait_exec_ready() {
@@ -68775,35 +68858,37 @@ znh_enter_with_retry() {
     # call site (the picker's initial + post-repair enters + bare 'enter').
     # Env knob: ZNH_ENTER_READY_TIMEOUT (default 180s) bounds the gate.
     local _ewr_box="$1"; shift || true
-    local _ewr_rc=0 _ewr_try _ewr_err="" _ewr_alive _ewr_ef _ewr_gate
+    local _ewr_rc=0 _ewr_try _ewr_err="" _ewr_alive _ewr_ef _ewr_gate _ewr_tty=0
     _ewr_ef="/tmp/znh-enter-$$.err"
+    # v122.72 Q3 (the plan): a caller without a controlling terminal never
+    # forces a tty (forcing -t from a tty-less parent is a ptsname trigger
+    # of its own) — those enters use distrobox's --no-tty (-T) mode.
+    [ -t 0 ] && [ -t 1 ] && _ewr_tty=1
     for _ewr_try in 1 2 3; do
-        # THE GATE: when the box is (or just became) running, wait for the
-        # runtime to actually accept execs — the race ends there.
+        # v122.72 (the plan): THE PREFLIGHT — when the box is (or just
+        # became) running, znh_box_enter_preflight asks the two behavioral
+        # questions (readiness + pty) and remediates the real cause; its own
+        # messages carry the honest verdicts, so a failure here stops.
         _ewr_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ewr_box}" 2>/dev/null || true)"
         case "${_ewr_alive}" in
             *true*)
-                _ewr_gate=0
-                znh_container_wait_exec_ready "${_ewr_box}" "${ZNH_ENTER_READY_TIMEOUT:-180}" || _ewr_gate=$?
-                case "${_ewr_gate}" in
-                    0) : ;;
-                    2)
-                        log_warn "[enter] '${_ewr_box}' EXITED during its first boot — its init crashed (not the transient race). Inspect: podman logs ${_ewr_box} (if it keeps dying, recreate the box)."
-                        return 1
-                        ;;
-                    *)
-                        log_warn "[enter] '${_ewr_box}' is running but not enterable after ${ZNH_ENTER_READY_TIMEOUT:-180}s — its first-boot init is unusually slow. Inspect: podman logs ${_ewr_box} (then retry: enter ${_ewr_box})"
-                        return 1
-                        ;;
-                esac
+                znh_box_enter_preflight "${_ewr_box}" || return 1
                 ;;
         esac
         rm -f -- "${_ewr_ef}" 2>/dev/null || true
         _ewr_rc=0
         if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
-            sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+            if [ "${_ewr_tty}" -eq 1 ]; then
+                sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+            else
+                sudo -H -u "${SUDO_USER}" -- env ZNH_IN_DISTROBOX=1 distrobox enter -T "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+            fi
         else
-            distrobox enter "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+            if [ "${_ewr_tty}" -eq 1 ]; then
+                distrobox enter "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+            else
+                distrobox enter -T "${_ewr_box}" "$@" 2> >(tee "${_ewr_ef}" >&2) || _ewr_rc=$?
+            fi
         fi
         if [ "${_ewr_rc}" -eq 0 ]; then
             rm -f -- "${_ewr_ef}" 2>/dev/null || true
