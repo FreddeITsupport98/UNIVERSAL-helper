@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="124.0"
+ZNH_VERSION="124.1"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -64482,6 +64482,23 @@ znh_app_worlds_android_apk() {
         echo "[dry-run] Would run: waydroid app install ${_awak_file}"
         return 0
     fi
+    # v124.1 (the user-s live report — the file-picker sideload was broken):
+    # a dead session (the last window closed / a logout) makes waydroid app
+    # install fail. ENSURE the session is RUNNING first (start it as the
+    # desktop user, bounded wait), apply the app-window prefs, then install.
+    znh_app_worlds_user_cmd
+    local _awak_st _awak_wait
+    _awak_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awak_cmd}" status 2>/dev/null || true)"
+    if ! printf '%s' "${_awak_st}" | grep -qE "Session:[[:space:]]+RUNNING"; then
+        log_info "[app-worlds] the Waydroid session is not running — starting it first (the v124.1 self-heal)."
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "${_awak_cmd}" session start >/dev/null 2>&1 || true
+        for _awak_wait in 1 2 3 4 5 6; do
+            _awak_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awak_cmd}" status 2>/dev/null || true)"
+            printf '%s' "${_awak_st}" | grep -qE "Session:[[:space:]]+RUNNING" && break
+            sleep 5
+        done
+    fi
+    znh_app_worlds_waydroid_apply_prefs 0 || true
     if [ -n "${SUDO_USER:-}" ] && [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && ! znh_app_worlds_fixture_mode; then
         if sudo -u "${SUDO_USER}" "${_awak_cmd}" app install "${_awak_file}"; then
             log_success "[app-worlds] APK installed into the Waydroid session."
@@ -71474,6 +71491,79 @@ EOF
     return 0
 }
 
+# --- v124.1: THE WAYDROID APP-WINDOW + KEEP-ALIVE LAYER (the user-s ask) ---
+# --- every Android app in its OWN SMALL window (like the Windows RemoteApp), ---
+# --- the session auto-started at login (minimized by construction) and ---
+# --- kept alive by the heal pass instead of reading as broken. ---
+znh_app_worlds_waydroid_write_session_unit() {
+    # v124.1: the systemd USER unit that starts the waydroid SESSION at
+    # login and restarts it if it dies — with multi_windows enabled there is
+    # NO fullscreen window on start (the session just exists; apps open as
+    # small windows), so this IS the minimized auto-start the user asked for.
+    # Once enabled the symlink persists across reboots (enable only on the
+    # first write — the 1-min heal never re-runs it).
+    local _awu_user _awu_home _awu_dir _awu_unit _awu_bus _awu_uid
+    _awu_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    [ -n "${_awu_user}" ] || return 0
+    _awu_home="$(getent passwd "${_awu_user}" 2>/dev/null | cut -d: -f6)"
+    [ -n "${_awu_home}" ] || return 0
+    _awu_uid="$(id -u "${_awu_user}" 2>/dev/null || echo 1000)"
+    _awu_dir="${_awu_home}/.config/systemd/user"
+    _awu_unit="${_awu_dir}/zypper-auto-waydroid-session.service"
+    mkdir -p "${_awu_dir}" 2>/dev/null || true
+    if [ ! -e "${_awu_unit}" ]; then
+        write_atomic "${_awu_unit}" <<EOF
+[Unit]
+Description=Waydroid session keep-alive (UNI-auto App Worlds)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/waydroid session start
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+        chmod 644 "${_awu_unit}" 2>/dev/null || true
+        chown "${_awu_user}:${_awu_user}" "${_awu_unit}" 2>/dev/null || true
+        log_success "[app-worlds] waydroid session keep-alive user unit written"
+        _awu_bus="unix:path=/run/user/${_awu_uid}/bus"
+        execute_guarded "Enable waydroid session keep-alive (user)" sudo -u "${_awu_user}" DBUS_SESSION_BUS_ADDRESS="${_awu_bus}" XDG_RUNTIME_DIR="/run/user/${_awu_uid}" systemctl --user daemon-reload || true
+        execute_guarded "Enable + start waydroid session keep-alive (user)" sudo -u "${_awu_user}" DBUS_SESSION_BUS_ADDRESS="${_awu_bus}" XDG_RUNTIME_DIR="/run/user/${_awu_uid}" systemctl --user enable --now zypper-auto-waydroid-session.service || true
+    fi
+    return 0
+}
+
+znh_app_worlds_waydroid_apply_prefs() {
+    # Args: <dry> — v124.1: the APP-WINDOW posture, applied idempotently at
+    # the apk sideload + every heal pass: (1) persist.waydroid.multi_windows
+    # true — every Android app then opens in its OWN SMALL host window (the
+    # same ergonomics as the Windows world RemoteApp windows; OFF via
+    # ZNH_APP_WORLDS_WAYDROID_MULTI_WINDOW=false); (2) the session keep-alive
+    # user unit (auto-start at login, minimized by construction).
+    local _awp_dry="$1" _awp_cmd _awp_user
+    _awp_cmd="$(znh_apps_worlds_waydroid_cmd 2>/dev/null || znh_app_worlds_waydroid_cmd)"
+    [ -n "${_awp_cmd}" ] || return 0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would apply the waydroid prefs (multi_windows) + the keep-alive session unit."
+        return 0
+    fi
+    if [ "${_awp_dry:-0}" -eq 1 ]; then
+        log_info "[app-worlds] [dry-run] would: waydroid prop set persist.waydroid.multi_windows true + write/enable the session keep-alive unit."
+        return 0
+    fi
+    if [ "${ZNH_APP_WORLDS_WAYDROID_MULTI_WINDOW:-true}" != "false" ]; then
+        znh_app_worlds_user_cmd
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "$(znh_app_worlds_waydroid_cmd)" prop set persist.waydroid.multi_windows true >/dev/null 2>&1; then
+            log_info "[app-worlds] the multi_windows prop could not be set yet (the session may be starting; the heal pass retries)."
+        fi
+    fi
+    znh_app_worlds_waydroid_write_session_unit
+    return 0
+}
+
 # --- v124.0: THE WINE WORLD (the unified plan) ---
 # --- the lightweight, no-licensing counterpart to the WinPodX world: ---
 # --- Wine first (fast), real Windows as the guaranteed fallback. ---
@@ -72202,6 +72292,33 @@ znh_app_worlds_heal() {
     # 1) Waydroid service: installed but stopped -> start it (root; guarded;
     #    fixture mode logs only — a harness must never touch real units).
     if [ -n "$(znh_app_worlds_waydroid_cmd)" ]; then
+        # v124.1 (the user-s ask) — the KEEP-ALIVE pass: the android world
+        # never reads as broken. (a) the SESSION is restarted when it is gone
+        # (the login unit normally holds it; this catches a crash); (b) a
+        # FROZEN container (the idle auto-freeze — the way the user
+        # experienced the broken state) is UNFROZEN; (c) the app-window
+        # prefs are re-applied idempotently. OFF via
+        # ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE=false.
+        if [ "${ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE:-true}" = "true" ] && ! znh_app_worlds_fixture_mode; then
+            znh_app_worlds_user_cmd
+            local _hl_wd_st
+            _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
+            if ! printf '%s' "${_hl_wd_st}" | grep -qE "Session:[[:space:]]+RUNNING"; then
+                log_info "[app-worlds] heal: the waydroid session is not running — starting it (the keep-alive default)."
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "$(znh_app_worlds_waydroid_cmd)" session start >/dev/null 2>&1 || true
+                sleep 5
+                _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
+            fi
+            if printf '%s' "${_hl_wd_st}" | grep -qE "Container:[[:space:]]+FROZEN"; then
+                if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+                    execute_guarded "Unfreeze the waydroid container (keep-alive)" waydroid container unfreeze || true
+                    log_info "[app-worlds] heal: the waydroid container was frozen (idle auto-freeze) — unfrozen (keep-alive)."
+                else
+                    log_info "[app-worlds] heal: the waydroid container is frozen; unfreeze needs root (sudo zypper-auto-helper --app-worlds heal)."
+                fi
+            fi
+            znh_app_worlds_waydroid_apply_prefs 0 || true
+        fi
         if command -v systemctl >/dev/null 2>&1; then
             if ! env LC_ALL=C systemctl is-active waydroid-container.service >/dev/null 2>&1; then
                 if znh_app_worlds_fixture_mode; then
