@@ -441,4 +441,28 @@ else
     fi
 fi
 
+# v122.64: the GENERATED-DASHBOARD JS gate. The dashboard HTML+JS is built by
+# UNI-auto.sh inside an UNQUOTED heredoc (bash expands $VAR / $(...) /
+# backticks inside it), so a stray backtick or raw dollar sign in the JS
+# corrupts the generated file at generation time and every WebUI button dies
+# (the v122.63 regression). Whenever a generated status.html exists on this
+# host (after --dashboard / install), scripts/dashboard-js-check.sh extracts
+# its inline <script> blocks and runs node --check on each — skipped with a
+# note when no generated dashboard is present (fresh checkout / CI).
+if [ "${SKIP_NODE_CHECK}" -ne 1 ] && [ -x "${SCRIPT_DIR}/dashboard-js-check.sh" ]; then
+    printf '\n==> Generated dashboard JS gate\n'
+    DASH_HTML=""
+    for c in "/var/log/zypper-auto/status.html" \
+             "${HOME}/.local/share/zypper-notify/status.html"; do
+        if [ -r "${c}" ]; then DASH_HTML="${c}"; break; fi
+    done
+    if [ -n "${DASH_HTML}" ]; then
+        ensure_command node nodejs
+        printf 'dashboard-js-check %s\n' "${DASH_HTML}"
+        "${SCRIPT_DIR}/dashboard-js-check.sh" "${DASH_HTML}"
+    else
+        printf 'No generated status.html found — dashboard gate skipped (run --dashboard once to enable)\n'
+    fi
+fi
+
 printf '\nPASS: syntax-check completed\n'

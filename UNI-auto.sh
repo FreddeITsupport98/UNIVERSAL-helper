@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.63"
+ZNH_VERSION="122.64"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30495,12 +30495,16 @@ generate_dashboard() {
         if (_qa.ai_source && !_qa.ai_triggered) _qa.ai_triggered = true;
         if (_qa.ai_triggered && !_qa.ai_source) _qa.ai_source = 'webui-ai';
         _qa.danger = !!opts.danger;
-        // v122.62 (the user's bug report): `danger` (destructive) and
-        // `needs_confirm` (the SERVER requires a confirm token) are two
+        // v122.62 (the user's bug report): "danger" (destructive) and
+        // "needs_confirm" (the SERVER requires a confirm token) are two
         // DIFFERENT axes — the pm-bridge adopt/use actions are
         // non-destructive but server-confirmed (PMBRIDGE phrase), and the
-        // old client collapsed both into `danger` alone, so the token the
+        // old client collapsed both into "danger" alone, so the token the
         // server demanded was never minted (400 missing/expired token).
+        // (v122.64 heredoc rule: NO backticks and NO raw dollar signs in
+        // this dashboard heredoc — bash executes/expands both at generation
+        // time; the generated JS is gated by scripts/dashboard-js-check.sh
+        // which node --checks every inline script block.)
         // The SERVER stays the authority; this flag only makes the client
         // actually RUN the confirm flow it was skipping.
         _qa.needs_confirm = !!opts.needs_confirm;
@@ -36799,7 +36803,7 @@ generate_dashboard() {
                 var lbname = String(lboxes[lbi] || '').trim();
                 if (!lbname) continue;
                 var lbcur = (lbname === String(l.box || ''));
-                html.push('<button class="pill" type="button" data-qa="linux-use-' + _znhAppWorldsEscape(lbname) + '" data-qa-confirm="1"' + (lbcur ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Point the linux world at the existing distrobox \\' + _znhAppWorldsEscape(lbname) + '\\' — new .deb installs land in it (installed apps stay in their box and keep working). LINUXUSE confirmation.">' + _znhAppWorldsEscape(lbname) + (lbcur ? ' ✓' : '') + '</button>');
+                html.push('<button class="pill" type="button" data-qa="linux-use-' + _znhAppWorldsEscape(lbname) + '" data-qa-confirm="1"' + (lbcur ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Point the linux world at the existing distrobox ' + _znhAppWorldsEscape(lbname) + ' — new .deb installs land in it (installed apps stay in their box and keep working). LINUXUSE confirmation.">' + _znhAppWorldsEscape(lbname) + (lbcur ? ' ✓' : '') + '</button>');
             }
             html.push('</div>');
         }
