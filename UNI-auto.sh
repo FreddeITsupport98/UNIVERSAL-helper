@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.69"
+ZNH_VERSION="122.71"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68084,6 +68084,80 @@ znh_app_worlds_stale_launchers_others() {
     return 0
 }
 
+znh_pm_bridge_state_desktops_prune_dead_boxes() {
+    # v122.70 (the user's ask): the pm-bridge state tracks the apps each PM
+    # exported into the menu (pms.<pm>.desktops) — when the backing box is
+    # destroyed by ANY path, those ids become dead registry rows (the All
+    # Apps drawer keeps listing apps that can never launch; the live case:
+    # the synaptic rows from the destroyed bridge-debian). This pass drops a
+    # PM's tracked desktops when its EFFECTIVE box (default_box > box) no
+    # longer exists as a container — the same podman truth the orphan sweep
+    # uses, the same never-destroy-the-box posture, run BEFORE the registry
+    # rebuild so the drawer reflects reality in the same heal. Fixture mode
+    # assumes boxes exist (a harness never prunes). Count in
+    # ZNH_PB_DESKTOPS_PRUNED.
+    local _pbdp_pm _pbdp_list _pbdp_box _pbdp_n=0 _pbdp_fld _pbdp_nobins
+    command -v podman >/dev/null 2>&1 || return 0
+    while IFS= read -r _pbdp_pm; do
+        [ -n "${_pbdp_pm}" ] || continue
+        _pbdp_list="$(znh_pm_bridge_state_read "${_pbdp_pm}" desktops 2>/dev/null || true)"
+        _pbdp_box="$(znh_pm_bridge_state_read "${_pbdp_pm}" default_box 2>/dev/null || true)"
+        [ -n "${_pbdp_box}" ] || _pbdp_box="$(znh_pm_bridge_state_read "${_pbdp_pm}" box 2>/dev/null || true)"
+        # A PM with NO tracked exports at all (no desktops + no bin_ wrappers)
+        # has nothing to prune.
+        _pbdp_nobins=1
+        while IFS= read -r _pbdp_fld; do
+            [ -n "${_pbdp_fld}" ] || continue
+            _pbdp_nobins=0
+            break
+        done < <(ZNH_PB_STATE_FILE="${ZNH_PM_BRIDGE_STATE_FILE}" python3 - "${_pbdp_pm}" <<'PBPB'
+import json, os, sys
+pm = sys.argv[1]
+try:
+    with open(os.environ["ZNH_PB_STATE_FILE"], "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    rec = (d.get("pms") or {}).get(pm) or {}
+    for k in rec:
+        if str(k).startswith("bin_") and rec.get(k):
+            print(k)
+            break
+except Exception:
+    pass
+PBPB
+)
+        [ -n "${_pbdp_list}" ] || [ "${_pbdp_nobins}" -eq 0 ] || continue
+        if [ -z "${_pbdp_box}" ] || ! znh_pm_bridge_box_exists "${_pbdp_box}"; then
+            znh_pm_bridge_state_desktops_set "${_pbdp_pm}" ""
+            # v122.70 (live-caught round 2): the v125 exported CLI wrappers
+            # (the state's bin_* fields — the registry's Phase E4 feed makes
+            # one All Apps row per wrapper; the live case: the synaptic rows'
+            # origin was 'pm-bridge apt (cli)') die with the box exactly like
+            # the desktops — clear every bin_* field for this PM too.
+            while IFS= read -r _pbdp_fld; do
+                [ -n "${_pbdp_fld}" ] || continue
+                znh_pm_bridge_state_set "${_pbdp_pm}" "${_pbdp_fld}" ""
+            done < <(ZNH_PB_STATE_FILE="${ZNH_PM_BRIDGE_STATE_FILE}" python3 - "${_pbdp_pm}" <<'PBPB2'
+import json, os, sys
+pm = sys.argv[1]
+try:
+    with open(os.environ["ZNH_PB_STATE_FILE"], "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    rec = (d.get("pms") or {}).get(pm) or {}
+    for k in rec:
+        if str(k).startswith("bin_"):
+            print(k)
+except Exception:
+    pass
+PBPB2
+)
+            log_info "[pm-bridge] heal: dropped ${_pbdp_pm}'s tracked exported app(s) (the box '${_pbdp_box:-none}' no longer exists — their menu entries were already swept by the orphan pass)."
+            _pbdp_n=$((_pbdp_n + 1))
+        fi
+    done < <(znh_pm_bridge_pms_spec 2>/dev/null | cut -d'|' -f1)
+    ZNH_PB_DESKTOPS_PRUNED="${_pbdp_n}"
+    return 0
+}
+
 znh_windows_pod_allocate() {
     # Args: <ram_gb> [cpu_cores] <dry> <yes> — v122.49 (the user's ask): the
     # Windows engine's RAM/CPU ALLOCATION verb. The values are written to
@@ -68649,26 +68723,81 @@ znh_enter_spin_start() {
     return "${_sp_rc}"
 }
 
+znh_container_wait_exec_ready() {
+    # Args: <box> [timeout_s] — v122.71 (the user's ask: a UNIVERSAL fix for
+    # the crun 'ptsname: Inappropriate ioctl for device' enter race, one that
+    # handles EVERY container whatever distro the user chooses). The race
+    # (distrobox issue #1288, verified online + live): 'podman start' returns
+    # immediately while the distrobox entrypoint still remounts /dev/pts and
+    # finishes init — an exec landing in that window dies with the confusing
+    # OCI/crun ptsname error. THE READINESS SIGNAL (distro-agnostic BY
+    # CONSTRUCTION — a runtime condition, not a distro one; verified live on
+    # this host): a NON-TTY 'podman exec <box> true' succeeds exactly when
+    # the runtime accepts execs into the box again — poll it cheaply (2s)
+    # until ready. A box whose status LEAVES 'running' during the wait (a
+    # crashed init — a genuinely broken image, never the race) is detected
+    # immediately and reported honestly instead of burning the timeout.
+    # Returns: 0 ready; 1 not ready within the timeout; 2 the box died.
+    local _cwr_box="$1" _cwr_to="${2:-${ZNH_ENTER_READY_TIMEOUT:-180}}" _cwr_t0 _cwr_now _cwr_st
+    command -v podman >/dev/null 2>&1 || return 0
+    znh_app_worlds_user_cmd
+    _cwr_t0=$(date +%s 2>/dev/null || printf '%s' 0)
+    while :; do
+        _cwr_st="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Status}}' "${_cwr_box}" 2>/dev/null | head -n1 || true)"
+        case "${_cwr_st}" in
+            running) : ;;
+            *)  return 2 ;;
+        esac
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec "${_cwr_box}" true </dev/null >/dev/null 2>&1; then
+            return 0
+        fi
+        _cwr_now=$(date +%s 2>/dev/null || printf '%s' 0)
+        [ "$((_cwr_now - _cwr_t0))" -lt "${_cwr_to}" ] || return 1
+        sleep 2
+    done
+}
+
 znh_enter_with_retry() {
     # Args: <box> [enter args...] — v122.56 (the user's live report: 'Error:
     # OCI runtime error: crun: ptsname: Inappropriate ioctl for device' on a
-    # JUST-STARTED box, + the ask: 'every time a new container starts it
-    # should have a fix and never happen again'). The cause is the KNOWN
-    # first-boot race: 'podman start' returns immediately while the
-    # distrobox entrypoint init still runs in the background, and an exec
-    # landing in that window dies with the confusing OCI/crun error — the
-    # box is ALIVE, so the dead-box auto-repair (v122.7) never fires and the
-    # raw error reached the user. THE FIX: when the enter fails with the
-    # ptsname/ENOTTY/OCI-runtime class AND the box stays alive, WAIT for the
-    # entrypoint to finish (bounded: 3 attempts, 5s/10s/15s) and RETRY —
-    # transient by nature, it succeeds once the init completes. Stderr is
-    # TEE'd (not redirected) so the interactive session stays fully live;
-    # the error class is detected from the teed copy. Covers EVERY enter
-    # call site (the picker's initial + post-repair enters).
+    # JUST-STARTED box). v122.71 (the user's ask — the UNIVERSAL version,
+    # every container, every distro): instead of BLIND timed retries of the
+    # full interactive enter (which gave up after ~30s — a heavy first boot
+    # like gentoo needs MINUTES), the enter is now GATED on the runtime's
+    # own readiness signal: the cheap NON-TTY exec poll in
+    # znh_container_wait_exec_ready, which ends exactly when the crun
+    # ptsname race is over (instant when the box is already ready). A box
+    # that DIES during the wait (a crashed init — not the race) is reported
+    # immediately with the honest podman-logs hint; the residual
+    # interactive-only failure window after a READY gate is covered by the
+    # short retry loop below (re-gated between attempts). Stderr stays
+    # TEE'd so the interactive session is fully live. Covers EVERY enter
+    # call site (the picker's initial + post-repair enters + bare 'enter').
+    # Env knob: ZNH_ENTER_READY_TIMEOUT (default 180s) bounds the gate.
     local _ewr_box="$1"; shift || true
-    local _ewr_rc=0 _ewr_try _ewr_err="" _ewr_alive _ewr_ef
+    local _ewr_rc=0 _ewr_try _ewr_err="" _ewr_alive _ewr_ef _ewr_gate
     _ewr_ef="/tmp/znh-enter-$$.err"
     for _ewr_try in 1 2 3; do
+        # THE GATE: when the box is (or just became) running, wait for the
+        # runtime to actually accept execs — the race ends there.
+        _ewr_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ewr_box}" 2>/dev/null || true)"
+        case "${_ewr_alive}" in
+            *true*)
+                _ewr_gate=0
+                znh_container_wait_exec_ready "${_ewr_box}" "${ZNH_ENTER_READY_TIMEOUT:-180}" || _ewr_gate=$?
+                case "${_ewr_gate}" in
+                    0) : ;;
+                    2)
+                        log_warn "[enter] '${_ewr_box}' EXITED during its first boot — its init crashed (not the transient race). Inspect: podman logs ${_ewr_box} (if it keeps dying, recreate the box)."
+                        return 1
+                        ;;
+                    *)
+                        log_warn "[enter] '${_ewr_box}' is running but not enterable after ${ZNH_ENTER_READY_TIMEOUT:-180}s — its first-boot init is unusually slow. Inspect: podman logs ${_ewr_box} (then retry: enter ${_ewr_box})"
+                        return 1
+                        ;;
+                esac
+                ;;
+        esac
         rm -f -- "${_ewr_ef}" 2>/dev/null || true
         _ewr_rc=0
         if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
@@ -68689,11 +68818,14 @@ znh_enter_with_retry() {
                 case "${_ewr_alive}" in
                     *true*)
                         if [ "${_ewr_try}" -lt 3 ]; then
-                            log_warn "[enter] the box's first-boot init is still finishing (the known transient crun 'ptsname' race on a just-started box) — waiting $((_ewr_try * 5))s and retrying (attempt ${_ewr_try}/3)..."
-                            sleep $((_ewr_try * 5))
+                            log_warn "[enter] the interactive attach lost the race once more (the runtime was ready) — brief wait, re-gate, and retry (attempt ${_ewr_try}/3)..."
+                            sleep 3
                             continue
                         fi
                         log_warn "[enter] still failing after 3 attempts — the entrypoint may be stuck; inspect: podman logs ${_ewr_box} (then retry: enter ${_ewr_box})"
+                        ;;
+                    *)
+                        log_warn "[enter] '${_ewr_box}' exited while entering — inspect: podman logs ${_ewr_box}"
                         ;;
                 esac
                 ;;
@@ -71409,6 +71541,14 @@ znh_app_worlds_heal() {
     # v122.51 (the user's ask — 'make it world wide'): every world's
     # provable staleness, not just darling's.
     znh_app_worlds_stale_launchers_others
+    # v122.70 (the user's ask): the pm-bridge state's TRACKED exported apps
+    # die with their box — drop them BEFORE the registry rebuild so the All
+    # Apps drawer stops listing unlaunchable rows (the live case: the
+    # synaptic rows from the destroyed bridge-debian).
+    znh_pm_bridge_state_desktops_prune_dead_boxes
+    if [ "${ZNH_PB_DESKTOPS_PRUNED:-0}" -gt 0 ]; then
+        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }pruned ${ZNH_PB_DESKTOPS_PRUNED} dead pm-bridge app record(s)"
+    fi
     if [ "${ZNH_DARLING_LAUNCHERS_SWEPT:-0}" -gt 0 ] || [ "${ZNH_STALE_LAUNCHERS_SWEPT:-0}" -gt 0 ]; then
         _hl_fixed="${_hl_fixed:+${_hl_fixed}; }$(( ${ZNH_DARLING_LAUNCHERS_SWEPT:-0} + ${ZNH_STALE_LAUNCHERS_SWEPT:-0} )) stale launcher(s) swept (all worlds)"
     fi
