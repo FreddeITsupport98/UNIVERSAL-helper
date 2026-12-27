@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.59"
+ZNH_VERSION="122.61"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30802,8 +30802,37 @@ generate_dashboard() {
             _suUpdateProgress('Starting…', 0);
             _suSetLog('Requesting Quick Action: ' + _qa.action);
             toast('Starting…', _qa.title, 'ok');
+            // v122.60 (the user's ask): the confirm-token SELF-HEAL retry —
+            // this was the ONE dialog family without it. When the run is
+            // rejected with a missing/expired/invalid confirm token, request
+            // a FRESH token with the ALREADY-TYPED phrase and retry ONCE
+            // (a restart-orphaned dialog now recovers silently instead of
+            // surfacing the raw 'missing/expired confirm token' error).
+            var _qaStartOnce = function(tokOverride) {
+                var body2 = body;
+                if (tokOverride) {
+                    try {
+                        body2 = JSON.parse(JSON.stringify(body));
+                        body2.confirm_token = tokOverride;
+                    } catch (eTB) { body2 = body; }
+                }
+                return _api('/api/quick/start', { method: 'POST', body: JSON.stringify(body2) });
+            };
+            var _qaDidTokenRetry = false;
             Promise.resolve().then(function() {
-                return _api('/api/quick/start', { method: 'POST', body: JSON.stringify(body) });
+                return _qaStartOnce();
+            }).catch(function(errTok) {
+                if (!_qaDidTokenRetry && (typeof _snIsConfirmTokenError === 'function') && _snIsConfirmTokenError(errTok)) {
+                    _qaDidTokenRetry = true;
+                    try { _suSetLog('Confirm token expired/missing — refreshing it and retrying…'); } catch (eSL) {}
+                    return _snRequestFreshConfirmToken(_qa.action, (_qa.confirm && _qa.confirm.params) || {}).then(function(cr) {
+                        var tok2 = '';
+                        try { tok2 = String((cr && cr.confirm_token) || ''); } catch (eT1) { tok2 = ''; }
+                        if (!tok2) throw errTok;
+                        return _qaStartOnce(tok2);
+                    });
+                }
+                throw errTok;
             }).then(function(r) {
                 if (!r || !r.job_id) throw new Error('missing job_id');
                 _qa.starting = false;
@@ -94787,6 +94816,7 @@ class Handler(BaseHTTPRequestHandler):
                 'mkdir -p /var/log/zypper-auto/service-logs || true',
                 'mkdir -p /var/lib/zypper-auto || true',
                 'STARTED_AT="$(date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)"',
+                'STARTED_EPOCH="$(date +%s)"',
                 'UPDATE_RC=0',
                 'POST_ACTION_RC=0',
                 'write_status() {',
@@ -94826,6 +94856,20 @@ class Handler(BaseHTTPRequestHandler):
                 'UPDATE_RC=${rc}',
                 'echo "" >>"$LOG" || true',
                 'echo "[webui] self-update rc=$rc" >>"$LOG" || true',
+                # v122.61: EVERY WebUI job type is logged (not just quick
+                # actions) — appended to the consolidated action log, and a
+                # FAILED job writes a detailed incident record (the full job
+                # log + metadata, kept forever).
+                'ALOG=/var/lib/zypper-auto/webui-actions.log',
+                'IDIR=/var/lib/zypper-auto/incidents',
+                'DUR=$(( $(date +%s) - ${STARTED_EPOCH:-$(date +%s)} ))',
+                'echo "$(date -u "+%Y-%m-%dT%H:%M:%SZ") rc=${rc} dur=${DUR}s action=self-update-${CHANNEL} title=Self-update-${CHANNEL} ai=0(none)" >>"${ALOG}" 2>/dev/null || true',
+                'if [ ${rc} -ne 0 ]; then',
+                '  mkdir -p "${IDIR}" 2>/dev/null || true',
+                '  INC="${IDIR}/$(date -u "+%Y%m%dT%H%M%SZ")-self-update-$(printf "%s" "self-update-${CHANNEL}" | tr -c "A-Za-z0-9_.-" "_").log"',
+                '  { echo "INCIDENT: WebUI self-update job FAILED"; echo "time_utc: $(date -u "+%Y-%m-%dT%H:%M:%SZ")"; echo "action: self-update-${CHANNEL}"; echo "rc: ${rc}"; echo "duration: ${DUR}s"; echo "started_utc: ${STARTED_AT}"; echo "job_log: ${LOG}"; echo "=========================================="; cat "${LOG}" 2>/dev/null || true; } >"${INC}" 2>/dev/null || true',
+                '  echo "incident_file=${INC}" >>"${ALOG}" 2>/dev/null || true',
+                'fi',
                 'if [ ${rc} -eq 0 ] && [ "${DRY_RUN:-0}" != "1" ]; then',
                 '  write_status 0 ${rc} refreshing-dashboard',
                 f'  ( {HELPER_BIN} --dashboard ) >>"$LOG" 2>&1 || echo "[WARN] dashboard refresh failed (continuing)" >>"$LOG" || true',
@@ -94850,6 +94894,20 @@ class Handler(BaseHTTPRequestHandler):
                 '    echo "[webui] post-install rc=${POST_ACTION_RC}" >>"$LOG" || true',
                 '    if [ "${POST_ACTION_RC}" -ne 0 ] 2>/dev/null; then rc=${POST_ACTION_RC}; fi',
                 '  fi',
+                'fi',
+                # v122.61: EVERY WebUI job type is logged (not just quick
+                # actions) — appended to the consolidated action log, and a
+                # FAILED job writes a detailed incident record (the full job
+                # log + metadata, kept forever).
+                'ALOG=/var/lib/zypper-auto/webui-actions.log',
+                'IDIR=/var/lib/zypper-auto/incidents',
+                'DUR=$(( $(date +%s) - ${STARTED_EPOCH:-$(date +%s)} ))',
+                'echo "$(date -u "+%Y-%m-%dT%H:%M:%SZ") rc=${rc} dur=${DUR}s action=self-update-${CHANNEL} title=Self-update-${CHANNEL} ai=0(none)" >>"${ALOG}" 2>/dev/null || true',
+                'if [ ${rc} -ne 0 ]; then',
+                '  mkdir -p "${IDIR}" 2>/dev/null || true',
+                '  INC="${IDIR}/$(date -u "+%Y%m%dT%H%M%SZ")-self-update-$(printf "%s" "self-update-${CHANNEL}" | tr -c "A-Za-z0-9_.-" "_").log"',
+                '  { echo "INCIDENT: WebUI self-update job FAILED"; echo "time_utc: $(date -u "+%Y-%m-%dT%H:%M:%SZ")"; echo "action: self-update-${CHANNEL}"; echo "rc: ${rc}"; echo "duration: ${DUR}s"; echo "started_utc: ${STARTED_AT}"; echo "job_log: ${LOG}"; echo "=========================================="; cat "${LOG}" 2>/dev/null || true; } >"${INC}" 2>/dev/null || true',
+                '  echo "incident_file=${INC}" >>"${ALOG}" 2>/dev/null || true',
                 'fi',
                 'if [ ${rc} -eq 0 ]; then',
                 '  if [ "${DRY_RUN:-0}" = "1" ]; then write_status 1 ${rc} dry-run-done; else write_status 1 ${rc} done; fi',
@@ -95181,6 +95239,7 @@ class Handler(BaseHTTPRequestHandler):
                     f'SIMULATE={"1" if simulate else "0"}',
                     f'PM_NAME={shlex.quote(pm_name)}',
                     'STARTED_AT="$(date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)"',
+                    'STARTED_EPOCH="$(date +%s)"',
                     '',
                     '# --- Debug preamble: dump environment so failures are never silent ---',
                     'echo "[webui] === Rocket Update Worker started at ${STARTED_AT} ===" >>"$LOG" || true',
@@ -95480,6 +95539,20 @@ class Handler(BaseHTTPRequestHandler):
                     '  echo "[webui] stage: refreshing-dashboard" >>"$LOG" || true',
                     '  write_status 0 ${rc} refreshing-dashboard',
                     '  /usr/local/bin/zypper-auto-helper --dashboard >>"$LOG" 2>&1 || echo "[WARN] dashboard refresh failed (continuing)" >>"$LOG"',
+                    'fi',
+                    # v122.61: EVERY WebUI job type is logged (not just quick
+                    # actions) — appended to the consolidated action log, and a
+                    # FAILED job writes a detailed incident record (the full job
+                    # log + metadata, kept forever).
+                    'ALOG=/var/lib/zypper-auto/webui-actions.log',
+                    'IDIR=/var/lib/zypper-auto/incidents',
+                    'DUR=$(( $(date +%s) - ${STARTED_EPOCH:-$(date +%s)} ))',
+                    'echo "$(date -u "+%Y-%m-%dT%H:%M:%SZ") rc=${rc} dur=${DUR}s action=system-dup-${PM_NAME} title=Rocket-Update-${PM_NAME} ai=0(none)" >>"${ALOG}" 2>/dev/null || true',
+                    'if [ ${rc} -ne 0 ]; then',
+                    '  mkdir -p "${IDIR}" 2>/dev/null || true',
+                    '  INC="${IDIR}/$(date -u "+%Y%m%dT%H%M%SZ")-system-dup-$(printf "%s" "system-dup-${PM_NAME}" | tr -c "A-Za-z0-9_.-" "_").log"',
+                    '  { echo "INCIDENT: WebUI system-dup job FAILED"; echo "time_utc: $(date -u "+%Y-%m-%dT%H:%M:%SZ")"; echo "action: system-dup-${PM_NAME}"; echo "rc: ${rc}"; echo "duration: ${DUR}s"; echo "started_utc: ${STARTED_AT}"; echo "job_log: ${LOG}"; echo "=========================================="; cat "${LOG}" 2>/dev/null || true; } >"${INC}" 2>/dev/null || true',
+                    '  echo "incident_file=${INC}" >>"${ALOG}" 2>/dev/null || true',
                     'fi',
                     'echo "[webui] stage: finalizing" >>"$LOG" || true',
                     'write_status 0 ${rc} finalizing',
@@ -96139,6 +96212,7 @@ class Handler(BaseHTTPRequestHandler):
                 'mkdir -p /var/log/zypper-auto/service-logs || true',
                 'mkdir -p /var/lib/zypper-auto || true',
                 'STARTED_AT="$(date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)"',
+                'STARTED_EPOCH="$(date +%s)"',
                 'run_low_impact() {',
                 '  if command -v ionice >/dev/null 2>&1; then',
                 '    if command -v nice >/dev/null 2>&1; then',
@@ -96200,6 +96274,20 @@ class Handler(BaseHTTPRequestHandler):
                 'set -e',
                 'echo "" >>"$LOG" || true',
                 'echo "[webui] snapper rc=${rc}" >>"$LOG" || true',
+                # v122.61: EVERY WebUI job type is logged (not just quick
+                # actions) — appended to the consolidated action log, and a
+                # FAILED job writes a detailed incident record (the full job
+                # log + metadata, kept forever).
+                'ALOG=/var/lib/zypper-auto/webui-actions.log',
+                'IDIR=/var/lib/zypper-auto/incidents',
+                'DUR=$(( $(date +%s) - ${STARTED_EPOCH:-$(date +%s)} ))',
+                'echo "$(date -u "+%Y-%m-%dT%H:%M:%SZ") rc=${rc} dur=${DUR}s action=${ACTION} title=${TITLE} ai=0(none)" >>"${ALOG}" 2>/dev/null || true',
+                'if [ ${rc} -ne 0 ]; then',
+                '  mkdir -p "${IDIR}" 2>/dev/null || true',
+                '  INC="${IDIR}/$(date -u "+%Y%m%dT%H%M%SZ")-snapper-$(printf "%s" "${ACTION}" | tr -c "A-Za-z0-9_.-" "_").log"',
+                '  { echo "INCIDENT: WebUI snapper job FAILED"; echo "time_utc: $(date -u "+%Y-%m-%dT%H:%M:%SZ")"; echo "action: ${ACTION}"; echo "rc: ${rc}"; echo "duration: ${DUR}s"; echo "started_utc: ${STARTED_AT}"; echo "job_log: ${LOG}"; echo "=========================================="; cat "${LOG}" 2>/dev/null || true; } >"${INC}" 2>/dev/null || true',
+                '  echo "incident_file=${INC}" >>"${ALOG}" 2>/dev/null || true',
+                'fi',
                 'if [ ${rc} -eq 124 ] 2>/dev/null; then',
                 '  write_status 1 ${rc} timed-out',
                 '  echo "[webui] ERROR: timed out" >>"$LOG" || true',
@@ -96938,6 +97026,7 @@ class Handler(BaseHTTPRequestHandler):
                 'mkdir -p /var/log/zypper-auto/service-logs || true',
                 'mkdir -p /var/lib/zypper-auto || true',
                 'STARTED_AT="$(date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)"',
+                'STARTED_EPOCH="$(date +%s)"',
                 'write_status() {',
                 '  local done="$1"; local rc="$2"; local stage="$3"',
                 '  local tmp="${STATUS}.tmp.$$"',
@@ -96970,6 +97059,20 @@ class Handler(BaseHTTPRequestHandler):
                 'set -e',
                 'echo "" >>"$LOG" || true',
                 'echo "[webui] scrub-ghost rc=${rc}" >>"$LOG" || true',
+                # v122.61: EVERY WebUI job type is logged (not just quick
+                # actions) — appended to the consolidated action log, and a
+                # FAILED job writes a detailed incident record (the full job
+                # log + metadata, kept forever).
+                'ALOG=/var/lib/zypper-auto/webui-actions.log',
+                'IDIR=/var/lib/zypper-auto/incidents',
+                'DUR=$(( $(date +%s) - ${STARTED_EPOCH:-$(date +%s)} ))',
+                'echo "$(date -u "+%Y-%m-%dT%H:%M:%SZ") rc=${rc} dur=${DUR}s action=${ACTION} title=${TITLE} ai=0(none)" >>"${ALOG}" 2>/dev/null || true',
+                'if [ ${rc} -ne 0 ]; then',
+                '  mkdir -p "${IDIR}" 2>/dev/null || true',
+                '  INC="${IDIR}/$(date -u "+%Y%m%dT%H%M%SZ")-scrub-ghost-$(printf "%s" "${ACTION}" | tr -c "A-Za-z0-9_.-" "_").log"',
+                '  { echo "INCIDENT: WebUI scrub-ghost job FAILED"; echo "time_utc: $(date -u "+%Y-%m-%dT%H:%M:%SZ")"; echo "action: ${ACTION}"; echo "rc: ${rc}"; echo "duration: ${DUR}s"; echo "started_utc: ${STARTED_AT}"; echo "job_log: ${LOG}"; echo "=========================================="; cat "${LOG}" 2>/dev/null || true; } >"${INC}" 2>/dev/null || true',
+                '  echo "incident_file=${INC}" >>"${ALOG}" 2>/dev/null || true',
+                'fi',
                 'if [ ${rc} -eq 124 ] 2>/dev/null; then',
                 '  write_status 1 ${rc} timed-out',
                 '  echo "[webui] ERROR: timed out" >>"$LOG" || true',
