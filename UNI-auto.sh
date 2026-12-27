@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.66"
+ZNH_VERSION="122.68"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -29675,7 +29675,9 @@ generate_dashboard() {
         var dest = _suGetDestinationPathFromStatus(st);
 
         var installedRef = '';
-        try { installedRef = String((st && st.installed && st.installed.ref) ? st.installed.ref : (st && st.installed_ref) ? st.installed_ref : ''); } catch (e2) { installedRef = ''; }
+        // v122.67: prefer the dotted single-source version (v122.66) over
+        // the coarse tag/ref (v122) for every installed-version display.
+        try { installedRef = String((st && st.installed && st.installed.version) ? st.installed.version : (st && st.installed_version) ? st.installed_version : (st && st.installed && st.installed.ref) ? st.installed.ref : (st && st.installed_ref) ? st.installed_ref : ''); } catch (e2) { installedRef = ''; }
 
         var act = '';
         var msg = '';
@@ -29778,6 +29780,9 @@ generate_dashboard() {
         if (dl) lines.push('Download: ' + dl);
         if (remRef) lines.push('Remote ref: ' + remRef);
         if (instRef) lines.push('Installed ref: ' + instRef);
+        var instVer = '';
+        try { instVer = String((st && st.installed && st.installed.version) ? st.installed.version : (st && st.installed_version) ? st.installed_version : ''); } catch (eV) { instVer = ''; }
+        if (instVer) lines.push('Installed version: ' + instVer);
         if (originLabel) lines.push('Install origin: ' + originLabel + (originConfidence ? (' (' + originConfidence + ')') : ''));
         if (pth) lines.push('Remote path: ' + pth);
         if (instSha) lines.push('Installed sha256: ' + sh(instSha, 12));
@@ -29806,7 +29811,7 @@ generate_dashboard() {
         var info = [];
         info.push('<div class="overlay-kv">');
 
-        var installedRef = (st && st.installed && st.installed.ref) ? st.installed.ref : (st.installed_ref || '(unknown)');
+        var installedRef = (st && st.installed && st.installed.version) ? st.installed.version : ((st && st.installed_version) ? st.installed_version : ((st && st.installed && st.installed.ref) ? st.installed.ref : (st.installed_ref || '(unknown)')));
         var remoteRef = (st && st.remote && st.remote.ref) ? st.remote.ref : (st.remote_ref || '(unknown)');
         var installedCh = (st && st.installed && st.installed.channel) ? st.installed.channel : (st.active_channel || '');
         var actionType = (st && st.evaluation && st.evaluation.action_type) ? st.evaluation.action_type : '';
@@ -37201,7 +37206,19 @@ generate_dashboard() {
         // v122.13 (the user's ask): live resources + the RDP credential
         // state + pod controls (start/stop + the autostart toggle).
         if (d.cpu || d.mem || d.rdp_user || d.autostart) {
-            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: ' + _znhAppWorldsEscape(String(d.cpu || 'n/a')) + ' CPU • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • RDP password: ' + (d.rdp_pass ? 'set' : '(not set — auto-filled on the next start)') + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
+            // v122.67: the LIVE numbers are a CPU PERCENTAGE (podman stats)
+            // and a mem-usage pair — label them as usage and pair the CPU
+            // percentage with the ALLOCATED core count (vm_cpu), so the row
+            // reads "11.2% of 16 cores in use" instead of a raw float that
+            // looked like a core count.
+            // v122.68 (the user's ask): the cpu/mem part lives in the
+            // #win-res-live span — the 3s stats poller below updates ONLY
+            // that span in place (the heavy status keeps its own 45s cycle
+            // for everything else).
+            var cpuLive = String(d.cpu || '');
+            if (cpuLive && cpuLive.indexOf('%') === -1) cpuLive = cpuLive + '%';
+            var cpuAlloc = String(d.vm_cpu || '');
+            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: <span id="win-res-live" style="color: var(--text); font-weight:900;">' + _znhAppWorldsEscape(cpuLive || 'n/a') + (cpuAlloc ? ' of ' + _znhAppWorldsEscape(cpuAlloc) + ' cores' : '') + ' in use • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM in use</span> • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • RDP password: ' + (d.rdp_pass ? 'set' : '(not set — auto-filled on the next start)') + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
         }
         // v122.52 (the user's ask): the VM ALLOCATION SPECS + the change
         // presets — every click UPDATES immediately (winpodx re-applies a
@@ -37226,6 +37243,35 @@ generate_dashboard() {
         html.push('<button class="pill" type="button" data-qa="' + (autoOn ? 'windows-autostart-off' : 'windows-autostart-on') + '" data-qa-copy="sudo zypper-auto-helper --app-worlds windows pod autostart ' + (autoOn ? 'off' : 'on') + '" style="border-color: rgba(148,163,184,0.35);" title="Toggle winpodx autostart — the Windows pod starts automatically at login. Current: ' + (autoOn ? 'ON' : 'OFF') + '.">Autostart: ' + (autoOn ? 'ON' : 'OFF') + '</button>');
         html.push('</div>');
         el.innerHTML = html.join('');
+    }
+    // v122.68 (the user's ask): the LIVE resources poller — every 3s it
+    // fetches the LIGHT stats endpoint (bounded podman stats only, 2s-
+    // cached server-side) and updates JUST the #win-res-live span; the rest
+    // of the drawer keeps its own 45s refresh cycle. Silent on failure (the
+    // span keeps the last good values); ONE interval per page; a stopped pod
+    // is shown honestly within one poll.
+    function _znhWinStatsPoll() {
+        if (typeof _api !== 'function') return;
+        _api('/api/app-worlds/windows/stats').then(function(r) {
+            var el = document.getElementById('win-res-live');
+            if (!el) return;
+            var st = r || {};
+            var txt;
+            if (!st.running) {
+                txt = 'pod not running (start it below)';
+            } else {
+                var cpuLive = String(st.cpu || '');
+                if (cpuLive && cpuLive.indexOf('%') === -1) cpuLive = cpuLive + '%';
+                var cpuAlloc = '';
+                try { cpuAlloc = String((_znhWinWorldData && _znhWinWorldData.vm_cpu) || ''); } catch (eA) { cpuAlloc = ''; }
+                txt = cpuLive + (cpuAlloc ? ' of ' + cpuAlloc + ' cores' : '') + ' in use • ' + String(st.mem || 'n/a') + ' RAM in use';
+            }
+            el.textContent = txt;
+        }).catch(function() {});
+    }
+    if (!window.__znhWinStatsPollOn) {
+        window.__znhWinStatsPollOn = true;
+        try { window.setInterval(function() { try { _znhWinStatsPoll(); } catch (eP) {} }, 3000); } catch (eI) {}
     }
     // ---- v122.57 (the user's ask): the WebUI ACTION LOG drawer — every
     // quick action logged + detailed incident records for failures.
@@ -67337,6 +67383,11 @@ znh_app_worlds_windows_status() {
             _ews_stats="$(env LC_ALL=C timeout 12 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman stats --no-stream --format '{{.CPU}}|{{.MemUsage}}' winpodx-windows 2>/dev/null | head -n1 || true)"
             _ews_cpu="${_ews_stats%%|*}"
             case "${_ews_stats}" in *'|'*) _ews_mem="${_ews_stats#*|}" ;; esac
+            # v122.67 (the user's live report): normalize the LIVE CPU
+            # number — podman stats prints a long raw float
+            # ("11.15925106305613"); one decimal + an explicit % so the
+            # drawer reads "11.2%" (a percentage), never a fake core count.
+            _ews_cpu="$(printf '%s' "${_ews_cpu}" | tr -d ' %' | awk 'NF==1 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { printf "%.1f%%", $1 }')"
         fi
     fi
     # v122.39: the honest RemoteApp-client verdict (config-only + cheap —
@@ -84865,6 +84916,69 @@ def _windows_world_status_cached(log=None) -> tuple[dict | None, int | None]:
             pass
 
 
+# --- Windows world LIVE resources (v122.68, the user's ask) ---
+# /api/app-worlds/windows is the HEAVY status (30s+ helper probe, TTL-cached
+# 45s, client-throttled to one fetch per 45s) — its CPU/RAM snapshot could
+# never move. This LIGHT probe runs ONLY the bounded podman stats call as
+# the desktop user (never the winpodx CLI), is cached 2s so multiple open
+# tabs never stampede, and feeds the drawer's 3s live poller that updates
+# JUST the Resources span in place.
+_WIN_STATS_CACHE = {"ts": 0.0, "data": None}
+
+
+def _win_cpu_normalize(raw: str) -> str:
+    # One decimal + an explicit % (podman prints a long raw float like
+    # "11.15925106305613").
+    s = str(raw or "").strip().rstrip("%").strip()
+    try:
+        return f"{float(s):.1f}%"
+    except Exception:
+        return str(raw or "").strip()
+
+
+def _windows_world_stats_probe(log=None) -> dict:
+    now = time.time()
+    try:
+        c = _WIN_STATS_CACHE
+        if c.get("data") is not None and (now - float(c.get("ts", 0.0))) < 2.0:
+            return c["data"]
+    except Exception:
+        pass
+    out = {"world": "windows-stats", "ok": True, "ts": now, "running": False, "cpu": "", "mem": ""}
+    user = str(os.environ.get("DASH_API_USER", "") or "").strip()
+    try:
+        prefix = ["sudo", "-H", "-n", "-u", user] if (os.geteuid() == 0 and user) else []
+        p = subprocess.run(
+            prefix + ["podman", "container", "inspect", "-f", "{{.State.Running}}", "winpodx-windows"],
+            check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", timeout=8,
+        )
+        if str(p.stdout or "").strip().lower() == "true":
+            out["running"] = True
+            p2 = subprocess.run(
+                prefix + ["podman", "stats", "--no-stream", "--format", "{{.CPU}}|{{.MemUsage}}", "winpodx-windows"],
+                check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace", timeout=12,
+            )
+            line = ""
+            for ln in str(p2.stdout or "").splitlines():
+                if "|" in ln:
+                    line = ln.strip()
+                    break
+            if "|" in line:
+                cpu_raw, mem_raw = line.split("|", 1)
+                out["cpu"] = _win_cpu_normalize(cpu_raw)
+                out["mem"] = str(mem_raw or "").strip()
+    except Exception:
+        pass
+    try:
+        _WIN_STATS_CACHE["data"] = out
+        _WIN_STATS_CACHE["ts"] = time.time()
+    except Exception:
+        pass
+    return out
+
+
 # --- distrobox compatible-image list (v122.10, the user's ask) ---
 # 'distrobox create --compatibility' prints the OFFICIAL list of images
 # distrobox supports (one reference per line, ships with the installed
@@ -86184,6 +86298,24 @@ def _read_installed_version_header(path: str) -> int:
     except Exception:
         return 0
     return 0
+
+
+def _read_installed_version_dotted(path: str) -> str:
+    # v122.67 (the user's ask): the REAL version is the single-source
+    # ZNH_VERSION constant (e.g. "122.66"). The header comment only carries
+    # the MAJOR ("VERSION 122"), so every installed-version display said
+    # "v122" while the deployed helper is 122.66. Returns "" when absent.
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if i > 250:
+                    break
+                m = re.match(r'^ZNH_VERSION\s*=\s*"([0-9]+(?:\.[0-9]+)*)"\s*$', line.strip())
+                if m:
+                    return str(m.group(1))
+    except Exception:
+        return ""
+    return ""
 
 
 def _read_embedded_sha(path: str) -> str:
@@ -91793,6 +91925,10 @@ class Handler(BaseHTTPRequestHandler):
                     guessed = True
 
             installed_ver = _read_installed_version_header(HELPER_BIN)
+            # v122.67: the dotted single-source version (e.g. "122.66") —
+            # preferred for every installed-version DISPLAY; the int header
+            # parse stays as the legacy fallback.
+            installed_ver_dotted = _read_installed_version_dotted(HELPER_BIN)
 
             remote_ref = ""
             stable_candidate_name = ""
@@ -91983,8 +92119,11 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     from_ref = str(active_ref or installed_ref or "").strip()
                     to_ref = str(remote_ref or "").strip()
-                    if from_ref:
-                        msg += f" (installed={from_ref[:12]})"
+                    # v122.67: show the REAL dotted version (v122.66), not
+                    # the coarse tag/ref (v122) — the user's ask.
+                    from_disp = (f"v{installed_ver_dotted}" if installed_ver_dotted else "") or from_ref
+                    if from_disp:
+                        msg += f" (installed={from_disp[:16]})"
                     if to_ref:
                         msg += f" (target={to_ref[:12]})"
                 except Exception:
@@ -92045,6 +92184,7 @@ class Handler(BaseHTTPRequestHandler):
                 "installed_ref": installed_ref,
                 "remote_ref": remote_ref,
                 "installed_version_header": installed_ver,
+                "installed_version": (f"v{installed_ver_dotted}" if installed_ver_dotted else (f"v{installed_ver}" if installed_ver > 0 else "")),
                 "up_to_date": up_to_date,
                 "update_available": update_available,
                 "install_available": install_available,
@@ -92091,7 +92231,7 @@ class Handler(BaseHTTPRequestHandler):
                     "stable_tag": installed_stable,
                     "rolling_sha": installed_rolling,
                     "ref": active_ref or installed_ref,
-                    "version": f"v{installed_ver}" if installed_ver > 0 else "",
+                    "version": (f"v{installed_ver_dotted}" if installed_ver_dotted else (f"v{installed_ver}" if installed_ver > 0 else "")),
                     "source": install_source,
                     "origin_kind": str((install_origin or {}).get("kind", "") if isinstance(install_origin, dict) else ""),
                     "origin_label": str((install_origin or {}).get("label", "") if isinstance(install_origin, dict) else ""),
@@ -93144,6 +93284,13 @@ class Handler(BaseHTTPRequestHandler):
             # list (from 'distrobox create --compatibility'), cached — feeds
             # the linux-new image picker's search suggestions. Read-only.
             return _json_response(self, 200, {"images": _distrobox_compatible_images()}, origin)
+
+        if path == "/api/app-worlds/windows/stats":
+            # v122.68 (the user's ask): the LIGHT live-resources probe for the
+            # Windows drawer — only the bounded podman stats call (never the
+            # 30s+ status pipeline), 2s-cached; the drawer polls it every 3s
+            # and updates just the Resources span in place.
+            return _json_response(self, 200, _windows_world_stats_probe(getattr(self.server, "_znh_log", None)), origin)
 
         if path == "/api/pm-bridge/discover":
             # v119 Part B7: read-only container discovery for the WebUI drawer
