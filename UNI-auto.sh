@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="124.10"
+ZNH_VERSION="124.12"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -72231,6 +72231,62 @@ znh_app_worlds_android_root_after_upgrade() {
     return 0
 }
 
+znh_app_worlds_waydroid_exec_denial_repair() {
+    # v124.11 (live-caught on this host: an INTERRUPTED 'waydroid upgrade'
+    # — killed mid-write — left residue inside the Android images; every
+    # boot since, one system service fails 'init: cannot execv(...):
+    # Permission denied' in a 5-second init retry loop while everything
+    # else runs fine): the heal pass detects the ACTIVE exec-denial retry
+    # signature (>= 3 hits in the recent kernel-ring tail) and re-applies
+    # the images with a CLEAN, UNBOUNDED background 'waydroid upgrade' — a
+    # bounded timeout on that command would risk recreating the exact
+    # interrupted-write wound it repairs. Rate-limited to ONE attempt per
+    # 6 hours (state img_repair_at — a failed attempt never loops); needs
+    # root + a running container; never in fixture mode. Sets
+    # ZNH_AW_ROOT_HEAL_NOTE for the heal outcome line.
+    [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null || return 0
+    znh_app_worlds_fixture_mode && return 0
+    [ -n "$(znh_app_worlds_waydroid_cmd)" ] || return 0
+    [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] || return 0
+    # only when the container is up (the dmesg probe needs it)
+    local _awer_st
+    _awer_st="$(timeout 15 "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
+    printf '%s' "${_awer_st}" | grep -qE "Container:[[:space:]]+RUNNING" || return 0
+    # the ACTIVE signature: repeated init exec denials in the recent tail
+    # (the loop retries every ~5s, so a healthy boot scores 0-1, an active
+    # residue loop scores double digits)
+    local _awer_n
+    _awer_n="$(timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- dmesg 2>/dev/null | tail -n 60 | grep -c "cannot execv" || true)"
+    [ "${_awer_n:-0}" -ge 3 ] 2>/dev/null || return 0
+    # cooldown: one attempt per 6 hours (an image re-apply is heavy)
+    local _awer_ts _awer_age
+    _awer_ts="$(znh_app_worlds_state_read android img_repair_at)"
+    _awer_age=999999
+    if [ -n "${_awer_ts}" ]; then
+        _awer_age="$(( $(date +%s) - $(env LC_ALL=C date -u -d "${_awer_ts}" +%s 2>/dev/null || printf '%s' '0') ))"
+    fi
+    [ "${_awer_age}" -gt 21600 ] 2>/dev/null || return 0
+    # v124.12 (live-caught: attempt #1 re-applied the images cleanly and the
+    # denial PERSISTED — an every-6h retry would bounce the user's Android
+    # forever chasing damage a re-apply cannot reach): a HARD CAP of 2
+    # auto-attempts TOTAL; after that the heal only reports the signature
+    # and the definitive fix is the manual forced image re-download
+    # (remove /var/lib/waydroid/images/*.img, then sudo waydroid upgrade —
+    # /data, apps and settings are untouched).
+    local _awer_n2
+    _awer_n2="$(znh_app_worlds_state_read android img_repair_n)"
+    _awer_n2="$((_awer_n2 + 1))"
+    [ "${_awer_n2}" -le 2 ] 2>/dev/null || { log_info "[app-worlds] heal: the android image-repair cap (2 attempts) is reached and the exec-denial signature persists — the definitive fix is a forced image re-download: remove /var/lib/waydroid/images/*.img and run sudo waydroid upgrade (~1.4GB; /data apps+settings are untouched)."; return 0; }
+    znh_app_worlds_state_set android img_repair_n "${_awer_n2}"
+    znh_app_worlds_state_set android img_repair_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "${LOG_DIR}/service-logs" 2>/dev/null || true
+    log_info "[app-worlds] heal: ${_awer_n} recent init exec denials — an interrupted waydroid upgrade left image residue. Re-applying the Android images with a clean background 'waydroid upgrade' (unbounded by design: a timeout here would risk the same interrupted write). Log: ${LOG_DIR}/service-logs/waydroid-img-repair.log"
+    nohup "$(znh_app_worlds_waydroid_cmd)" upgrade >"${LOG_DIR}/service-logs/waydroid-img-repair.log" 2>&1 &
+    ZNH_AW_ROOT_HEAL_NOTE="android image repair started (interrupted-upgrade residue)"
+    znh_notify_desktop "Android image repair started" "An interrupted waydroid upgrade left residue (system service exec denials). A clean background re-apply is running — Android restarts once when it finishes." normal
+    return 0
+}
+
 # --- v124.0: THE WINE WORLD (the unified plan) ---
 # --- the lightweight, no-licensing counterpart to the WinPodX world: ---
 # --- Wine first (fast), real Windows as the guaranteed fallback. ---
@@ -73025,6 +73081,14 @@ znh_app_worlds_heal() {
         # the post-upgrade re-apply; the once-only state machine inside the
         # pass itself can never loop — off/failed are never auto-touched).
         znh_app_worlds_android_root_heal_pass
+        if [ -n "${ZNH_AW_ROOT_HEAL_NOTE}" ]; then
+            _hl_fixed="${_hl_fixed:+${_hl_fixed}; }${ZNH_AW_ROOT_HEAL_NOTE}"
+        fi
+        # v124.11: the interrupted-upgrade residue repair — when a system
+        # service is stuck in an init exec-denial retry loop, re-apply the
+        # Android images with a clean background waydroid upgrade (6h
+        # rate-limit; see the function for the unbounded-by-design reason).
+        znh_app_worlds_waydroid_exec_denial_repair
         if [ -n "${ZNH_AW_ROOT_HEAL_NOTE}" ]; then
             _hl_fixed="${_hl_fixed:+${_hl_fixed}; }${ZNH_AW_ROOT_HEAL_NOTE}"
         fi
