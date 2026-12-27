@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.74"
+ZNH_VERSION="122.75"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -63333,7 +63333,9 @@ znh_app_worlds_images_update() {
     # linux new / --pm-bridge box <pm> recreate); the badge + the report
     # tell the truth about which boxes run old images.
     local _awiu_dry="$1" _awiu_yes="$2" _awiu_boxes _awiu_box _awiu_img _awiu_old _awiu_new _awiu_moved=0
-    command -v podman >/dev/null 2>&1 || { log_error "[app-worlds] podman is not installed."; return 1; }
+    # v122.75 (the user's ask): the image updater self-provisions its
+    # engine instead of refusing (an installed engine is an instant no-op).
+    znh_ensure_podman_available "the container image updater" "${_awiu_yes}" || return 1
     znh_app_worlds_user_cmd
     _awiu_boxes="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Labels}}' 2>/dev/null | awk -F'\t' '$2 ~ /distrobox/ {print $1}' | paste -sd' ' - 2>/dev/null || true)"
     [ -n "${_awiu_boxes}" ] || { log_info "[app-worlds] no distrobox containers on this machine — nothing to update."; return 0; }
@@ -69022,8 +69024,11 @@ znh_enter_container() {
         _ent_all=1
         _ent_name=""
     fi
-    command -v distrobox >/dev/null 2>&1 || { log_error "'enter' needs distrobox installed (sudo dnf install distrobox)."; return 1; }
-    command -v podman >/dev/null 2>&1 || { log_error "'enter' needs podman installed."; return 1; }
+    # v122.75 (the user's ask): 'enter' SELF-PROVISIONS its engine instead
+    # of refusing — podman + distrobox installed behind the same ONE
+    # ENGINEINSTALL confirm the app-worlds flows use; an installed engine is
+    # an instant no-op (the detection).
+    znh_ensure_podman_available "the container enter picker" "0" || return 1
     # v123: when run AS ROOT (e.g. 'sudo enter' the first time), also ensure
     # the system-wide 'enter' wrapper exists so every shell gets the picker
     # — never touching a foreign /usr/local/bin/enter (fixture-skipped).
@@ -71248,6 +71253,40 @@ znh_app_worlds_ensure_engine() {
     return $?
 }
 
+znh_ensure_podman_available() {
+    # Args: <surface-label> <yes> — v122.75 (the user's ask: 'make podman in
+    # path so the script does it for user and detects when it is installed'):
+    # every podman-needing surface SELF-PROVISIONS instead of refusing with
+    # a manual-install hint. DETECT: an installed engine is an instant no-op
+    # (zero cost on every later run — the detection promise). PROVISION: the
+    # EXISTING v115 engine machinery (znh_app_worlds_ensure_engine linux —
+    # podman AND distrobox, ONE ENGINEINSTALL confirm, the sudo/pkexec-aware
+    # elevation, the system PM of whatever distro this host runs), then
+    # RE-VERIFY both on PATH so the surface proceeds the moment they answer.
+    # Fixture mode logs only (a harness never installs packages). Honest
+    # failure paths: install-failed / not-confirmed / still-not-on-PATH each
+    # get their specific message with the manual fallback command.
+    local _epa_surface="$1" _epa_yes="$2"
+    if command -v podman >/dev/null 2>&1 && command -v distrobox >/dev/null 2>&1; then
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[podman] [fixture] would provision podman+distrobox for '${_epa_surface}' via the engine installer (one ENGINEINSTALL confirm)."
+        return 1
+    fi
+    log_info "[podman] the container engine is not installed yet — ${_epa_surface} needs it; installing podman + distrobox now (one ENGINEINSTALL confirm)..."
+    if ! znh_app_worlds_ensure_engine linux "${_epa_yes}"; then
+        log_error "[podman] the engine install failed or was not confirmed — ${_epa_surface} cannot continue. Install it yourself with: sudo ${SYSTEM_PKG_MANAGER} install podman distrobox"
+        return 1
+    fi
+    if command -v podman >/dev/null 2>&1 && command -v distrobox >/dev/null 2>&1; then
+        log_success "[podman] podman + distrobox are now installed and on PATH — continuing ${_epa_surface}."
+        return 0
+    fi
+    log_error "[podman] the engine install reported success but podman/distrobox is still not on PATH — a re-login may be needed for the PATH refresh; then retry ${_epa_surface}."
+    return 1
+}
+
 # v115 (P10): menu hygiene — every exported app gets the X-AppWorlds
 # category (one visual group) and Electron/Chromium apps get a
 # StartupWMClass so they group in the KDE taskbar. Sandbox hook:
@@ -72188,7 +72227,10 @@ znh_pm_bridge_discover() {
     local _pbd_probe="$1" _pbd_json="$2"
     local _pbd_name _pbd_image _pbd_state _pbd_labels _pbd_pm _pbd_by _pbd_dbox _pbd_managed _pbd_native _pbd_rootful _pbd_deffor _pbd_defbox
     local _pbd_n=0 _pbd_out="" _pbd_cand _pbd_pm2 _pbd_dupout="" _pbd_dupany=0
-    command -v podman >/dev/null 2>&1 || { log_error "[pm-bridge] podman is not available."; return 1; }
+    # v122.75 (the user's ask): discover self-provisions podman instead of
+    # refusing (an installed engine is an instant no-op; non-interactive
+    # contexts get the honest ENGINEINSTALL FAILCHECK, never a hang).
+    znh_ensure_podman_available "pm-bridge container discovery" "0" || return 1
     znh_app_worlds_user_cmd
     if [ "${_pbd_json}" -ne 1 ]; then
         echo ""
