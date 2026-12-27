@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.62"
+ZNH_VERSION="122.63"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30413,6 +30413,7 @@ generate_dashboard() {
         _qa.ai_triggered = false;
         _qa.ai_source = '';
         _qa.danger = false;
+        _qa.needs_confirm = false;
         _qa.interactive = false;
         _qa.confirm = null;
         _qa.required_phrase = '';
@@ -30521,28 +30522,41 @@ generate_dashboard() {
             return _qaRenderCopyOnly('A background job is already running. This Quick Action is copy-only until the running task finishes.');
         }
 
-        if (_qa.danger || _qa.needs_confirm) {
-            _qaSetHeader('Confirm', 'Step 1/2', _qa.title);
-            var e = _suEls();
-            if (e.body) e.body.innerHTML = '<div style="color: var(--muted); font-weight:900;">Loading confirmation…</div>';
-            _suSetButtons({ show_cancel: true, show_back: false, show_next: false, show_install: false, show_close: false, footer_center: true });
+        // v122.63 (the user's ask — the SERVER-AUTHORITATIVE version): EVERY
+        // quick action calls /api/quick/confirm FIRST. The server returns
+        // 200 + token + phrase for confirmed actions, or 400 "confirmation
+        // not required" for auto-run actions. The client NEVER guesses — the
+        // per-button danger/needs_confirm flags remain as STYLING hints only
+        // (red border, "may change state" text), and the confirm/phrase
+        // dialog renders ONLY when the server says so. This eliminates the
+        // entire class of bugs where a button forgets to opt in.
+        _qaSetHeader('Checking…', '', _qa.title);
+        var eChk = _suEls();
+        if (eChk.body) eChk.body.innerHTML = '<div style="color: var(--muted); font-weight:900;">Checking confirmation requirements…</div>';
+        _suSetButtons({ show_cancel: true, show_back: false, show_next: false, show_install: false, show_close: false, footer_center: true });
 
-            // Request confirm token + phrase from the API.
-            return _api('/api/quick/confirm', { method: 'POST', body: JSON.stringify({ action: _qa.action }) }).then(function(r) {
-                _qa.confirm = r || null;
-                try { _qa.required_phrase = String((r && r.phrase) ? r.phrase : 'CONFIRM').trim(); } catch (e2) { _qa.required_phrase = 'CONFIRM'; }
+        return _api('/api/quick/confirm', { method: 'POST', body: JSON.stringify({ action: _qa.action }) }).then(function(r) {
+            // 200: the server confirmed this action — store the token +
+            // phrase + params and render the confirm dialog.
+            _qa.confirm = r || null;
+            try { _qa.required_phrase = String((r && r.phrase) ? r.phrase : 'CONFIRM').trim(); } catch (e2) { _qa.required_phrase = 'CONFIRM'; }
+            _qa.needs_confirm = true; // the SERVER said so
+            return _qaRenderForm();
+        }).catch(function(err) {
+            var msg = (err && err.message) ? err.message : '';
+            if (msg.indexOf('confirmation not required') !== -1) {
+                // The server says no confirm needed → auto-run (no prompt,
+                // no double-check, same fast path as before).
+                _qa.required_phrase = '';
+                _qa.confirm = null;
+                _qa.needs_confirm = false;
                 return _qaRenderForm();
-            }).catch(function(err) {
-                var msg = (err && err.message) ? err.message : 'confirm failed';
-                toast('Confirm failed', msg, 'err');
-                return _qaRenderCopyOnly('Confirmation failed: ' + msg);
-            });
-        }
-
-        // Safe action: no confirm required.
-        _qa.required_phrase = '';
-        _qa.confirm = null;
-        return _qaRenderForm();
+            }
+            // Real error (unknown action, server unreachable) → SHOW it,
+            // never silently stuck or blurred.
+            toast('Confirm check failed', msg || 'confirm check failed', 'err');
+            return _qaRenderCopyOnly('Could not check confirmation requirements: ' + (msg || 'unknown error'));
+        });
     }
 
     function _qaRenderCopyOnly(reasonText) {
@@ -30587,7 +30601,10 @@ generate_dashboard() {
             try { return safe(String(s || '')).replace(/\n/g, '<br/>'); } catch (e0) { return safe(String(s || '')); }
         }
 
-        var needsConfirm = !!_qa.danger || !!_qa.needs_confirm;
+        // v122.63: the confirm/phrase rendering is driven by the SERVER's
+        // response (_qa.needs_confirm, set from /api/quick/confirm) — the
+        // danger flag is styling only (red border, "may change state").
+        var needsConfirm = !!_qa.needs_confirm;
         var phrase = String(_qa.required_phrase || '').trim();
 
         var confirmExplain = '';
