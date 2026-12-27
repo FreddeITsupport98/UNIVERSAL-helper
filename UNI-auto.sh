@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.72"
+ZNH_VERSION="122.73"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68754,16 +68754,48 @@ znh_box_pts_remediate() {
     #      host-side TTY exec went rc=0 immediately).
     # Best-effort, never fatal: the caller's behavioral re-probe decides the
     # honest verdict when the pty path is still broken after this.
-    local _bpr_box="$1"
+    local _bpr_box="$1" _bpr_out=""
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec -t "${_bpr_box}" true </dev/null >/dev/null 2>&1 && return 0
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_bpr_box}" sh -c '
+    # v122.73 (the wolfi test round, live-caught): two hardenings —
+    #   (a) the MOUNTLESS image class (wolfi-base: NO mount binary at all +
+    #       a read-only /dev — neither remediation step can run): the pass
+    #       detects it IN-BOX and sets ZNH_BOX_NOMOUNT_HINT to the box's OWN
+    #       package-manager install command for the mount tool, so the
+    #       preflight's verdict is actionable instead of a dead end;
+    #   (b) the ptmx bind tries 'mount -o bind' BEFORE 'mount --bind'
+    #       (busybox mount lacks the long option; util-linux takes both).
+    ZNH_BOX_NOMOUNT_HINT=""
+    _bpr_out="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_bpr_box}" sh -c '
+        if ! command -v mount >/dev/null 2>&1; then
+            for p in apk apt-get apt pacman dnf zypper emerge xbps-install; do
+                command -v "$p" >/dev/null 2>&1 || continue
+                case "$p" in
+                    apk)          echo "apk add util-linux-mounter" ;;
+                    apt-get|apt)  echo "apt-get install -y util-linux" ;;
+                    pacman)       echo "pacman -S --noconfirm util-linux" ;;
+                    dnf)          echo "dnf install -y util-linux" ;;
+                    zypper)       echo "zypper --non-interactive install util-linux" ;;
+                    emerge)       echo "emerge -q sys-apps/util-linux" ;;
+                    xbps-install) echo "xbps-install -y util-linux" ;;
+                esac
+                exit 0
+            done
+            echo "(no package manager found in the image)"
+            exit 0
+        fi
         mount -t devpts devpts /dev/pts -o newinstance,ptmxmode=0666,mode=0620 2>/dev/null \
             || mount -t devpts devpts /dev/pts 2>/dev/null || true
         if [ -e /dev/pts/ptmx ] && [ "$(stat -c "%t:%T" /dev/ptmx 2>/dev/null || true)" != "5:2" ]; then
             rm -f /dev/ptmx 2>/dev/null && ln -sf /dev/pts/ptmx /dev/ptmx 2>/dev/null \
+                || mount -o bind /dev/pts/ptmx /dev/ptmx 2>/dev/null \
                 || mount --bind /dev/pts/ptmx /dev/ptmx 2>/dev/null || true
         fi
-    ' </dev/null >/dev/null 2>&1 || true
+    ' </dev/null 2>/dev/null || true)"
+    case "${_bpr_out}" in
+        "") : ;;
+        "(no package manager found in the image)") ZNH_BOX_NOMOUNT_HINT="${_bpr_out}" ;;
+        *)  ZNH_BOX_NOMOUNT_HINT="podman exec ${_bpr_box} ${_bpr_out}" ;;
+    esac
     return 0
 }
 
@@ -68802,7 +68834,17 @@ znh_box_enter_preflight() {
         log_success "[enter] '${_bep_box}' pty path repaired — the interactive session gets a terminal."
         return 0
     fi
-    log_warn "[enter] '${_bep_box}' has no usable pseudo-terminal path even after the repair — this image cannot host an interactive shell session. Inspect: podman logs ${_bep_box}; non-interactive use still works: podman exec ${_bep_box} <command>."
+    # v122.73: the MOUNTLESS verdict is actionable — the remediation pass
+    # detected the box's own package manager and named the install command
+    # for the mount tool (the wolfi-base/minimal-image class). A plain
+    # if/else (the first draft used an inline ${:+} conditional whose
+    # apostrophes broke bash -n).
+    local _bep_hint="${ZNH_BOX_NOMOUNT_HINT:-}"
+    if [ -n "${_bep_hint}" ]; then
+        log_warn "[enter] ${_bep_box} has no usable pseudo-terminal path even after the repair — this image cannot host an interactive shell session. The image lacks the mount tool (a wolfi-base/minimal-image class) — install it with the box package manager: ${_bep_hint}, then retry: enter ${_bep_box} (the preflight repairs the pty path automatically). Inspect: podman logs ${_bep_box}."
+    else
+        log_warn "[enter] ${_bep_box} has no usable pseudo-terminal path even after the repair — this image cannot host an interactive shell session. Inspect: podman logs ${_bep_box}; non-interactive use still works: podman exec ${_bep_box} <command>."
+    fi
     return 1
 }
 
@@ -68865,16 +68907,27 @@ znh_enter_with_retry() {
     # of its own) — those enters use distrobox's --no-tty (-T) mode.
     [ -t 0 ] && [ -t 1 ] && _ewr_tty=1
     for _ewr_try in 1 2 3; do
-        # v122.72 (the plan): THE PREFLIGHT — when the box is (or just
-        # became) running, znh_box_enter_preflight asks the two behavioral
-        # questions (readiness + pty) and remediates the real cause; its own
-        # messages carry the honest verdicts, so a failure here stops.
+        # v122.72 (the plan): THE PREFLIGHT — znh_box_enter_preflight asks
+        # the two behavioral questions (readiness + pty) and remediates the
+        # real cause; its own messages carry the honest verdicts, so a
+        # failure here stops.
+        # v122.73 (the wolfi test round, live-caught): an OFF box (the bare/
+        # named enter path) used to skip the whole preflight — 'distrobox
+        # enter' starts it itself and a -T enter SUCCEEDS without a pty, so
+        # a broken pty path stayed hidden until the user's interactive
+        # attempt. Start the box HERE (spin_start also runs the eager pty
+        # prevention) so EVERY enter passes the full gate.
         _ewr_alive="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' "${_ewr_box}" 2>/dev/null || true)"
         case "${_ewr_alive}" in
-            *true*)
-                znh_box_enter_preflight "${_ewr_box}" || return 1
+            *true*) : ;;
+            *)
+                if ! znh_enter_spin_start "${_ewr_box}"; then
+                    log_error "[enter] could not start '${_ewr_box}' — inspect: podman ps -a | grep ${_ewr_box}"
+                    return 1
+                fi
                 ;;
         esac
+        znh_box_enter_preflight "${_ewr_box}" || return 1
         rm -f -- "${_ewr_ef}" 2>/dev/null || true
         _ewr_rc=0
         if [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${SUDO_USER:-}" ]; then
