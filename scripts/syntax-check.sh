@@ -348,6 +348,57 @@ done
 # generated-file text — the guarded znh_pm_* fallback copies + the fish/JS
 # inside the generated wrappers are intentional and excluded by design) and
 # fails on any name defined 2+ times.
+printf '\n==> sh -c quote sanity checks\n'
+# v122.76: the live-caught apostrophe bug — a comment INSIDE a single-quoted
+# sh -c / bash -c script contained an apostrophe, closing the string early;
+# the outer bash then executed the remainder as its own code (still VALID
+# syntax, so bash -n never caught it; it surfaced as a random redirect
+# error at runtime). THE LINT: after the closing quote of an sh -c argument,
+# the next character must be a sane terminator (a redirect, an operator, a
+# paren, EOL, or a comment) — a LETTER means the script was truncated by an
+# apostrophe inside it.
+for path in "${TARGET_FILES[@]}"; do
+    printf 'sh-c-quote scan %s\n' "${path#"${REPO_ROOT}"/}"
+    python3 - "${path}" <<'PYSHC'
+import re, sys
+
+path = sys.argv[1]
+try:
+    text = open(path, encoding="utf-8", errors="replace").read()
+except Exception as exc:
+    print("FAIL: cannot read %s: %s" % (path, exc))
+    sys.exit(1)
+
+# Find every sh -c ' / bash -c ' opening; the argument ends at the NEXT
+# apostrophe. What follows that apostrophe decides sanity.
+bad = []
+for m in re.finditer(r"(?:sh|bash)\s+-c\s+'", text):
+    start = m.end()
+    close = text.find("'", start)
+    if close == -1:
+        bad.append((text.count("\n", 0, m.start()) + 1, "no closing quote"))
+        continue
+    rest = text[close + 1:]
+    # skip spaces / line continuations, then require a sane terminator.
+    stripped = rest.lstrip(" \t")
+    if stripped.startswith("\\\n") or rest.startswith("\n"):
+        continue  # line continuation or a fresh command line: fine
+    if not stripped:
+        continue  # end of file
+    nxt = stripped[0]
+    if nxt in "<>|&);#" or stripped.startswith("2>") or stripped.startswith("1>"):
+        continue  # a redirect/operator/comment: the intended shape
+    if nxt == "_":
+        continue  # the sh -c SCRIPT _ ARG convention (underscore = the argv0 placeholder, followed by args or a newline — live-verified on the pre-existing sites)
+    bad.append((text.count("\n", 0, close) + 1, "quote closes mid-word (next char %r) — an apostrophe inside the script truncated it" % nxt))
+if bad:
+    print("FAIL: sh -c argument(s) in %s look truncated by an inner apostrophe:" % path)
+    for ln, why in bad:
+        print("  line %d: %s" % (ln, why))
+    sys.exit(1)
+PYSHC
+done
+
 printf '\n==> Duplicate top-level function checks\n'
 for path in "${TARGET_FILES[@]}"; do
     printf 'dup-fn scan %s\n' "${path#"${REPO_ROOT}"/}"

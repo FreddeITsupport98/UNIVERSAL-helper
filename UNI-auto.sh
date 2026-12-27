@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.75"
+ZNH_VERSION="122.76"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68785,12 +68785,14 @@ znh_box_pts_remediate() {
             echo "(no package manager found in the image)"
             exit 0
         fi
-        # v122.74 (U2-2, the plan's update-2): idempotent — skip the fresh
-        # mount when a devpts is ALREADY mounted at /dev/pts AND has a usable
-        # ptmx (a /proc/mounts grep instead of mountpoint — busybox/musl
-        # images lack the mountpoint tool); a mounted-but-wrong-ptmxmode
-        # instance (no /dev/pts/ptmx) still re-mounts — the [ -e /dev/pts/ptmx ]
-        # half of the guard (the plan's keep-it rule).
+        # idempotent (v122.74 U2-2): skip the fresh mount when a devpts is
+        # ALREADY mounted at /dev/pts with a usable ptmx (a /proc/mounts
+        # grep instead of mountpoint — busybox/musl images lack that tool);
+        # a wrong-ptmxmode instance (no /dev/pts/ptmx) still re-mounts.
+        # NOTE: NO apostrophes in this sh -c script — one closes the single
+        # quote and the outer bash executes the remainder as its own code
+        # (the live-caught v122.74 quoting bug; the syntax-suite lint
+        # sh-c-quote now catches this class).
         if ! { grep -q " /dev/pts " /proc/mounts 2>/dev/null && [ -e /dev/pts/ptmx ]; }; then
             mount -t devpts devpts /dev/pts -o newinstance,ptmxmode=0666,mode=0620 2>/dev/null \
                 || mount -t devpts devpts /dev/pts 2>/dev/null || true
@@ -68849,6 +68851,11 @@ znh_box_enter_preflight() {
     # for the mount tool (the wolfi-base/minimal-image class). A plain
     # if/else (the first draft used an inline ${:+} conditional whose
     # apostrophes broke bash -n).
+    # v122.76: the SAME apostrophe class bit the remediation script itself
+    # (the v122.74 U2-2 comment inside the sh -c string closed the quote
+    # early — the outer bash executed the rest as its own code, surfacing as
+    # the confusing "line NNN: /dev/pts: is a directory" error). Fixed +
+    # guarded by the syntax-suite sh-c-quote lint.
     local _bep_hint="${ZNH_BOX_NOMOUNT_HINT:-}"
     if [ -n "${_bep_hint}" ]; then
         log_warn "[enter] ${_bep_box} has no usable pseudo-terminal path even after the repair — this image cannot host an interactive shell session. The image lacks the mount tool (a wolfi-base/minimal-image class) — install it with the box package manager: ${_bep_hint}, then retry: enter ${_bep_box} (the preflight repairs the pty path automatically). Inspect: podman logs ${_bep_box}."
