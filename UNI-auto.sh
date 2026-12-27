@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="124.12"
+ZNH_VERSION="124.13"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -3727,13 +3727,14 @@ ZNH_APP_WORLDS_AUTO_UPDATE="${ZNH_APP_WORLDS_AUTO_UPDATE:-notify}"
 # Android images follow the OTA channels without a manual pass.
 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY="${ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY:-false}"
 
-# Android root by default (v124.2, the out-of-the-box choice): when true,
-# Magisk (via the Waydroid-endorsed waydroid_script tool) is injected into
-# the Android world — at android install time, once by the heal pass on an
-# existing world, and re-applied after a waydroid upgrade — so Android apps
-# can request su. Opt out: ZNH_APP_WORLDS_WAYDROID_ROOT=false (or remove it:
-# --app-worlds android root disable). Per-run override honoured via the :- form.
-ZNH_APP_WORLDS_WAYDROID_ROOT="${ZNH_APP_WORLDS_WAYDROID_ROOT:-true}"
+# Android root (v124.2; default flipped to OPT-IN in v124.13 — the user's
+# choice): when true, Magisk (via the Waydroid-endorsed waydroid_script tool)
+# is injected into the Android world — at android install time, once by the
+# heal pass on an existing world, and re-applied after a waydroid upgrade —
+# so Android apps can request su. Default FALSE: root is optional, never
+# auto-installed; enable with ZNH_APP_WORLDS_WAYDROID_ROOT=true (or the
+# one-shot: sudo zypper-auto-helper --app-worlds android root enable --yes).
+ZNH_APP_WORLDS_WAYDROID_ROOT="${ZNH_APP_WORLDS_WAYDROID_ROOT:-false}"
 
 # Zero-input / out-of-the-box automation policy (the zero-input plan, v124
 # Phase 0). ONE switch classifies every consent by blast radius:
@@ -11255,16 +11256,17 @@ ZNH_APP_WORLDS_AUTO_UPDATE=notify
 # Default: false (opt-in).
 ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY=false
 
-# ZNH_APP_WORLDS_WAYDROID_ROOT (v124.2)
-# When true (default — the out-of-the-box choice), the Android world is
-# ROOTED: Magisk Delta is injected via the Waydroid-endorsed waydroid_script
-# tool at android install time + once by the heal pass on an existing world,
-# and re-applied after a waydroid upgrade, so Android apps can request su.
+# ZNH_APP_WORLDS_WAYDROID_ROOT (v124.2; default flipped to OPT-IN in v124.13)
+# When true, the Android world is ROOTED: Magisk Delta is injected via the
+# Waydroid-endorsed waydroid_script tool at android install time + once by the
+# heal pass on an existing world, and re-applied after a waydroid upgrade, so
+# Android apps can request su. DEFAULT FALSE — root is optional and never
+# auto-installed; enable with this key or the one-shot verb.
 # Honest caveats: some apps detect root and refuse to run (banking, some
 # games); a rooted Android in the rootful Waydroid LXC is a bigger escape
-# surface; Magisk updates are never automatic. false = never root; remove an
-# active root with: sudo zypper-auto-helper --app-worlds android root disable.
-ZNH_APP_WORLDS_WAYDROID_ROOT=true
+# surface; Magisk updates are never automatic. Remove an active root with:
+# sudo zypper-auto-helper --app-worlds android root disable.
+ZNH_APP_WORLDS_WAYDROID_ROOT=false
 
 # ZNH_APP_WORLDS_AUTOMATION (the zero-input plan, v124)
 # The ONE automation policy switch (classified by blast radius):
@@ -22662,7 +22664,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS', type: 'int', label: 'App Worlds: cross-world update check interval (hours, 0 = off)', advanced: true, help: 'Hours between the automatic app-update probe (zypper-auto-app-worlds.timer runs --app-worlds check --all: flatpak remote-ls --updates + the Darling nightly probe + an app-registry rebuild + ONE dedup\'d notification when the update set changes). Default 24 (daily); 0 removes the units on the next install. The service exits cleanly when no worlds are configured.' },
         { key: 'ZNH_APP_WORLDS_AUTO_UPDATE', type: 'enum', label: 'App Worlds: update policy (notify / safe auto-apply / off)', advanced: true, help: 'What the daily timer does with detected app updates. notify (default) = one dedup\'d desktop notification; safe = AUTO-APPLY the sandboxed flatpak world\'s updates overnight and notify what changed (Darling/distrobox/Waydroid stay notify-only forever); off = silent.' },
         { key: 'ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY', type: 'bool', label: 'App Worlds: auto-run waydroid upgrade on the timer', advanced: true, help: 'When ON, the daily timer also runs sudo waydroid upgrade so the Android images follow the OTA channels without a manual pass (same as --apply-waydroid).' },
-        { key: 'ZNH_APP_WORLDS_WAYDROID_ROOT', type: 'bool', label: 'App Worlds: Android root via Magisk (default ON)', advanced: true, help: 'When ON (the default), Magisk is injected into the Waydroid Android system image at install time and by the heal pass, and re-applied after a waydroid upgrade — Android apps can then request su. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface. Remove it with: sudo zypper-auto-helper --app-worlds android root disable --yes' },
+        { key: 'ZNH_APP_WORLDS_WAYDROID_ROOT', type: 'bool', label: 'App Worlds: Android root via Magisk (opt-in)', advanced: true, help: 'OFF by default — root is optional and never auto-installed. When ON, Magisk is injected into the Waydroid Android system image at install time and by the heal pass, and re-applied after a waydroid upgrade — Android apps can then request su. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface. The one-shot enable: sudo zypper-auto-helper --app-worlds android root enable --yes' },
         { key: 'ZNH_APP_WORLDS_AUTOMATION', type: 'enum', label: 'Zero-input: automation policy (guided / assisted / unattended)', advanced: true, help: 'guided (default) confirms every action. assisted: one yes covers the SAFE classes — sandbox engine provisioning + sandbox installs run silently (each logged "[auto] allowed by policy"); host installs, removes/destroys, and physical actions still prompt. unattended: also host .rpm installs via the OPT-IN narrow elevation (--app-worlds elevation) and auto-picks on ambiguity. Removes/destroys + physical (BIOS, reboot, Windows ISO) are NEVER silent at any level.' },
         { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
         { key: 'ZNH_APP_WORLDS_WINDOWS_PREBOOT', type: 'enum', label: 'Windows world: background pre-boot (off / login / drawer)', advanced: true, help: 'Opt-in. login: a niced per-user systemd oneshot boots the already-provisioned Windows pod at graphical login so the first RemoteApp click lands on a warm session (no 60-90s cold logon). drawer: the App Worlds drawer data-cycle kicks the same guarded background boot. off (default): nothing starts automatically. A resident VM holds its RAM while it runs. NEVER pulls the Windows image and never provisions — a plain pod start of the existing container. Independent from the image pre-warm key (which stays never-pull for Windows).' },
@@ -36776,7 +36778,7 @@ generate_dashboard() {
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
         html.push('<div style="font-weight:900; color:var(--text);">Android — Waydroid (full Android in an LXC container sharing this kernel)</div>');
         if (a.installed) {
-            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off' : 'not applied yet (default ON — the heal pass applies it)')) + '</div>');
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off (optional — the Root button enables it)' : 'enabled — the heal pass applies it')) + '</div>');
         } else {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed. vanilla = plain LineageOS, no Google (default) • gapps = Play Store (register the device at google.com/android/uncertified first, 10-20 min wait).</div>');
         }
@@ -36932,7 +36934,7 @@ generate_dashboard() {
         awBind('[data-qa="app-worlds-android-root-enable"]', {
             action: 'app-worlds-android-root-enable',
             title: 'App Worlds: Root Android (Magisk)',
-            desc: 'Inject Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed waydroid_script tool (fetched once into the managed dir; the lzip + venv deps are auto-installed), restart the container once, and verify su live (uid=0). Root is ON by default — this forces it now. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface.',
+            desc: 'Inject Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed waydroid_script tool (fetched once into the managed dir; the lzip + venv deps are auto-installed), restart the container once, and verify su live (uid=0). Root is OPT-IN (off by default) — this button enables it now. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds android root enable --yes',
             danger: false,
             interactive: false
@@ -62572,9 +62574,9 @@ znh_app_worlds_print_status() {
             if [ "${ZNH_AW_ANDROID_ROOTED:-0}" -eq 1 ]; then
                 echo "  Magisk root      : present (apps can request su; state: ${ZNH_AW_ANDROID_ROOT_STATE:-on})"
             elif [ "${ZNH_AW_ANDROID_ROOT_WANTED}" = "true" ]; then
-                echo "  Magisk root      : not applied yet (wanted — ON by default; the heal pass or 'root enable' applies it)"
+                echo "  Magisk root      : not applied yet (enabled — the heal pass or 'root enable' applies it)"
             else
-                echo "  Magisk root      : off (ZNH_APP_WORLDS_WAYDROID_ROOT=false / root disable)"
+                echo "  Magisk root      : off (optional — enable: sudo zypper-auto-helper --app-worlds android root enable --yes)"
             fi
         else
             echo "  Not installed."
@@ -62739,7 +62741,7 @@ znh_app_worlds_android_install() {
     [ "${_awai_image}" = "gapps" ] && _awai_flag="GAPPS" || _awai_flag="VANILLA"
     echo "" | tee -a "${LOG_FILE}"
     echo "App Worlds — Android (Waydroid) install [image: ${_awai_image}]" | tee -a "${LOG_FILE}"
-    echo "  Steps: kernel binder failcheck -> install the waydroid package via ${SYSTEM_PKG_MANAGER} -> enable waydroid-container.service -> waydroid init -s ${_awai_flag} (the OTA URLs are ALWAYS passed: Fedora's waydroid build ships EMPTY OTA channels, so a bare init fails) -> Magisk root (ON by default — ZNH_APP_WORLDS_WAYDROID_ROOT=false opts out) -> state + usage notes" | tee -a "${LOG_FILE}"
+    echo "  Steps: kernel binder failcheck -> install the waydroid package via ${SYSTEM_PKG_MANAGER} -> enable waydroid-container.service -> waydroid init -s ${_awai_flag} (the OTA URLs are ALWAYS passed: Fedora's waydroid build ships EMPTY OTA channels, so a bare init fails) -> Magisk root ONLY when enabled (optional — ZNH_APP_WORLDS_WAYDROID_ROOT=true) -> state + usage notes" | tee -a "${LOG_FILE}"
     if [ "${_awai_dry}" -eq 1 ]; then
         echo "[dry-run] Would: install '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}, enable + start waydroid-container.service, and run 'waydroid init -s ${_awai_flag} -c ${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA} -v ${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}' (downloads ~1.4GB of Android images)." | tee -a "${LOG_FILE}"
         log_info "Dry-run mode: nothing was changed."
@@ -62750,7 +62752,7 @@ znh_app_worlds_android_install() {
     # (the waydroid package + the rootful service + waydroid init) — it runs
     # silently ONLY at unattended, never at assisted.
     znh_consent host-install ANDROIDINSTALL "${_awai_yes}" \
-        "to install Waydroid (${_awai_image} image, Magisk root ON by default) now" \
+        "to install Waydroid (${_awai_image} image) now" \
         "Not confirmed (expected ANDROIDINSTALL); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive install requires --yes." \
         "[app-worlds] non-interactive install confirmed via --yes." || return 1
@@ -62825,10 +62827,10 @@ znh_app_worlds_android_install() {
     znh_app_worlds_state_set android system_ota "${ZNH_APP_WORLDS_WAYDROID_SYSTEM_OTA}"
     znh_app_worlds_state_set android vendor_ota "${ZNH_APP_WORLDS_WAYDROID_VENDOR_OTA}"
     znh_app_worlds_state_set android installed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date 2>/dev/null || printf '%s' 'unknown')"
-    # v124.2: root BY DEFAULT — Magisk rides the ANDROIDINSTALL consent this
-    # flow just took (the steps + prompt above name it); the world install
-    # itself stays successful even when the root step fails (honest warn;
-    # the heal pass / root enable own the retry).
+    # v124.2/v124.13: root is OPTIONAL (default OFF) — when the key is ON,
+    # Magisk rides the ANDROIDINSTALL consent this flow just took; the world
+    # install itself stays successful even when the root step fails (honest
+    # warn; the heal pass / root enable own the retry).
     if znh_app_worlds_android_root_wanted; then
         log_info "[app-worlds] applying the default Android root (Magisk) as part of this install — the container restarts once..."
         znh_app_worlds_android_root_apply apply 0 \
@@ -71653,7 +71655,7 @@ znh_app_worlds_waydroid_apply_prefs() {
     return 0
 }
 
-# --- v124.2: THE ANDROID ROOT LAYER (the Magisk plan, root ON by default) ---
+# --- v124.2: THE ANDROID ROOT LAYER (the Magisk plan; OPT-IN since v124.13) ---
 # --- Android apps can request su: Magisk Delta is injected into the ---
 # --- Waydroid system overlay by the Waydroid-endorsed waydroid_script ---
 # --- tool (casualsnek/waydroid_script; its CLI 'main.py install magisk' ---
@@ -71661,12 +71663,13 @@ znh_app_worlds_waydroid_apply_prefs() {
 # --- The second candidate tool (nitanmarcel/waydroid-magisk) is DEAD: ---
 # --- archived, on hold since 2024, and its Magisk download source (the ---
 # --- HuskyDG repos) was compromised in 2025-03 — NOT used. ---
-# --- The DEFAULT is ROOTED (the user-s explicit v124.2 choice): a fresh ---
-# --- android install applies it inside the ANDROIDINSTALL consent; the ---
-# --- heal pass applies it ONCE to an existing world (loudly logged + ---
-# --- notified; the once-only state machine can never loop) and re-applies ---
-# --- it after a waydroid upgrade wipes the overlay. OFF: ---
-# --- ZNH_APP_WORLDS_WAYDROID_ROOT=false or --app-worlds android root disable. ---
+# --- v124.13: root is OPT-IN (default OFF — the user-s choice): a fresh ---
+# --- android install applies it ONLY when ZNH_APP_WORLDS_WAYDROID_ROOT ---
+# --- is true, inside the ANDROIDINSTALL consent; the heal pass applies it ---
+# --- ONCE to an existing world when enabled (loudly logged + notified; ---
+# --- the once-only state machine can never loop) and re-applies it after ---
+# --- a waydroid upgrade wipes the overlay. Enable: the key or ---
+# --- --app-worlds android root enable. Disable: root disable. ---
 ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR:-${ZNH_APP_WORLDS_STATE_DIR}/waydroid-root}"
 ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_URL:-https://github.com/casualsnek/waydroid_script}"
 ZNH_APP_WORLDS_WAYDROID_ROOT_TIMEOUT="${ZNH_APP_WORLDS_WAYDROID_ROOT_TIMEOUT:-900}"
@@ -90904,7 +90907,7 @@ def _quick_action_table() -> dict:
             "timeout_s": 20 * 60,
             "needs_confirm": True,
             "phrase": "ANDROIDROOT",
-            "explain": "Inject Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed waydroid_script tool (casualsnek; fetched once into /var/lib/zypper-auto/waydroid-root with lzip + a python venv), restart waydroid-container once, and verify su live (uid=0). Root is ON by default (ZNH_APP_WORLDS_WAYDROID_ROOT) — the heal pass applies it automatically; this button forces it now.",
+            "explain": "Inject Magisk Delta into the Waydroid system overlay via the Waydroid-endorsed waydroid_script tool (casualsnek; fetched once into /var/lib/zypper-auto/waydroid-root with lzip + a python venv), restart waydroid-container once, and verify su live (uid=0). Root is OPT-IN (off by default) — this button enables it now (or set ZNH_APP_WORLDS_WAYDROID_ROOT=true).",
             "warning": "Security-affecting: apps inside Android can request root; some apps (banking, some games) detect root and refuse to run; a rooted Android inside the already-rootful Waydroid LXC is a bigger escape surface. Reversible: --app-worlds android root disable.",
         },
         "app-worlds-android-root-disable": {
