@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.76"
+ZNH_VERSION="123.0"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -13926,10 +13926,13 @@ generate_dashboard() {
     # Helper VERSION header embedded into the dashboard so the WebUI can detect
     # when it is outdated compared to the installed helper binary.
     local helper_version_at_gen helper_version_line
-    helper_version_at_gen="0"
-    helper_version_line=$(grep -m1 -E '^#\s*VERSION\s+[0-9]+' "$0" 2>/dev/null || true)
-    helper_version_at_gen=$(printf '%s' "${helper_version_line}" | sed -E 's/^#\s*VERSION\s+([0-9]+).*/\1/' 2>/dev/null || echo "0")
-    if ! [[ "${helper_version_at_gen:-}" =~ ^[0-9]+$ ]]; then helper_version_at_gen="0"; fi
+    # v123.0 (the live-WebUI plan, live-caught before shipping): the embedded
+    # page version is now the DOTTED single-source ZNH_VERSION constant — the
+    # old header-comment regex extracted the INT major only (122), while
+    # /api/ping returns the dotted build (123.0), so a string compare would
+    # mismatch on EVERY ping of the same build and loop-reload the page.
+    helper_version_at_gen="${ZNH_VERSION:-0}"
+    if ! [[ "${helper_version_at_gen:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then helper_version_at_gen="0"; fi
 
     # Dashboard generation ID: used by an already-open tab to detect that a NEW
     # dashboard file was generated (even if the helper version didn't change).
@@ -17260,7 +17263,7 @@ generate_dashboard() {
 
     // Global UI state (used by live polling)
     var genTime = new Date("${now_iso}");
-    var ZNH_HELPER_VERSION_AT_GEN = ${helper_version_at_gen};
+    var ZNH_HELPER_VERSION_AT_GEN = '${helper_version_at_gen}';
     var ZNH_DASHBOARD_GEN_ID = "${dash_gen_id}";
     var ZNH_WELCOME_FEATURES = [
         'Pre-downloads Tumbleweed updates in the background so manual install time is shorter.',
@@ -38521,7 +38524,11 @@ generate_dashboard() {
                     }
                 } catch (e2) {}
 
-                if (liveFailures >= 3) {
+                if (liveFailures >= 3 && String(window.__znhConnState || '') === 'down') {
+                    // v123.0 (the live-WebUI plan): the pause now requires the
+                    // LIVE LAYER to say the API is genuinely DOWN (30s+ of ping
+                    // failures) — a brief apply-restart burst no longer pauses
+                    // Live mode (the watchdog reconnects; the pill showed amber).
                     // BUGFIX: Do NOT auto-reload the whole page on repeated poll failures.
                     // In some environments (notably when status.html is opened via file://),
                     // fetch() can be blocked by the browser and a reload just creates an
@@ -38593,6 +38600,176 @@ generate_dashboard() {
                 } catch (e5) {}
             } catch (e6) {}
         });
+    })();
+
+    // ---- v123.0 (the live-WebUI plan): THE LIVE LAYER — one watchdog ----
+    // ---- drives the connection pill, the auto-reconnect, the new-build ----
+    // ---- self-reload, and the state-push refresh. Reuses /api/ping (the ----
+    // ---- beacon: version + start_id + state_rev) and _api (uniform ----
+    // ---- auth/origin handling). NO manual refresh ever again: the pill ----
+    // ---- goes amber while the API restarts on an apply, green when it is ----
+    // ---- back, and the page reloads ITSELF once when a new build is live ----
+    // ---- (deferred while a job/confirm/form is active — never yanked). ----
+    (function() {
+        try {
+            if (window.__znhLivePillBound) return;
+            window.__znhLivePillBound = true;
+        } catch (eBind) { return; }
+
+        var connState = 'live';          // live | reconnecting | down | updating | ready
+        var failSince = 0;               // ms timestamp of the first consecutive failure
+        var lastStateRev = null;
+        var lastStartId = null;
+        var reloadArmed = false;
+
+        window.__znhConnState = connState;
+
+        function pillEl() {
+            var el = document.getElementById('znh-conn-pill');
+            if (el) return el;
+            el = document.createElement('div');
+            el.id = 'znh-conn-pill';
+            el.style.cssText = 'position:fixed; bottom:14px; right:14px; z-index:99999;'
+                + ' font:800 0.72rem system-ui,sans-serif; padding:6px 12px; border-radius:999px;'
+                + ' background:rgba(11,18,32,0.88); border:1px solid rgba(255,255,255,0.16);'
+                + ' color:#e5e7eb; display:flex; align-items:center; gap:7px;'
+                + ' box-shadow:0 6px 18px rgba(0,0,0,0.45); pointer-events:auto; cursor:default;'
+                + ' transition:opacity 0.3s; opacity:0.92;';
+            document.body.appendChild(el);
+            return el;
+        }
+
+        function dot(color) {
+            return '<span style="width:9px; height:9px; border-radius:50%; background:' + color
+                + '; box-shadow:0 0 7px ' + color + '; flex:0 0 auto;"></span>';
+        }
+
+        function userBusy() {
+            // v123.0: never yank a page that is mid-work — defer the reload
+            // while a background job runs, a quick-action overlay is open, or
+            // the user is typing (the confirm-phrase input).
+            try {
+                var ae = document.activeElement;
+                if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return true;
+            } catch (eA) {}
+            try { if (typeof _znhTaskIsActive === 'function' && _znhTaskIsActive()) return true; } catch (eT) {}
+            try { if (window._qa && window._qa.running) return true; } catch (eQ) {}
+            return false;
+        }
+
+        function setConn(next, extra) {
+            connState = next;
+            window.__znhConnState = next;
+            try {
+                var el = pillEl();
+                var html = '';
+                if (next === 'live') {
+                    html = dot('rgba(74,222,128,0.95)') + '<span>Live</span>';
+                    el.style.cursor = 'default';
+                    el.title = 'The dashboard API is connected; data refreshes on its own.';
+                } else if (next === 'reconnecting') {
+                    html = dot('rgba(250,204,21,0.95)') + '<span>Reconnecting…</span>';
+                    el.style.cursor = 'default';
+                    el.title = 'The API is briefly unreachable (an apply or a restart). The page keeps its last-good data and reconnects on its own.';
+                } else if (next === 'down') {
+                    html = dot('rgba(239,68,68,0.95)') + '<span>Disconnected</span>';
+                    el.style.cursor = 'default';
+                    el.title = 'The API has been unreachable for a while. Check: systemctl status zypper-auto-dashboard-api';
+                } else if (next === 'updating') {
+                    html = dot('rgba(96,165,250,0.95)') + '<span>Updating to the new version…</span>';
+                    el.style.cursor = 'default';
+                    el.title = 'A new build is live; reloading the page once.';
+                } else if (next === 'ready') {
+                    html = dot('rgba(250,204,21,0.95)') + '<span>New version ready — click to reload</span>';
+                    el.style.cursor = 'pointer';
+                    el.title = 'A new build is live. The reload was deferred because a job or an input was active; click here to reload now.';
+                }
+                if (extra) html = html + '<span style="color:rgba(148,163,184,0.85); font-weight:700;">' + extra + '</span>';
+                el.innerHTML = html;
+            } catch (eR) {}
+        }
+
+        function doReload() {
+            if (reloadArmed) return;
+            reloadArmed = true;
+            setConn('updating');
+            try { window.setTimeout(function() { try { window.location.reload(); } catch (e0) {} }, 400); } catch (e1) {}
+        }
+
+        function onPing(p) {
+            // A NEW BUILD is live (the deployed version differs from the
+            // version this page was generated at): reload once — deferred
+            // while busy, clickable when the defer persists.
+            try {
+                var pv = String((p && p.version) || '');
+                var gv = String(ZNH_HELPER_VERSION_AT_GEN || '');
+                if (pv && gv && pv !== gv && !reloadArmed) {
+                    if (userBusy()) {
+                        setConn('ready');
+                    } else {
+                        doReload();
+                        return;
+                    }
+                }
+            } catch (eV) {}
+            // The server merely RESTARTED (same build, new process): no
+            // reload — but if the start_id moved, the in-memory caches are
+            // gone, so nudge a data refresh.
+            var sid = '';
+            try { sid = String((p && p.start_id) || ''); } catch (eS) { sid = ''; }
+            var restarted = false;
+            if (lastStartId !== null && sid && sid !== lastStartId) restarted = true;
+            lastStartId = sid;
+            // STATE PUSH: the state-sentinel revision moved — something
+            // changed (an app install, a world, a bridge adopt, an action
+            // log entry) — refresh every panel NOW instead of waiting for
+            // the (powersaving-slow) poll cadence.
+            var rev = '';
+            try { rev = String((p && p.state_rev) || ''); } catch (eRv) { rev = ''; }
+            var stateMoved = (lastStateRev !== null && rev && rev !== lastStateRev);
+            lastStateRev = rev;
+            if (connState !== 'ready' && connState !== 'updating') setConn('live');
+            if (restarted || stateMoved) {
+                try {
+                    var detail = (typeof _pollLiveLastGoodData !== 'undefined' && _pollLiveLastGoodData) ? _pollLiveLastGoodData : null;
+                    znhDispatch('znh-data-updated', detail);
+                } catch (eD) {}
+                try { if (typeof pollLive === 'function') pollLive(true); } catch (eP) {}
+            }
+        }
+
+        function tick() {
+            if (typeof _api !== 'function') return;
+            _api('/api/ping').then(function(p) {
+                failSince = 0;
+                onPing(p);
+            }).catch(function() {
+                if (!failSince) failSince = Date.now();
+                var ms = Date.now() - failSince;
+                if (connState !== 'updating' && connState !== 'ready') {
+                    setConn(ms >= 30000 ? 'down' : 'reconnecting');
+                }
+            });
+        }
+
+        // The watchdog cadence: 5s — cheap (one tiny unauthenticated ping),
+        // fast enough that an apply-restart shows amber for seconds and a
+        // state change appears within 5s even in powersaving mode.
+        try { window.setInterval(function() { try { tick(); } catch (eT2) {} }, 5000); } catch (eI) {}
+        // First sample immediately (without it, the first state_rev would
+        // look like a change on the very first ping).
+        try { tick(); } catch (eT3) {}
+        // The ready pill is clickable: reload on click.
+        try {
+            document.addEventListener('click', function(ev) {
+                try {
+                    if (connState !== 'ready') return;
+                    var t = ev && ev.target;
+                    var el = document.getElementById('znh-conn-pill');
+                    if (el && t && (t === el || el.contains(t))) doReload();
+                } catch (eC) {}
+            }, false);
+        } catch (eL) {}
     })();
 
     function pollDashboardMeta() {
@@ -85181,6 +85358,41 @@ _WIN_WORLD_TTL = 45.0
 # NEVER blocks or breaks; result lands in the helper log (never notifies).
 _WIN_PREBOOT_LAST_KICK = 0.0
 
+# --- v123.0: the live-WebUI beacon globals (the user's plan) ---
+# SERVER_START_ID: fixed once per process — the client distinguishes "the
+# API restarted (same build)" from "a NEW build is live" by pairing it with
+# the version. _znh_state_rev(): a cheap change-signal — the mtime+size of
+# every state-bearing file, joined; the client watchdog compares it on each
+# /api/ping and refreshes the panels the moment anything moves (an app
+# install, a world change, a bridge adopt) — my improvement over the plan's
+# separate SSE channel: ONE cheap unauthenticated beacon drives the pill,
+# reconnect detection, the new-build self-reload, AND the state push, with
+# no extra connection and nothing to break where SSE is blocked.
+SERVER_START_ID = str(time.time_ns())
+_ZNH_STATE_SENTINELS = [
+    "/var/lib/zypper-auto/app-registry.json",
+    "/var/lib/zypper-auto/app-worlds-state.json",
+    "/var/lib/zypper-auto/webui-actions.log",
+    "/var/lib/zypper-auto/pm-bridge-state.json",
+]
+try:
+    _znh_suh = str(os.environ.get("DASH_API_USER_HOME", "") or "").strip()
+    if _znh_suh:
+        _ZNH_STATE_SENTINELS.append(_znh_suh + "/.local/share/zypper-auto/pm-bridge-state.json")
+except Exception:
+    pass
+
+
+def _znh_state_rev() -> str:
+    parts = []
+    for p in _ZNH_STATE_SENTINELS:
+        try:
+            st = os.stat(p)
+            parts.append("%d:%d" % (int(st.st_mtime), int(st.st_size)))
+        except Exception:
+            parts.append("-")
+    return "|".join(parts)
+
 
 def _windows_preboot_kick(log=None) -> None:
     global _WIN_PREBOOT_LAST_KICK
@@ -93742,9 +93954,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             # Unauthenticated health probe used by auto-repair to detect
             # whether the running service has been restarted after upgrades.
+            # v123.0 (the live-WebUI plan): the BEACON — the response now
+            # carries the deployed build VERSION (the dotted single-source
+            # constant, read live from the helper binary), the process
+            # START_ID (fixed once per process: a restart at the same build
+            # changes it, a new build changes both), and the STATE_REV (the
+            # state-sentinel change signal). The client watchdog pings this
+            # every few seconds: a changed version = a new build is live ->
+            # the page reloads itself once (guarded, deferred while busy); a
+            # changed state_rev = state moved -> the panels refresh now; the
+            # ping's mere success/failure drives the connection pill. Only
+            # the version leaks — safe on localhost.
+            _v123_ver = ""
+            try:
+                _v123_ver = _read_installed_version_dotted(HELPER_BIN)
+            except Exception:
+                _v123_ver = ""
             return _json_response(self, 200, {
                 "ok": True,
                 "ts": time.time(),
+                "version": _v123_ver,
+                "start_id": SERVER_START_ID,
+                "state_rev": _znh_state_rev(),
                 "features": {
                     "dashboard_refresh": True,
                     "snapper": True,
