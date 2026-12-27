@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.73"
+ZNH_VERSION="122.74"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68783,8 +68783,16 @@ znh_box_pts_remediate() {
             echo "(no package manager found in the image)"
             exit 0
         fi
-        mount -t devpts devpts /dev/pts -o newinstance,ptmxmode=0666,mode=0620 2>/dev/null \
-            || mount -t devpts devpts /dev/pts 2>/dev/null || true
+        # v122.74 (U2-2, the plan's update-2): idempotent — skip the fresh
+        # mount when a devpts is ALREADY mounted at /dev/pts AND has a usable
+        # ptmx (a /proc/mounts grep instead of mountpoint — busybox/musl
+        # images lack the mountpoint tool); a mounted-but-wrong-ptmxmode
+        # instance (no /dev/pts/ptmx) still re-mounts — the [ -e /dev/pts/ptmx ]
+        # half of the guard (the plan's keep-it rule).
+        if ! { grep -q " /dev/pts " /proc/mounts 2>/dev/null && [ -e /dev/pts/ptmx ]; }; then
+            mount -t devpts devpts /dev/pts -o newinstance,ptmxmode=0666,mode=0620 2>/dev/null \
+                || mount -t devpts devpts /dev/pts 2>/dev/null || true
+        fi
         if [ -e /dev/pts/ptmx ] && [ "$(stat -c "%t:%T" /dev/ptmx 2>/dev/null || true)" != "5:2" ]; then
             rm -f /dev/ptmx 2>/dev/null && ln -sf /dev/pts/ptmx /dev/ptmx 2>/dev/null \
                 || mount -o bind /dev/pts/ptmx /dev/ptmx 2>/dev/null \
@@ -68863,7 +68871,7 @@ znh_container_wait_exec_ready() {
     # crashed init — a genuinely broken image, never the race) is detected
     # immediately and reported honestly instead of burning the timeout.
     # Returns: 0 ready; 1 not ready within the timeout; 2 the box died.
-    local _cwr_box="$1" _cwr_to="${2:-${ZNH_ENTER_READY_TIMEOUT:-180}}" _cwr_t0 _cwr_now _cwr_st
+    local _cwr_box="$1" _cwr_to="${2:-${ZNH_ENTER_READY_TIMEOUT:-180}}" _cwr_t0 _cwr_now _cwr_st _cwr_beat _cwr_lastbeat=0
     command -v podman >/dev/null 2>&1 || return 0
     znh_app_worlds_user_cmd
     _cwr_t0=$(date +%s 2>/dev/null || printf '%s' 0)
@@ -68878,6 +68886,17 @@ znh_container_wait_exec_ready() {
         fi
         _cwr_now=$(date +%s 2>/dev/null || printf '%s' 0)
         [ "$((_cwr_now - _cwr_t0))" -lt "${_cwr_to}" ] || return 1
+        # v122.74 (U2-1, the plan's update-2): a slow-but-healthy first boot
+        # must not look HUNG — ONE rate-limited heartbeat line per ~15s of
+        # wait (the beat counter, not the 2s poll cadence), ONLY on a real
+        # terminal ([ -t 2 ] — logs and pipes stay clean), with elapsed/total
+        # and the follow command. Return semantics unchanged.
+        _cwr_beat=$(( (_cwr_now - _cwr_t0) / 15 ))
+        if [ -t 2 ] && [ "${_cwr_beat}" -gt "${_cwr_lastbeat}" ]; then
+            _cwr_lastbeat="${_cwr_beat}"
+            printf '  [enter] still waiting for %s to finish its first boot (%ss/%ss elapsed) — follow along in another terminal: podman logs -f %s\n' \
+                "${_cwr_box}" "$((_cwr_now - _cwr_t0))" "${_cwr_to}" "${_cwr_box}" >&2
+        fi
         sleep 2
     done
 }
