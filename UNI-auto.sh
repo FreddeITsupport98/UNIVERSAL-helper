@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.64"
+ZNH_VERSION="122.66"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37087,13 +37087,20 @@ generate_dashboard() {
             var nm = String(c.name || '');
             var pm = String(c.pm || '?');
             var by = String(c.pm_detected_by || '');
-            var managed = c.managed ? '<span style="color: rgba(74,222,128,0.9); font-weight:900;">[bridge]</span>' : '<span style="color:var(--muted); font-weight:900;">[yours]</span>';
+            // v122.65: an adopted box shows [adopted] (not the bare [bridge]
+            // tag) + the explicit default-for tag from discover's new
+            // default_for field — the drawer now reflects adopt/use as soon
+            // as the state changes.
+            var deffor = String(c.default_for || '');
+            var managed = c.managed ? (nm.indexOf('bridge-') === 0
+                ? '<span style="color: rgba(74,222,128,0.9); font-weight:900;">[bridge]</span>'
+                : '<span style="color: rgba(74,222,128,0.9); font-weight:900;">[adopted]</span>') : '<span style="color:var(--muted); font-weight:900;">[yours]</span>';
             var nat = c.pm_native_on_host ? ' <span style="color: rgba(239,68,68,0.85); font-weight:900;">[native — not bridgeable]</span>' : '';
             var btn = '';
             if (!c.managed && pm && pm !== '?' && !c.pm_native_on_host) {
                 btn = ' <button class="pill" type="button" data-pb-adopt="' + _znhAppWorldsEscape(nm) + '" title="Register this container for its PM + write the shim (PMBRIDGE)">Adopt for ' + _znhAppWorldsEscape(pm) + '</button>';
             }
-            html.push('<div style="padding:2px 0;">- <strong>' + _znhAppWorldsEscape(nm) + '</strong> <span style="color:var(--muted);">(' + _znhAppWorldsEscape(String(c.image || '')) + ')</span> ' + managed + ' — PM: <strong>' + _znhAppWorldsEscape(pm) + '</strong> <span style="color: rgba(148,163,184,0.8);">[' + _znhAppWorldsEscape(by) + ']</span>' + nat + btn + '</div>');
+            html.push('<div style="padding:2px 0;">- <strong>' + _znhAppWorldsEscape(nm) + '</strong> <span style="color:var(--muted);">(' + _znhAppWorldsEscape(String(c.image || '')) + ')</span> ' + managed + (deffor ? ' <span style="color: rgba(74,222,128,0.9); font-weight:900;">[default for ' + _znhAppWorldsEscape(deffor) + ']</span>' : '') + ' — PM: <strong>' + _znhAppWorldsEscape(pm) + '</strong> <span style="color: rgba(148,163,184,0.8);">[' + _znhAppWorldsEscape(by) + ']</span>' + nat + btn + '</div>');
         });
         dups.forEach(function(x) {
             var pm = String(x.pm || '');
@@ -68937,6 +68944,37 @@ znh_install_end_app_offers() {
     # an install while the port file still points at it (the live-caught
     # two-day zombie).
     znh_dashboard_sweep_stale_instances
+    # v122.66 (live-caught twice): the sweep ALSO kills the healthy
+    # user-facing znh-dashboard-http (only the systemd API service is
+    # exempt), but the install tail never RESTARTED it — after every
+    # install the browser tab went dead until a manual --dash-open.
+    # Restart it here as the desktop user (the same start helper + port
+    # rules as run_dash_open_only; NO browser pop-up on installs). Guarded:
+    # root + a real SUDO_USER + not fixture mode, so sandboxed harness
+    # installs never spawn real servers.
+    if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && command -v python3 >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+        local _dse_home _dse_dir _dse_pid _dse_port
+        _dse_home="$(getent passwd "${SUDO_USER}" 2>/dev/null | cut -d: -f6 || true)"
+        if [ -n "${_dse_home:-}" ]; then
+            _dse_dir="${_dse_home}/.local/share/zypper-notify"
+            _dse_pid="$(cat "${_dse_dir}/dashboard-http.pid" 2>/dev/null || echo "")"
+            _dse_port="$(cat "${_dse_dir}/dashboard-http.port" 2>/dev/null || echo "")"
+            if ! [[ "${_dse_port:-}" =~ ^[0-9]+$ ]] || ! __znh_pid_is_dashboard_http_server "${_dse_pid}" "${_dse_dir}" "${_dse_port}"; then
+                __znh_dashboard_port_conf_preferred
+                _dse_port="${ZNH_DASHBOARD_PORT_PREFERRED}"
+                if __znh_port_listen_in_use "${_dse_port}" 2>/dev/null; then
+                    _dse_port="$(__znh_pick_free_port 8765 8790 2>/dev/null || true)"
+                fi
+                if [[ "${_dse_port:-}" =~ ^[0-9]+$ ]]; then
+                    mkdir -p "${_dse_dir}" 2>/dev/null || true
+                    __znh_start_dashboard_http_server "${_dse_dir}" "${_dse_port}" \
+                        "${_dse_dir}/dashboard-http.pid" "${_dse_dir}/dashboard-http.port" \
+                        "${_dse_dir}/dashboard-http.err" "${SUDO_USER}" || true
+                    log_info "[dashboard] user-facing dashboard server restarted after the install sweep (port ${_dse_port})."
+                fi
+            fi
+        fi
+    fi
     local _ieo_inter=1 _ieo_c _ieo_shim=""
     [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null && _ieo_inter=0
     [ -t 0 ] || _ieo_inter=0
@@ -71775,7 +71813,7 @@ znh_pm_bridge_discover() {
     # rebuild the per-PM candidate sets. Read-only: no container is ever
     # modified, started (unless --probe), or destroyed here.
     local _pbd_probe="$1" _pbd_json="$2"
-    local _pbd_name _pbd_image _pbd_state _pbd_labels _pbd_pm _pbd_by _pbd_dbox _pbd_managed _pbd_native _pbd_rootful
+    local _pbd_name _pbd_image _pbd_state _pbd_labels _pbd_pm _pbd_by _pbd_dbox _pbd_managed _pbd_native _pbd_rootful _pbd_deffor _pbd_defbox
     local _pbd_n=0 _pbd_out="" _pbd_cand _pbd_pm2 _pbd_dupout="" _pbd_dupany=0
     command -v podman >/dev/null 2>&1 || { log_error "[pm-bridge] podman is not available."; return 1; }
     znh_app_worlds_user_cmd
@@ -71791,6 +71829,15 @@ znh_pm_bridge_discover() {
         case "${_pbd_labels}" in *distrobox*) _pbd_dbox="yes" ;; esac
         _pbd_managed="no"
         case "${_pbd_name}" in bridge-*) _pbd_managed="yes" ;; esac
+        # v122.65 (the user's live report): an ADOPTED box IS bridge-managed —
+        # adopt/use register it as its PM's default_box (state: box:<name>
+        # adopted=true). The name-prefix-only check made every adopted box
+        # (e.g. 'arch') render as [yours] with a stale Adopt button in the
+        # WebUI drawer, and the API kept offering pm-bridge-adopt:<box>
+        # forever.
+        [ "${_pbd_managed}" = "no" ] \
+            && [ "$(znh_pm_bridge_state_read "box:${_pbd_name}" adopted)" = "true" ] \
+            && _pbd_managed="yes"
         _pbd_pm="$(znh_pm_bridge_state_read "box:${_pbd_name}" pm)"
         _pbd_by="cached"
         if [ -z "${_pbd_pm}" ]; then
@@ -71816,14 +71863,23 @@ znh_pm_bridge_discover() {
         _pbd_rootful="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.HostConfig.Rootful}}' "${_pbd_name}" 2>/dev/null | head -n1 || true)"
         case "${_pbd_rootful}" in true|false) ;; *) _pbd_rootful="unknown" ;; esac
         znh_pm_bridge_state_set "box:${_pbd_name}" rootful "${_pbd_rootful}"
+        # v122.65: default_for — the PM this box is the EFFECTIVE box for
+        # (the PM's default_box when chosen, else its recorded box), so the
+        # drawer can show an explicit 'default for pacman' tag.
+        _pbd_deffor=""
+        if [ -n "${_pbd_pm}" ]; then
+            _pbd_defbox="$(znh_pm_bridge_state_read "${_pbd_pm}" default_box)"
+            [ -z "${_pbd_defbox}" ] && _pbd_defbox="$(znh_pm_bridge_state_read "${_pbd_pm}" box)"
+            [ "${_pbd_defbox}" = "${_pbd_name}" ] && _pbd_deffor="${_pbd_pm}"
+        fi
         _pbd_n=$((_pbd_n + 1))
-        _pbd_out="${_pbd_out:+${_pbd_out},}$(printf '{"name":"%s","image":"%s","state":"%s","distrobox":%s,"managed":%s,"pm":"%s","pm_detected_by":"%s","pm_native_on_host":%s,"rootful":"%s"}' \
+        _pbd_out="${_pbd_out:+${_pbd_out},}$(printf '{"name":"%s","image":"%s","state":"%s","distrobox":%s,"managed":%s,"pm":"%s","pm_detected_by":"%s","pm_native_on_host":%s,"rootful":"%s","default_for":"%s"}' \
             "${_pbd_name}" "${_pbd_image}" "${_pbd_state}" \
             "$([ "${_pbd_dbox}" = "yes" ] && printf true || printf false)" \
             "$([ "${_pbd_managed}" = "yes" ] && printf true || printf false)" \
             "${_pbd_pm}" "${_pbd_by}" \
             "$([ "${_pbd_native}" = "yes" ] && printf true || printf false)" \
-            "${_pbd_rootful}")"
+            "${_pbd_rootful}" "${_pbd_deffor}")"
         [ "${_pbd_json}" -eq 1 ] || printf '  %-18s %-12s %-12s %-8s %-6s %-8s %s\n' \
             "${_pbd_name}" "${_pbd_pm:-?}" "${_pbd_by}" "${_pbd_state}" "${_pbd_managed}" "${_pbd_rootful}" "${_pbd_dbox}"
     done < <(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Labels}}' 2>/dev/null || true)
