@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="123.0"
+ZNH_VERSION="123.1"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -72724,7 +72724,28 @@ znh_pm_bridge_ensure_box() {
     local _pbe_pm="$1" _pbe_box="$2" _pbe_image="$3" _pbe_yes="$4"
     local _pbe_interactive _pbe_c
     if [ "$(znh_pm_bridge_state_read "${_pbe_pm}" created)" = "true" ]; then
-        return 0
+        # v123.1 (the user's live report: 'sudo apt install synaptic' offered
+        # to create the box from fedora-toolbox — DISTROBOX'S OWN upstream
+        # default image, wrong for the apt bridge AND auth-locked): the state
+        # flag said created=true while the box had been DESTROYED by any
+        # path, so this early-return skipped the helper's own ensure flow and
+        # the raw 'distrobox enter' fired its BUILT-IN create prompt with the
+        # wrong image. The flag is now VERIFIED against the real container
+        # (a cheap podman check, fixture-aware): a ghost record is CLEARED
+        # and the normal flow takes over — the helper's OWN create with the
+        # CATALOG image (apt = ubuntu:24.04, the v118 live-proven default,
+        # config-overridable) behind the ONE PMBRIDGE confirm. Distrobox's
+        # own prompt can never fire again.
+        if znh_pm_bridge_fixture_mode; then
+            return 0
+        fi
+        znh_app_worlds_user_cmd
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_pbe_box}" 2>/dev/null; then
+            return 0
+        fi
+        log_warn "[pm-bridge] the recorded '${_pbe_pm}' box '${_pbe_box}' no longer exists (destroyed by any path) — clearing the stale 'created' record; the bridge offers to create it fresh from ${_pbe_image} (the live-proven catalog image, NOT the container tool's own default)."
+        znh_pm_bridge_state_set "${_pbe_pm}" created false
+        # fall through to the normal create flow below.
     fi
     if znh_pm_bridge_fixture_mode; then
         log_info "[pm-bridge][fixture] would create the '${_pbe_box}' box from ${_pbe_image}."
@@ -74761,6 +74782,17 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          prune the gone launchers. Installs land INSIDE the box (surfaced"
     echo "                          to menu/PATH), NOT in the rpm database — the bridge makes it"
     echo "                          FEEL native. 'detect' prints the native-vs-foreign map (+--json)."
+    echo "  USE FROM FISH (and every shell): after --pm-bridge enable, just type the"
+    echo "                          foreign PM DIRECTLY — 'apt search x', 'sudo apt install x',"
+    echo "                          'pacman -S y', 'sudo pacman -S y' — in fish, bash, zsh, or any"
+    echo "                          terminal. The system-wide shims (/usr/local/bin) catch the"
+    echo "                          plain form; the fish sudo-handler catches the 'sudo <pm>' form"
+    echo "                          too. The FIRST use of each PM asks ONE PMBRIDGE confirm to"
+    echo "                          create its box (from the live-proven catalog image — apt ="
+    echo "                          ubuntu:24.04; override via ZNH_PM_BRIDGE_IMAGE_*); after that"
+    echo "                          everything runs without prompts. GUI apps the install drops"
+    echo "                          appear in the KDE menu; the NAMED packages' CLI commands"
+    echo "                          land in ~/.local/bin (never shadowing a host command)."
     echo "  --pm-bridge enable [pm|all]   Generate the host shims (default: every foreign default PM)"
     echo "                          + wire PATH (managed fish/bash/zsh snippets, reversible); boxes"
     echo "                          are created on FIRST USE (one PMBRIDGE confirm each, remembered)."
