@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="122.61"
+ZNH_VERSION="122.62"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -30450,6 +30450,7 @@ generate_dashboard() {
 
         var copyCmdText = String(btn.getAttribute('data-qa-copy') || '').trim();
         var danger = String(btn.getAttribute('data-qa-danger') || '') === '1';
+        var needsConfirmAttr = String(btn.getAttribute('data-qa-confirm') || '') === '1';
         var interactive = String(btn.getAttribute('data-qa-interactive') || '') === '1';
 
         var title = action;
@@ -30464,7 +30465,7 @@ generate_dashboard() {
         } catch (e2) {}
         title = title.replace(/^Run:\s*/i, '').replace(/^Open:\s*/i, '').trim();
 
-        return quickActionOpen({ action: action, title: title, desc: desc, copy_cmd: copyCmdText, danger: danger, interactive: interactive });
+        return quickActionOpen({ action: action, title: title, desc: desc, copy_cmd: copyCmdText, danger: danger, needs_confirm: needsConfirmAttr, interactive: interactive });
     }
 
     function _qaTaskIsActive() {
@@ -30493,6 +30494,15 @@ generate_dashboard() {
         if (_qa.ai_source && !_qa.ai_triggered) _qa.ai_triggered = true;
         if (_qa.ai_triggered && !_qa.ai_source) _qa.ai_source = 'webui-ai';
         _qa.danger = !!opts.danger;
+        // v122.62 (the user's bug report): `danger` (destructive) and
+        // `needs_confirm` (the SERVER requires a confirm token) are two
+        // DIFFERENT axes — the pm-bridge adopt/use actions are
+        // non-destructive but server-confirmed (PMBRIDGE phrase), and the
+        // old client collapsed both into `danger` alone, so the token the
+        // server demanded was never minted (400 missing/expired token).
+        // The SERVER stays the authority; this flag only makes the client
+        // actually RUN the confirm flow it was skipping.
+        _qa.needs_confirm = !!opts.needs_confirm;
         _qa.interactive = !!opts.interactive;
 
         if (!_qa.action) return null;
@@ -30511,7 +30521,7 @@ generate_dashboard() {
             return _qaRenderCopyOnly('A background job is already running. This Quick Action is copy-only until the running task finishes.');
         }
 
-        if (_qa.danger) {
+        if (_qa.danger || _qa.needs_confirm) {
             _qaSetHeader('Confirm', 'Step 1/2', _qa.title);
             var e = _suEls();
             if (e.body) e.body.innerHTML = '<div style="color: var(--muted); font-weight:900;">Loading confirmation…</div>';
@@ -30577,7 +30587,7 @@ generate_dashboard() {
             try { return safe(String(s || '')).replace(/\n/g, '<br/>'); } catch (e0) { return safe(String(s || '')); }
         }
 
-        var needsConfirm = !!_qa.danger;
+        var needsConfirm = !!_qa.danger || !!_qa.needs_confirm;
         var phrase = String(_qa.required_phrase || '').trim();
 
         var confirmExplain = '';
@@ -36772,7 +36782,7 @@ generate_dashboard() {
                 var lbname = String(lboxes[lbi] || '').trim();
                 if (!lbname) continue;
                 var lbcur = (lbname === String(l.box || ''));
-                html.push('<button class="pill" type="button" data-qa="linux-use-' + _znhAppWorldsEscape(lbname) + '"' + (lbcur ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Point the linux world at the existing distrobox \'' + _znhAppWorldsEscape(lbname) + '\' — new .deb installs land in it (installed apps stay in their box and keep working). LINUXUSE confirmation.">' + _znhAppWorldsEscape(lbname) + (lbcur ? ' ✓' : '') + '</button>');
+                html.push('<button class="pill" type="button" data-qa="linux-use-' + _znhAppWorldsEscape(lbname) + '" data-qa-confirm="1"' + (lbcur ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Point the linux world at the existing distrobox \\' + _znhAppWorldsEscape(lbname) + '\\' — new .deb installs land in it (installed apps stay in their box and keep working). LINUXUSE confirmation.">' + _znhAppWorldsEscape(lbname) + (lbcur ? ' ✓' : '') + '</button>');
             }
             html.push('</div>');
         }
@@ -36822,7 +36832,7 @@ generate_dashboard() {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed (sudo zypper-auto-helper --setup-SF installs flatpak + Flathub).</div>');
         }
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
-        html.push('<button class="pill" type="button" data-qa="app-worlds-flatpak-update-all" title="Update every installed flatpak app (FLATPAKINSTALL confirmation). The daily zypper-auto-app-worlds.timer also probes for updates and notifies you.">Update all</button>');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-flatpak-update-all" data-qa-confirm="1" title="Update every installed flatpak app (FLATPAKINSTALL confirmation). The daily zypper-auto-app-worlds.timer also probes for updates and notifies you.">Update all</button>');
         html.push('</div>');
         html.push('</div>');
         el.innerHTML = html.join('');
@@ -36995,7 +37005,7 @@ generate_dashboard() {
                 try { if (ev) addRipple(b, ev.clientX, ev.clientY); } catch (eR) {}
                 var id = String(b.getAttribute('data-aa-update') || '');
                 if (typeof quickActionOpen === 'function') {
-                    quickActionOpen({ action: 'app-flatpak-update:' + id, title: 'Update ' + id, desc: 'Update this flatpak app from Flathub (FLATPAKINSTALL confirmation).', copy_cmd: 'sudo zypper-auto-helper --app-worlds flatpak update ' + id + ' --yes', danger: false, interactive: false });
+                    quickActionOpen({ action: 'app-flatpak-update:' + id, title: 'Update ' + id, desc: 'Update this flatpak app from Flathub (FLATPAKINSTALL confirmation).', copy_cmd: 'sudo zypper-auto-helper --app-worlds flatpak update ' + id + ' --yes', danger: false, needs_confirm: true, interactive: false });
                 } else { copyCmd('sudo zypper-auto-helper --app-worlds flatpak update ' + id + ' --yes', b); }
             });
         });
@@ -37081,7 +37091,7 @@ generate_dashboard() {
                 try { if (ev) addRipple(b, ev.clientX, ev.clientY); } catch (eR) {}
                 var nm2 = String(b.getAttribute('data-pb-adopt') || '');
                 if (typeof quickActionOpen === 'function') {
-                    quickActionOpen({ action: 'pm-bridge-adopt:' + nm2, title: 'Adopt ' + nm2, desc: 'Register this container for its PM + write the shim — the bridge uses YOUR box (PMBRIDGE confirmation).', copy_cmd: 'sudo zypper-auto-helper --pm-bridge adopt ' + nm2, danger: false, interactive: false });
+                    quickActionOpen({ action: 'pm-bridge-adopt:' + nm2, title: 'Adopt ' + nm2, desc: 'Register this container for its PM + write the shim — the bridge uses YOUR box (PMBRIDGE confirmation).', copy_cmd: 'sudo zypper-auto-helper --pm-bridge adopt ' + nm2, danger: false, needs_confirm: true, interactive: false });
                 } else { copyCmd('sudo zypper-auto-helper --pm-bridge adopt ' + nm2, b); }
             });
         });
@@ -37091,7 +37101,7 @@ generate_dashboard() {
                 var parts = String(b.getAttribute('data-pb-use') || '').split(':');
                 var pm2 = parts[0] || ''; var box2 = parts[1] || '';
                 if (typeof quickActionOpen === 'function') {
-                    quickActionOpen({ action: 'pm-bridge-use:' + pm2 + ':' + box2, title: 'Default box for ' + pm2 + ' -> ' + box2, desc: 'Resolve the duplicate: pick the default box for this PM (PMBRIDGE confirmation).', copy_cmd: 'sudo zypper-auto-helper --pm-bridge use ' + pm2 + ' ' + box2, danger: false, interactive: false });
+                    quickActionOpen({ action: 'pm-bridge-use:' + pm2 + ':' + box2, title: 'Default box for ' + pm2 + ' -> ' + box2, desc: 'Resolve the duplicate: pick the default box for this PM (PMBRIDGE confirmation).', copy_cmd: 'sudo zypper-auto-helper --pm-bridge use ' + pm2 + ' ' + box2, danger: false, needs_confirm: true, interactive: false });
                 } else { copyCmd('sudo zypper-auto-helper --pm-bridge use ' + pm2 + ' ' + box2, b); }
             });
         });
