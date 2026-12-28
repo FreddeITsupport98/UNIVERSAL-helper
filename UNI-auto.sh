@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="124.13"
+ZNH_VERSION="125.0"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36786,7 +36786,7 @@ generate_dashboard() {
         html.push('<button class="pill" type="button" data-qa="app-worlds-android-install" title="Install waydroid from the official Fedora repo, enable the container service, and run waydroid init with the OTA URLs (vanilla image — the Fedora build ships EMPTY OTA channels so they are always passed). ANDROIDINSTALL confirmation.">Install (vanilla)</button>');
         html.push('<button class="pill" type="button" data-qa="app-worlds-android-install-gapps" title="The same install flow with the GAPPS image (Play Store included). Register the device at google.com/android/uncertified before the first login. ANDROIDINSTALL confirmation.">Install (gapps)</button>');
         if (a.installed) {
-            html.push('<button class="pill" type="button" data-qa="app-worlds-android-remove" style="border-color: rgba(239,68,68,0.45);" title="Stop + remove Waydroid. Android data (images + ~/.local/share/waydroid) is KEPT; purge it afterwards with: sudo zypper-auto-helper --app-worlds android remove --purge-data. ANDROIDREMOVE confirmation.">Remove</button>');
+            html.push('<button class="pill" type="button" data-qa="app-worlds-android-remove" style="border-color: rgba(239,68,68,0.45);" title="COMPLETE removal (v125.0): the waydroid package + service, the images, the Android user data, the session unit, the root tooling and the state record — everything Android-side is deleted. ANDROIDREMOVE confirmation.">Remove</button>');
             html.push('<button class="pill" type="button" data-qa="app-worlds-android-root-enable" title="Inject Magisk into the Android system image via the Waydroid-endorsed waydroid_script tool (fetched once; the lzip + venv deps are auto-installed), restart the container once, and verify su live (uid=0). Root is ON by default — this forces it now. ANDROIDROOT confirmation.">Root (Magisk)</button>');
             html.push('<button class="pill" type="button" data-qa="app-worlds-android-root-disable" style="border-color: rgba(239,68,68,0.45);" title="Remove Magisk from Android (waydroid_script uninstall magisk), restart the container, and verify su is gone. Android apps and data are untouched. ANDROIDROOTOFF confirmation.">Unroot</button>');
         }
@@ -36926,7 +36926,7 @@ generate_dashboard() {
         awBind('[data-qa="app-worlds-android-remove"]', {
             action: 'app-worlds-android-remove',
             title: 'App Worlds: Remove Android (Waydroid)',
-            desc: 'Stop the session + container, disable the service, and remove the waydroid package. Android data (images + ~/.local/share/waydroid) is KEPT — purge it afterwards with --purge-data.',
+            desc: 'COMPLETE removal (v125.0): stop the session + container, disable the service, remove the waydroid package, purge ALL data (images + Android user data), remove the session unit + root tooling + caches, and drop the state record. Everything Android-side is deleted.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds android remove --yes',
             danger: true,
             interactive: false
@@ -53342,8 +53342,9 @@ run_uninstall_helper_only() {
     echo "(/var/cache/zypper-auto/app-worlds) are removed; the DEPLOYED Waydroid and Darling" | tee -a "${LOG_FILE}"
     echo "installs are intentionally KEPT (installed Android/macOS apps still depend on" | tee -a "${LOG_FILE}"
     echo "them) — remove them BEFORE uninstalling the helper with:" | tee -a "${LOG_FILE}"
-    echo "  (v124.2: remove the Android Magisk root first: sudo zypper-auto-helper --app-worlds android root disable --yes)" | tee -a "${LOG_FILE}"
-    echo "  sudo zypper-auto-helper --app-worlds android remove" | tee -a "${LOG_FILE}"
+    echo "  (v125.0: android remove is COMPLETE — package + images + data + unit +"
+    echo "   tooling + state in one command; run it BEFORE uninstalling the helper:)" | tee -a "${LOG_FILE}"
+    echo "  sudo zypper-auto-helper --app-worlds android remove --yes" | tee -a "${LOG_FILE}"
     echo "  sudo zypper-auto-helper --app-worlds macos remove" | tee -a "${LOG_FILE}"
     echo "The enable history stays at /var/lib/zypper-auto/copr-history.tsv"
     echo "(repos this helper enabled + when). To remove ONLY the repos this"
@@ -62853,41 +62854,45 @@ znh_app_worlds_android_install() {
 }
 
 znh_app_worlds_android_remove() {
-    # Args: <purge_data 0|1> <dry> <yes> — stop everything, remove the
-    # package; the Android DATA (/var/lib/waydroid images + ~/.local/share/
-    # waydroid) is KEPT by default and only removed with --purge-data
-    # (path-guarded). Confirm-gated (ANDROIDREMOVE).
+    # Args: <purge 0|1 (accepted for compatibility — removal is ALWAYS
+    # complete now)> <dry> <yes> — v125.0 (the user's explicit ask): removing
+    # Android removes EVERYTHING: the package, the service, the images
+    # (/var/lib/waydroid), the Android user data (~/.local/share/waydroid),
+    # the session keep-alive unit, the Magisk root tool dir + caches, the
+    # stale waydroid launchers, and the whole android state record. The old
+    # keep-data-by-default contract is GONE; --purge-data stays accepted as
+    # a no-op synonym so existing commands keep working. The presence check
+    # detects LEFTOVERS too (a partial removal — e.g. a package removed by
+    # hand — is completed by this flow). Confirm-gated (ANDROIDREMOVE —
+    # destructive class, never silent at any level).
     local _awar_purge="$1" _awar_dry="$2" _awar_yes="$3"
-    local _awar_interactive _awar_c _awar_cmd _awar_present
+    local _awar_interactive _awar_c _awar_cmd _awar_present _awar_user _awar_home _awar_uid _awar_bus
     _awar_cmd="$(znh_app_worlds_waydroid_cmd)"
     _awar_present=0
     { [ -n "${_awar_cmd}" ] || [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ] \
-      || [ -n "$(znh_app_worlds_state_read android installed)" ]; } && _awar_present=1
+      || [ -d "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" ] \
+      || [ -d "${SUDO_USER_HOME:-${HOME:-}}/.local/share/waydroid" ] \
+      || [ -n "$(znh_app_worlds_state_read android installed)" ] \
+      || [ -e "${SUDO_USER_HOME:-${HOME:-}}/.config/systemd/user/zypper-auto-waydroid-session.service" ] \
+      || [ -d "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}" ]; } && _awar_present=1
     if [ "${_awar_present}" -eq 0 ]; then
         log_info "[app-worlds] Android (Waydroid) is not installed — nothing to remove."
         return 0
     fi
     echo "" | tee -a "${LOG_FILE}"
-    echo "App Worlds — Android (Waydroid) removal" | tee -a "${LOG_FILE}"
-    echo "  Steps: stop the session (as the desktop user) -> stop the container -> disable waydroid-container.service -> remove the waydroid package -> drop the helper state. Android DATA is KEPT unless --purge-data is given (/var/lib/waydroid + ~/.local/share/waydroid)." | tee -a "${LOG_FILE}"
+    echo "App Worlds — Android (Waydroid) COMPLETE removal" | tee -a "${LOG_FILE}"
+    echo "  Steps: stop the session (as the desktop user) -> stop the container -> disable waydroid-container.service -> remove the waydroid package -> purge ALL data (/var/lib/waydroid + ~/.local/share/waydroid) -> remove the session keep-alive unit + the Magisk root tool dir + the waydroid_script caches + stale launchers -> drop the whole android state record." | tee -a "${LOG_FILE}"
     if [ "${_awar_dry}" -eq 1 ]; then
-        echo "[dry-run] Would: stop session + container, disable the service, remove '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}, and drop the app-worlds android state${_awar_purge:+ WITH --purge-data: also rm -rf ${ZNH_APP_WORLDS_WAYDROID_DATA_DIR} + ~/.local/share/waydroid}." | tee -a "${LOG_FILE}"
+        echo "[dry-run] Would: stop session + container, disable the service, remove '$(znh_resolve_package_name "waydroid")' via ${SYSTEM_PKG_MANAGER}, rm -rf ${ZNH_APP_WORLDS_WAYDROID_DATA_DIR} + ~/.local/share/waydroid + ${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR} + ~/.cache/waydroid-script, remove the session unit + stale aydroid launchers, and drop the android state${_awar_purge:+ (--purge-data noted: removal is ALWAYS complete now)}" | tee -a "${LOG_FILE}"
         log_info "Dry-run mode: nothing was changed."
         update_status "DRY-RUN: App Worlds android remove (no changes made)"
         return 0
     fi
-    _awar_interactive=1
-    if [ "${ZNH_NON_INTERACTIVE:-0}" -eq 1 ] 2>/dev/null || [ ! -t 0 ]; then _awar_interactive=0; fi
-    if [ "${_awar_interactive}" -eq 1 ] && [ "${_awar_purge}" -ne 1 ]; then
-        read -r -p "Also PURGE the Android data (images + ~/.local/share/waydroid — deletes every Android app)? [y/N]: " _awar_c || true
-        echo ""
-        case "${_awar_c}" in y|Y) _awar_purge=1 ;; esac
-    fi
     # v124 Phase 0: a world REMOVE is DESTRUCTIVE — never silent at any level.
     znh_consent destructive ANDROIDREMOVE "${_awar_yes}" \
-        "to remove Waydroid${_awar_purge:+ AND purge its data} now" \
+        "to remove Waydroid COMPLETELY now (package + images + all Android data + config + tooling)" \
         "Not confirmed (expected ANDROIDREMOVE); aborting. Nothing was changed." \
-        "FAILCHECK (no silent defaults): non-interactive remove requires --yes (and --purge-data for the data wipe)." || return 1
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     znh_app_worlds_need_root "remove the waydroid package" || return 1
     # 1) Stop the session as the desktop user (best-effort).
     if [ -n "${_awar_cmd}" ]; then
@@ -62909,32 +62914,83 @@ znh_app_worlds_android_remove() {
             log_warn "[app-worlds] could not remove the waydroid package via ${SYSTEM_PKG_MANAGER} (non-fatal; remove it manually: $(znh_install_hint_for_package "waydroid" | sed 's/install /remove /'))"
         fi
     fi
-    # 3) Data purge (opt-in, path-guarded — never a blind rm -rf).
-    if [ "${_awar_purge}" -eq 1 ]; then
-        case "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" in
-            /var/lib/waydroid|/tmp/*|${HOME:-/nonexistent}/*)
-                if [ -d "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" ]; then
-                    execute_guarded "Purge the Waydroid image/data dir (${ZNH_APP_WORLDS_WAYDROID_DATA_DIR})" rm -rf -- "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" || true
-                fi
-                ;;
-            *) log_warn "[app-worlds] refusing to purge a non-standard data dir '${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}' — remove it manually if you really want to." ;;
-        esac
-        local _awar_user_data="${SUDO_USER_HOME:-${HOME:-}}/.local/share/waydroid"
-        case "${_awar_user_data}" in
-            */.local/share/waydroid)
-                if [ -d "${_awar_user_data}" ]; then
-                    execute_guarded "Purge the Android user data (${_awar_user_data})" rm -rf -- "${_awar_user_data}" || true
-                fi
-                ;;
-        esac
+    # 3) ALL data — ALWAYS (v125.0; path-guarded — never a blind rm -rf).
+    case "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" in
+        /var/lib/waydroid|/tmp/*|${HOME:-/nonexistent}/*)
+            if [ -d "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" ]; then
+                execute_guarded "Purge the Waydroid image/data dir (${ZNH_APP_WORLDS_WAYDROID_DATA_DIR})" rm -rf -- "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}" || true
+            fi
+            ;;
+        *) log_warn "[app-worlds] refusing to purge a non-standard data dir '${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}' — remove it manually if you really want to." ;;
+    esac
+    local _awar_user_data="${SUDO_USER_HOME:-${HOME:-}}/.local/share/waydroid"
+    case "${_awar_user_data}" in
+        */.local/share/waydroid)
+            if [ -d "${_awar_user_data}" ]; then
+                execute_guarded "Purge the Android user data (${_awar_user_data})" rm -rf -- "${_awar_user_data}" || true
+            fi
+            ;;
+    esac
+    # 4) v125.0 complete cleanup: the session keep-alive unit, the Magisk
+    #    root tool dir, the waydroid_script caches, the stale launchers.
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would remove the session keep-alive unit, the waydroid root tool dir, the waydroid_script caches and the stale aydroid launchers."
     else
-        log_info "[app-worlds] Android data KEPT (${ZNH_APP_WORLDS_WAYDROID_DATA_DIR} + ~/.local/share/waydroid). Purge it with: sudo zypper-auto-helper --app-worlds android remove --purge-data --yes"
+        _awar_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+        if [ -n "${_awar_user}" ]; then
+            _awar_home="$(getent passwd "${_awar_user}" 2>/dev/null | cut -d: -f6)"
+            _awar_uid="$(id -u "${_awar_user}" 2>/dev/null || echo 1000)"
+            if [ -n "${_awar_home}" ] && [ -e "${_awar_home}/.config/systemd/user/zypper-auto-waydroid-session.service" ]; then
+                _awar_bus="unix:path=/run/user/${_awar_uid}/bus"
+                execute_guarded "Stop + disable the waydroid session keep-alive unit" sudo -u "${_awar_user}" DBUS_SESSION_BUS_ADDRESS="${_awar_bus}" XDG_RUNTIME_DIR="/run/user/${_awar_uid}" systemctl --user disable --now zypper-auto-waydroid-session.service || true
+                rm -f -- "${_awar_home}/.config/systemd/user/zypper-auto-waydroid-session.service" 2>/dev/null || true
+                execute_guarded "daemon-reload (user, waydroid unit removed)" sudo -u "${_awar_user}" DBUS_SESSION_BUS_ADDRESS="${_awar_bus}" XDG_RUNTIME_DIR="/run/user/${_awar_uid}" systemctl --user daemon-reload || true
+                log_info "[app-worlds] the waydroid session keep-alive unit was removed."
+            fi
+            if [ -d "${_awar_home}/.cache/waydroid-script" ]; then
+                execute_guarded "Remove the waydroid_script download cache (${_awar_home}/.cache/waydroid-script)" rm -rf -- "${_awar_home}/.cache/waydroid-script" || true
+            fi
+            local _awar_l _awar_ln=0
+            for _awar_l in "${_awar_home}/.local/share/applications"/*aydroid*.desktop; do
+                [ -f "${_awar_l}" ] || continue
+                rm -f -- "${_awar_l}"
+                _awar_ln=$((_awar_ln + 1))
+            done
+            [ "${_awar_ln}" -eq 0 ] || log_info "[app-worlds] swept ${_awar_ln} stale Waydroid launcher(s)."
+            command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_awar_home}/.local/share/applications" >/dev/null 2>&1 || true
+        fi
+        case "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}" in
+            /var/lib/zypper-auto/waydroid-root|/tmp/*|${HOME:-/nonexistent}/*)
+                if [ -d "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}" ]; then
+                    execute_guarded "Remove the waydroid root tool dir (${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR})" rm -rf -- "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}" || true
+                fi
+                ;;
+            *) log_warn "[app-worlds] refusing to remove a non-standard root tool dir '${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}' — remove it manually." ;;
+        esac
+        rm -f -- "${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
     fi
-    # 4) State drop.
-    znh_app_worlds_state_set android installed false
-    znh_app_worlds_state_set android image ""
-    log_success "[app-worlds] Android (Waydroid) removed${_awar_purge:+ with data purge}."
-    update_status "SUCCESS: App Worlds android removed"
+    # 5) The whole android state record — gone (v125.0: complete means the
+    #    state too; one atomic python drop instead of fifteen field clears).
+    ZNH_AW_STATE_FILE="${ZNH_APP_WORLDS_STATE_FILE}" python3 - <<'PYAWDEL' 2>/dev/null || true
+import json, os, tempfile
+path = os.environ["ZNH_AW_STATE_FILE"]
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    worlds = data.get("worlds")
+    if isinstance(worlds, dict) and "android" in worlds:
+        del worlds["android"]
+        tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False, mode="w", encoding="utf-8")
+        with tmp as fh:
+            json.dump(data, fh, ensure_ascii=True, indent=2)
+            fh.write("\n")
+        os.replace(tmp.name, path)
+        os.chmod(path, 0o644)
+except Exception:
+    pass
+PYAWDEL
+    log_success "[app-worlds] Android (Waydroid) removed COMPLETELY (package + images + data + unit + tooling + state)."
+    update_status "SUCCESS: App Worlds android removed (complete)"
     return 0
 }
 
@@ -76054,8 +76110,11 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          KDE launcher by themselves. NOTE: rootful LXC — weaker"
     echo "                          isolation than podman/distrobox."
     echo "  --app-worlds android remove [--purge-data]"
-    echo "                          Stop + remove Waydroid; Android data (images +"
-    echo "                          ~/.local/share/waydroid) is KEPT unless --purge-data."
+    echo "                          v125.0: COMPLETE removal — the package, the service, the"
+    echo "                          images (/var/lib/waydroid), the Android user data, the"
+    echo "                          session unit, the root tool dir + caches, stale launchers"
+    echo "                          and the whole state record. --purge-data is accepted as a"
+    echo "                          no-op synonym (removal is always complete now)."
     echo "  --app-worlds macos install|update"
     echo "                          MACOS via Darling (the Darwin/macOS translation layer;"
     echo "                          CLI-first, GUI experimental) — installs the NEWEST NIGHTLY"
@@ -90898,8 +90957,8 @@ def _quick_action_table() -> dict:
             "timeout_s": 15 * 60,
             "needs_confirm": True,
             "phrase": "ANDROIDREMOVE",
-            "explain": "Stop the Waydroid session + container, disable the service, and remove the waydroid package via the system package manager. Android DATA (the /var/lib/waydroid images + ~/.local/share/waydroid) is KEPT by default; purge it afterwards with: sudo zypper-auto-helper --app-worlds android remove --purge-data --yes",
-            "warning": "This removes the waydroid package system-wide. Android app data is kept unless you purge it explicitly.",
+            "explain": "COMPLETE removal (v125.0): stops the session + container, disables the service, removes the waydroid package, purges ALL data (/var/lib/waydroid images + ~/.local/share/waydroid user data), removes the session keep-alive unit, the Magisk root tool dir, the waydroid_script caches and stale launchers, and drops the android state record. --purge-data is accepted as a no-op synonym.",
+            "warning": "This removes EVERYTHING Android-side: the installed Android apps and their data are deleted. Reinstalling later starts completely fresh.",
         },
         "app-worlds-android-root-enable": {
             "title": "App Worlds: Root Android (Magisk)",
