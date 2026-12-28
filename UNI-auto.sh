@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.5"
+ZNH_VERSION="125.6"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36908,6 +36908,14 @@ generate_dashboard() {
         html.push('<button class="pill" type="button" data-qa="app-worlds-flatpak-update-all" data-qa-confirm="1" title="Update every installed flatpak app (FLATPAKINSTALL confirmation). The daily zypper-auto-app-worlds.timer also probes for updates and notifies you.">Update all</button>');
         html.push('</div>');
         html.push('</div>');
+        // --- Windows programs card (v125.6, the user-s ask): the Wine/VM surface ---
+        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
+        html.push('<div style="font-weight:900; color:var(--text);">Windows programs — Wine (fast) or a real Windows VM (guaranteed)</div>');
+        html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Pick any installer file (.exe / .msi) — the next dialog asks which engine: the Wine world (seconds to start, a compatibility stack in a container) or the real Windows VM (guaranteed, native windows). A Wine failure falls back to the VM automatically.</div>');
+        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
+        html.push('<button class="pill" type="button" data-qa="app-install-pick" title="Open the install-a-package file picker on your desktop (any format — .exe and .msi included). A Windows installer then asks which engine: Wine (fast) or a real Windows VM (guaranteed).">Install a program…</button>');
+        html.push('</div>');
+        html.push('</div>');
         el.innerHTML = html.join('');
         // Wire the buttons through the standard Quick Action confirm flow.
         var awBind = function(sel, conf) {
@@ -36915,8 +36923,8 @@ generate_dashboard() {
             if (!btn) return;
             // This button has its own metadata-aware handler; delegation must not reopen it.
             btn._znh_bound = true;
-            // Match the API allowlist: only these two App Worlds actions are read-only.
-            conf.danger = conf.action !== 'app-worlds-linux-boxes' && conf.action !== 'app-worlds-macos-check';
+            // Match the API allowlist: only these App Worlds actions are read-only / picker-entry (not destructive).
+            conf.danger = conf.action !== 'app-worlds-linux-boxes' && conf.action !== 'app-worlds-macos-check' && conf.action !== 'app-install-pick';
             btn.addEventListener('click', function(ev) {
                 try { if (ev) { ev.preventDefault(); ev.stopPropagation(); } } catch (eStop) {}
                 try { if (ev) addRipple(btn, ev.clientX, ev.clientY); } catch (eR) {}
@@ -37038,6 +37046,14 @@ generate_dashboard() {
             title: 'App Worlds: Update every Flatpak app',
             desc: 'Run flatpak update for every installed app (FLATPAKINSTALL confirmation). The daily app-worlds timer probes for updates and notifies you once when the set changes.',
             copy_cmd: 'sudo zypper-auto-helper --app-worlds flatpak update all --yes',
+            danger: false,
+            interactive: false
+        });
+        awBind('[data-qa="app-install-pick"]', {
+            action: 'app-install-pick',
+            title: 'Install a program (file picker — any world)',
+            desc: 'Opens the install-a-package file picker on your desktop (any format: .deb, .rpm, .apk, .AppImage, .flatpakref, .dmg, .exe, .msi and more). A Windows installer then asks which engine: Wine (fast — the compatibility stack in a container) or a real Windows VM (guaranteed — native windows, big first-time setup). The automatic fallback is Wine first.',
+            copy_cmd: 'zypper-auto-helper app install-pick',
             danger: false,
             interactive: false
         });
@@ -66276,7 +66292,11 @@ znh_app_install_file() {
         # v122.39: the macOS dmg/pkg — the automated Darling flow.
         dmg|macos-pkg) _iff_msg="${_iff_msg}\n\nTarget: the macOS layer (Darling — installs into ~/.darling/Applications + a menu shortcut; GUI apps are EXPERIMENTAL, CLI is the reliable surface)." ;;
         flatpakref)  _iff_msg="${_iff_msg}\n\nTarget: Flatpak (the remote named inside the .flatpakref)." ;;
-        win-exe|win-msi) _iff_msg="${_iff_msg}\n\nTarget: the WINDOWS guest (WinPodX — assisted: the installer opens in the guest for you; a missing Windows world is offered as a prompt-to-install)." ;;
+        # v125.6: the OLD text claimed the WINDOWS guest while the flow then
+        # asked the engine (or auto-picked Wine) — one misleading box, the
+        # exact live-caught report. The confirm is now neutral; the engine
+        # choice dialog (znh_wine_or_windows_install) owns the real ask.
+        win-exe|win-msi) _iff_msg="${_iff_msg}\n\nA Windows program — the next dialog chooses the engine: Wine (fast) or a real Windows VM (guaranteed)." ;;
     esac
     if [ "${_iff_yes}" -ne 1 ] && [ "${_iff_dry}" -ne 1 ]; then
         znh_gui_confirm "${_iff_msg}" || { log_info "Not confirmed — nothing was changed."; return 0; }
@@ -66370,7 +66390,10 @@ znh_app_install_pick() {
     # Args: <dry> <yes> — the 'Install a package…' GUI file picker (v120 §7).
     local _ifp_f
     if command -v kdialog >/dev/null 2>&1; then
-        _ifp_f="$(env LC_ALL=C kdialog --title "Pick a package to install" --getopenfilename "${HOME:-/}" 'Packages (*.deb *.rpm *.AppImage *.flatpakref *.apk *.pkg.tar.* *.xbps *.dmg *.pkg)' 2>/dev/null)" || return 0
+        # v125.6 (the user-s report): *.exe/*.msi were NOT in the picker
+        # filter — the GUI install picker could not even select a Windows
+        # installer, so the Wine/Windows flow was unreachable from it.
+        _ifp_f="$(env LC_ALL=C kdialog --title "Pick a package to install" --getopenfilename "${HOME:-/}" 'Packages (*.deb *.rpm *.AppImage *.flatpakref *.apk *.pkg.tar.* *.xbps *.dmg *.pkg *.exe *.EXE *.msi *.MSI)' 2>/dev/null)" || return 0
     elif command -v zenity >/dev/null 2>&1; then
         _ifp_f="$(env LC_ALL=C zenity --file-selection --title='Pick a package to install' 2>/dev/null)" || return 0
     else
@@ -73250,6 +73273,24 @@ znh_wine_or_windows_install() {
             *) echo "Cancelled. Nothing was changed."; return 1 ;;
         esac
     else
+        # v125.6 (the user-s live report: the file-manager / file-picker path
+        # showed ONE generic confirm and silently auto-picked Wine — the
+        # engine choice never appeared): when a GUI dialog tool exists, the
+        # NO-TTY context now gets the SAME two-engine choice as a real pick
+        # dialog (znh_gui_pick — kdialog menu / zenity list). Only a truly
+        # headless run (no tty AND no dialog tool, or --yes) keeps the
+        # auto-pick (Wine first, the Windows VM as the automatic fallback).
+        if [ "${_zow_yes}" -ne 1 ] && [ -n "$(znh_gui_tool)" ]; then
+            _zow_choice="$(znh_gui_pick "A Windows program: $(basename "${_zow_file}") — which engine?" \
+                "wine" "Wine world — fast (the compatibility stack in a container; seconds to start)" \
+                "windows" "Real Windows VM — guaranteed (WinPodX; native windows; big first-time setup)" \
+                "cancel" "Cancel — install nothing")" || true
+            case "${_zow_choice}" in
+                wine) : ;;
+                windows) znh_app_worlds_windows_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
+                *) log_info "[wine] engine choice cancelled — nothing was changed."; return 1 ;;
+            esac
+        fi
         log_info "[wine] non-interactive: Wine first (the fast path) — the real-Windows VM is the automatic fallback if it fails."
     fi
     znh_wine_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"
@@ -91494,6 +91535,19 @@ def _quick_action_table() -> dict:
         # v113: the unified app surfaces — the registry refresh + cross-world
         # update check (read-only), the flatpak world actions, and the per-app
         # registry actions generated by _app_registry_quick_actions().
+        # v125.6 (the user-s ask): the universal install PICKER on the WebUI —
+        # pops the desktop file picker (needs_dash_user_env), every format
+        # incl. .exe/.msi (the Wine-or-Windows engine dialog follows).
+        "app-install-pick": {
+            "title": "Install a program (file picker — any world)",
+            "cmd": [HELPER_BIN, "app", "install-pick"],
+            "timeout_s": 40 * 60,
+            "needs_confirm": False,
+            "phrase": "",
+            "needs_dash_user_env": True,
+            "explain": "Opens the install-a-package file picker on YOUR desktop (any format: .deb/.rpm/.apk/.AppImage/.flatpakref/.dmg/.exe/.msi and more). A Windows installer then asks which engine: Wine (fast, the compatibility stack in a container) or a real Windows VM (guaranteed, native windows, big first-time setup) — the automatic fallback is Wine first. The install runs in the owning world and the app appears in your menu.",
+            "warning": "The picked file is installed for real — each world has its own confirmation flow.",
+        },
         "app-registry-refresh": {
             "title": "All Apps: refresh the registry (read-only)",
             "cmd": [HELPER_BIN, "app", "list", "--json"],
