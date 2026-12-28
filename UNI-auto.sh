@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.4"
+ZNH_VERSION="125.5"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -62857,6 +62857,12 @@ znh_app_worlds_android_install() {
         znh_app_worlds_android_root_apply apply 0 \
             || log_warn "[app-worlds] the default root apply failed — the world itself IS installed; retry root with: sudo zypper-auto-helper --app-worlds android root enable --yes"
     fi
+    # v125.5: a fresh install is INSTANTLY boot-ready — write + enable +
+    # start the session keep-alive unit right here instead of waiting for
+    # the next heal tick (up to 1 min late). Auto-starts at every login,
+    # Restart=on-failure, minimized by construction (multi_windows = no
+    # fullscreen window; apps open as their own small windows).
+    znh_app_worlds_waydroid_session_unit_start
     echo "" | tee -a "${LOG_FILE}"
     echo "How to use Android apps now:" | tee -a "${LOG_FILE}"
     echo "  1. Launch 'Waydroid' from the KDE menu, or run: waydroid show-full-ui  (session commands run as YOUR user — never sudo)" | tee -a "${LOG_FILE}"
