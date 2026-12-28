@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.4"
+ZNH_VERSION="126.7"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73282,13 +73282,66 @@ znh_wine_install_app() {
     znh_app_worlds_ensure_engine_wine "${_zwi_yes}" || return 1
     znh_wine_prefix_setup "${_zwi_app}" || return 1
     _zwi_pfx="$(znh_wine_prefixes_dir)/${_zwi_app}"
-    # The home is SHARED with the box (distrobox) so the file path works
-    # in-box as-is (the linux-world stage-dir lesson). Live I/O: prompts and
-    # installers stay interactive on the calling terminal.
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 wine "$(readlink -f "${_zwi_file}")"
+    # v126.5 (live-caught with vlc-3.0.24-win64.exe in ~/Hämtningar): the
+    # home IS shared with the box, but wine's LOADER fails on NON-ASCII
+    # bytes in the path (wine: failed to open "/home/fb/H\xc3\xa4mtningar/...") —
+    # the Swedish Downloads folder hits this for EVERY installer. The fix:
+    # stage the installer to a PERSISTENT, pure-ASCII path before the run
+    # (the wine-data tree; the sanitized copy is what wine, the launcher and
+    # the recipe reference — so re-runs work too). cp sees the unicode path
+    # fine; only wine is affected.
+    local _zwi_stage_dir="$(znh_wine_data_dir)/.stage" _zwi_stage "_zwi_base"
+    mkdir -p "${_zwi_stage_dir}" 2>/dev/null || true
+    _zwi_base="$(basename "${_zwi_file}" | LC_ALL=C tr -cd 'A-Za-z0-9._-')"
+    [ -n "${_zwi_base}" ] || _zwi_base="installer.exe"
+    _zwi_stage="${_zwi_stage_dir}/${_zwi_app}__${_zwi_base}"
+    if ! cp -- "$(readlink -f "${_zwi_file}")" "${_zwi_stage}" 2>/dev/null; then
+        log_error "[wine] could not stage the installer to the ASCII-safe path ${_zwi_stage}."
+        return 1
+    fi
+    # v126.6 (live-caught: the v126.5 chown used id -un — which is ROOT
+    # in the root context — so the staged file landed root-owned mode 600
+    # and the desktop-user wine could not READ it): chown to the DESKTOP
+    # user, the established pattern.
+    if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        local _zwi_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+        if [ -n "${_zwi_user}" ]; then
+            chown "${_zwi_user}:${_zwi_user}" "${_zwi_stage}" 2>/dev/null || true
+        fi
+    fi
+    log_info "[wine] installer staged to the ASCII-safe path: ${_zwi_stage}"
+    # v126.7: the installer run gets the full DESKTOP env (DISPLAY etc — the
+    # v124 prefix-setup pattern) so GUI installers can actually show.
+    local _zwi_duser="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    local _zwi_duid="$(id -u "${_zwi_duser}" 2>/dev/null || echo 1000)"
+    # Live I/O: prompts and installers stay interactive on the calling terminal.
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${_zwi_duid}}" wine "${_zwi_stage}"
     _zwi_rc=$?
     if [ "${_zwi_rc}" -ne 0 ]; then
-        log_warn "[wine] the installer run failed (rc=${_zwi_rc}) — Wine could not complete this install."
+        log_warn "[wine] the installer run failed (rc=${_zwi_rc}) — trying the NSIS extraction salvage before the VM fallback..."
+        # v126.7 (live-caught with vlc-3.0.24: the NSIS installer dies in
+        # wine 11.23 at SHGetFileInfoW pidl is null — a fatal wine+NSIS
+        # icon-lookup bug; the installer aborts BEFORE installing). NSIS
+        # archives are self-extracting 7z archives: EXTRACT the app with
+        # p7zip into the prefix (a portable install — VLC-class apps work
+        # fully extracted). Only when the extraction finds a real exe do we
+        # call it installed; otherwise the VM fallback runs as before.
+        # NO apostrophes inside the single-quoted in-box script (the lint).
+        local _zwi_ext_dir="${_zwi_pfx}/drive_c/Program Files/${_zwi_name}"
+        local _zwi_ext_script
+        _zwi_ext_script="command -v 7z >/dev/null 2>&1 || sudo pacman -Sy --needed --noconfirm p7zip >/dev/null 2>&1 || true; command -v 7z >/dev/null 2>&1 || exit 1; rm -rf \"${_zwi_ext_dir}\"; mkdir -p \"${_zwi_ext_dir}\"; 7z x -y -o\"${_zwi_ext_dir}\" \"${_zwi_stage}\" >/dev/null 2>&1 || exit 1; find \"${_zwi_ext_dir}\" -maxdepth 1 -iname '*.exe' | head -n 1"
+        local _zwi_ext_exe="$(timeout 300 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "$(znh_wine_box_current)" -- sh -lc "${_zwi_ext_script}" 2>/dev/null || true)"
+        if [ -n "${_zwi_ext_exe}" ]; then
+            log_success "[wine] the NSIS salvage worked — '${_zwi_name}' extracted as a portable app (installer is incompatible with wine; the app itself runs)."
+            znh_wine_recipe_write "${_zwi_app}" "${_zwi_ext_exe}" >/dev/null 2>&1 || true
+            _zwi_launcher="$(znh_wine_launcher_write "${_zwi_app}" "${_zwi_name}" "${_zwi_ext_exe}")"
+            znh_wine_state_apps_set "${_zwi_app}" "${_zwi_ext_exe}"
+            znh_app_registry_build
+            log_success "[wine] '${_zwi_name}' installed in the Wine world via extraction (prefix: ${_zwi_pfx}; launcher: ${_zwi_launcher})."
+            update_status "SUCCESS: wine install via extraction (${_zwi_app})"
+            return 0
+        fi
+        log_warn "[wine] the NSIS extraction salvage found no exe — proceeding to the VM fallback."
         # THE FALLBACK (the user-s ask + the plan Phase 9/10): redirect to
         # the real-Windows (WinPodX) world — the guaranteed path. The windows
         # flow has its own provisioning + consent for the heavy steps.
@@ -73297,9 +73350,11 @@ znh_wine_install_app() {
         znh_app_worlds_windows_install_app "${_zwi_file}" "${_zwi_dry}" "${_zwi_yes}"
         return $?
     fi
-    znh_wine_recipe_write "${_zwi_app}" "$(basename "${_zwi_file}")" >/dev/null 2>&1 || true
+    # v126.5: the recipe + state reference the STAGED (ASCII, persistent)
+    # path so re-runs and launches work from a stable location.
+    znh_wine_recipe_write "${_zwi_app}" "${_zwi_stage}" >/dev/null 2>&1 || true
     _zwi_launcher="$(znh_wine_launcher_write "${_zwi_app}" "${_zwi_name}")"
-    znh_wine_state_apps_set "${_zwi_app}" "$(basename "${_zwi_file}")"
+    znh_wine_state_apps_set "${_zwi_app}" "${_zwi_stage}"
     znh_app_registry_build
     log_success "[wine] '${_zwi_name}' installed in the Wine world (prefix: ${_zwi_pfx}; launcher: ${_zwi_launcher}). Launch it from the KDE menu (X-AppWorlds) or: zypper-auto-helper --app-worlds wine run ${_zwi_app}"
     update_status "SUCCESS: wine install (${_zwi_app})"
