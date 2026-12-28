@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.3"
+ZNH_VERSION="125.4"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -64615,8 +64615,10 @@ znh_app_worlds_flatpak_remove() {
 }
 
 znh_app_worlds_android_apk_is_bundle() {
-    # Args: <file> — prints 1 when the file is ANY bundle container, not a
-    # plain apk (v125.3 widened per the sideload-v2 plan):
+    # Args: <file> — exit 0 when the file is ANY bundle container, not a
+    # plain apk (v125.3 widened per the sideload-v2 plan; v125.4: pure exit
+    # code — the old truthiness printf leaked a stray line into the
+    # sideload output, live-caught as a bare 11 in the log):
     #   - an .xapk / .apkm file (both are zips with a manifest + splits), or
     #   - a zip whose TOP-LEVEL listing contains a bundle manifest
     #     (manifest.json for XAPK / info.json for APKM), or
@@ -64628,25 +64630,26 @@ znh_app_worlds_android_apk_is_bundle() {
     # carrying assets/base.apk inside itself never misclassifies.
     command -v unzip >/dev/null 2>&1 || return 1
     case "$1" in
-        *.xapk|*.XAPK|*.apkm|*.APKM) printf '%s' '1'; return 0 ;;
+        *.xapk|*.XAPK|*.apkm|*.APKM) return 0 ;;
     esac
     local _ib_names
     _ib_names="$(unzip -l "$1" 2>/dev/null | awk 'NF>=4 {print $NF}' || true)"
     [ -n "${_ib_names}" ] || return 1
-    printf '%s\n' "${_ib_names}" | grep -qx 'base.apk' && { printf '%s' '1'; return 0; }
-    printf '%s\n' "${_ib_names}" | grep -qxE 'manifest\.json|info\.json' && { printf '%s' '1'; return 0; }
-    printf '%s\n' "${_ib_names}" | grep -qE '^[^/]+\.apk$' && { printf '%s' '1'; return 0; }
+    printf '%s\n' "${_ib_names}" | grep -qx 'base.apk' && return 0
+    printf '%s\n' "${_ib_names}" | grep -qxE 'manifest\.json|info\.json' && return 0
+    printf '%s\n' "${_ib_names}" | grep -qE '^[^/]+\.apk$' && return 0
     return 1
 }
 
 znh_app_worlds_android_apk_needs_bridge() {
-    # Args: <file> — prints 1 when a PLAIN apk carries ARM-only native libs
+    # Args: <file> — exit 0 when a PLAIN apk carries ARM-only native libs
     # (ARM dirs present, no x86_64 counterpart) — on x86_64 it needs the
     # libndk translation layer or pm dies with INSTALL_FAILED_NO_MATCHING_ABIS.
+    # v125.4: pure exit code (the old truthiness printf leaked into the
+    # sideload output — see is_bundle).
     command -v unzip >/dev/null 2>&1 || return 1
     unzip -l "$1" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi)' || return 1
     if unzip -l "$1" 2>/dev/null | grep -q 'lib/x86_64'; then return 1; fi
-    printf '%s' '1'
     return 0
 }
 
