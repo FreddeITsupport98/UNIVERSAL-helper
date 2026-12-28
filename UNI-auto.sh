@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.1"
+ZNH_VERSION="125.2"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -3735,6 +3735,15 @@ ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY="${ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY:-false}
 # auto-installed; enable with ZNH_APP_WORLDS_WAYDROID_ROOT=true (or the
 # one-shot: sudo zypper-auto-helper --app-worlds android root enable --yes).
 ZNH_APP_WORLDS_WAYDROID_ROOT="${ZNH_APP_WORLDS_WAYDROID_ROOT:-false}"
+
+# Waydroid ALWAYS ON (v125.2, the user's ask): when true (default), the
+# heal-applied prefs keep Android awake (stay_on_while_plugged_in + a ~24-day
+# screen timeout) so its power manager never sends the suspend request that
+# freezes the container — the container stays RUNNING in the background and
+# every app opens instantly. The session keep-alive unit (login autostart +
+# Restart) and the heal's unfreeze belt stay as-is. Off:
+# ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=false (Android then idles and freezes).
+ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON="${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}"
 
 # Zero-input / out-of-the-box automation policy (the zero-input plan, v124
 # Phase 0). ONE switch classifies every consent by blast radius:
@@ -11267,6 +11276,16 @@ ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY=false
 # surface; Magisk updates are never automatic. Remove an active root with:
 # sudo zypper-auto-helper --app-worlds android root disable.
 ZNH_APP_WORLDS_WAYDROID_ROOT=false
+
+# ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON (v125.2)
+# When true (default — the user's ask), Waydroid ALWAYS runs in the
+# background: Android is kept awake (stay_on_while_plugged_in + a max screen
+# timeout, applied by the heal pass) so it never sends the suspend request
+# that freezes the container; the session unit starts it at login and
+# restarts it if it dies; the heal unfreezes as the belt. Cost: the resident
+# container holds its RAM (~1.5-2GB) and some idle CPU. false = Android
+# idles and the container freezes when nothing is visible.
+ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=true
 
 # ZNH_APP_WORLDS_AUTOMATION (the zero-input plan, v124)
 # The ONE automation policy switch (classified by blast radius):
@@ -22665,6 +22684,7 @@ generate_dashboard() {
         { key: 'ZNH_APP_WORLDS_AUTO_UPDATE', type: 'enum', label: 'App Worlds: update policy (notify / safe auto-apply / off)', advanced: true, help: 'What the daily timer does with detected app updates. notify (default) = one dedup\'d desktop notification; safe = AUTO-APPLY the sandboxed flatpak world\'s updates overnight and notify what changed (Darling/distrobox/Waydroid stay notify-only forever); off = silent.' },
         { key: 'ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY', type: 'bool', label: 'App Worlds: auto-run waydroid upgrade on the timer', advanced: true, help: 'When ON, the daily timer also runs sudo waydroid upgrade so the Android images follow the OTA channels without a manual pass (same as --apply-waydroid).' },
         { key: 'ZNH_APP_WORLDS_WAYDROID_ROOT', type: 'bool', label: 'App Worlds: Android root via Magisk (opt-in)', advanced: true, help: 'OFF by default — root is optional and never auto-installed. When ON, Magisk is injected into the Waydroid Android system image at install time and by the heal pass, and re-applied after a waydroid upgrade — Android apps can then request su. Honest caveats: some apps detect root and refuse to run; a rooted Android in the rootful Waydroid LXC is a bigger escape surface. The one-shot enable: sudo zypper-auto-helper --app-worlds android root enable --yes' },
+        { key: 'ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON', type: 'bool', label: 'App Worlds: Waydroid always on (never idle-freezes)', advanced: true, help: 'When ON (the default), Android is kept awake so it never sends the suspend request that freezes the container — Waydroid runs in the background at all times and every app opens instantly. The session unit starts it at login and restarts it if it dies; the heal unfreezes as the belt. Cost: the resident container holds its RAM (about 1.5-2GB) and some idle CPU. OFF = Android idles and the container freezes when nothing is visible.' },
         { key: 'ZNH_APP_WORLDS_AUTOMATION', type: 'enum', label: 'Zero-input: automation policy (guided / assisted / unattended)', advanced: true, help: 'guided (default) confirms every action. assisted: one yes covers the SAFE classes — sandbox engine provisioning + sandbox installs run silently (each logged "[auto] allowed by policy"); host installs, removes/destroys, and physical actions still prompt. unattended: also host .rpm installs via the OPT-IN narrow elevation (--app-worlds elevation) and auto-picks on ambiguity. Removes/destroys + physical (BIOS, reboot, Windows ISO) are NEVER silent at any level.' },
         { key: 'ZNH_APP_WORLDS_PREWARM', type: 'enum', label: 'Zero-input: background image pre-warm (off / common / all)', advanced: true, help: 'A niced one-shot systemd unit pre-pulls container images in the background (after setup) so a world\'s first install is instant instead of a cold 2-4 min pull. off (default) spends no bandwidth/disk; common = the deb-world image; all = every catalog image. The Windows image is NEVER pre-pulled (multi-GB + licensing).' },
         { key: 'ZNH_APP_WORLDS_WINDOWS_PREBOOT', type: 'enum', label: 'Windows world: background pre-boot (off / login / drawer)', advanced: true, help: 'Opt-in. login: a niced per-user systemd oneshot boots the already-provisioned Windows pod at graphical login so the first RemoteApp click lands on a warm session (no 60-90s cold logon). drawer: the App Worlds drawer data-cycle kicks the same guarded background boot. off (default): nothing starts automatically. A resident VM holds its RAM while it runs. NEVER pulls the Windows image and never provisions — a plain pod start of the existing container. Independent from the image pre-warm key (which stays never-pull for Windows).' },
@@ -71850,6 +71870,22 @@ znh_app_worlds_waydroid_apply_prefs() {
         if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "$(znh_app_worlds_waydroid_cmd)" prop set persist.waydroid.multi_windows true >/dev/null 2>&1; then
             log_info "[app-worlds] the multi_windows prop could not be set yet (the session may be starting; the heal pass retries)."
         fi
+    fi
+    # v125.2 (the user's ask: waydroid ALWAYS runs in the background): keep
+    # Android awake so its power manager never sends the suspend request
+    # that freezes the container (the suspend is Android-driven — waydroid's
+    # IHardware.suspend handler freezes on anything but suspend_action=stop;
+    # the freeze was the exact reads-as-broken class from v124.1).
+    # stay_on_while_plugged_in=7 (AC+USB+wireless — waydroid is always
+    # plugged) + a ~24-day screen timeout = no auto-suspend -> the container
+    # stays RUNNING and every app opens instantly. Best-effort (the heal
+    # retries every minute); the heal's unfreeze stays as the belt.
+    # OFF via ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=false.
+    if [ "${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}" != "false" ] \
+       && [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null \
+       && [ -n "$(znh_app_worlds_waydroid_cmd)" ]; then
+        timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
+        timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
     fi
     znh_app_worlds_waydroid_write_session_unit
     return 0
