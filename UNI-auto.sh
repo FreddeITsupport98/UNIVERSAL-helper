@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.0"
+ZNH_VERSION="126.1"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -72908,6 +72908,34 @@ znh_wine_prefixes_dir() {
     return 0
 }
 
+znh_wine_drive_dir() {
+    # v126.1 (the user-s ask): the SHARED second drive — a visible host
+    # folder mounted as d: in EVERY wine prefix, so Wine apps see a real D:
+    # drive and the host sees the same files at ~/Wine. Override with
+    # ZNH_APP_WORLDS_WINE_DRIVE (any host path). The per-app private data
+    # dirs remain for compatibility; the second drive is the shared surface.
+    if [ -n "${ZNH_APP_WORLDS_WINE_DRIVE:-}" ]; then
+        printf '%s' "${ZNH_APP_WORLDS_WINE_DRIVE}"
+        return 0
+    fi
+    printf '%s' "${SUDO_USER_HOME:-${HOME:-}}/Wine"
+    return 0
+}
+
+znh_wine_drive_ensure() {
+    # v126.1: create the shared second drive (idempotent; user-owned — the
+    # chown-back pattern so a root-context run never leaves root-owned
+    # files in the user's home).
+    local _zd_dir _zd_user
+    _zd_dir="$(znh_wine_drive_dir)"
+    _zd_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    mkdir -p "${_zd_dir}" 2>/dev/null || true
+    if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${_zd_user}" ]; then
+        chown -R "${_zd_user}:${_zd_user}" "${_zd_dir}" 2>/dev/null || true
+    fi
+    return 0
+}
+
 znh_wine_data_dir() {
     printf '%s' "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/wine-data"
     return 0
@@ -73068,8 +73096,17 @@ znh_wine_prefix_setup() {
     else
         rm -f "${_zps_pfx}/dosdevices/z:" 2>/dev/null || true
     fi
+    # v126.1 (the user-s ask): the SECOND DRIVE — a SHARED, visible host
+    # folder mounted as d: in every wine prefix (default ~/Wine; override
+    # ZNH_APP_WORLDS_WINE_DRIVE). The app sees a real D: drive; the host
+    # sees the same files at the folder. The old per-app private d: mapping
+    # becomes e: (kept for compatibility — an app that wrote private data
+    # there still finds it), while d: is the shared second drive.
+    znh_wine_drive_ensure
     rm -f "${_zps_pfx}/dosdevices/d:" 2>/dev/null || true
-    ln -sfn "${_zps_data}" "${_zps_pfx}/dosdevices/d:" 2>/dev/null || true
+    ln -sfn "$(znh_wine_drive_dir)" "${_zps_pfx}/dosdevices/d:" 2>/dev/null || true
+    rm -f "${_zps_pfx}/dosdevices/e:" 2>/dev/null || true
+    ln -sfn "${_zps_data}" "${_zps_pfx}/dosdevices/e:" 2>/dev/null || true
     # Folder redirects (the winecfg Desktop Integration mechanism).
     _zps_users="${_zps_pfx}/drive_c/users/${_zps_user}"
     mkdir -p "${_zps_users}" 2>/dev/null || true
