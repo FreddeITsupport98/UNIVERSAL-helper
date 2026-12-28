@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.2"
+ZNH_VERSION="126.3"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -72926,12 +72926,36 @@ znh_wine_drive_ensure() {
     # v126.1: create the shared second drive (idempotent; user-owned — the
     # chown-back pattern so a root-context run never leaves root-owned
     # files in the user's home).
-    local _zd_dir _zd_user
+    # v126.3 (the user-s ask): the drive ALSO appears in Dolphin (and every
+    # KDE file dialog) as a SEPARATE DEVICE entry — a KDE Places sidebar
+    # entry with a hard-drive icon (the standard user-places.desktops
+    # mechanism; zero mounts, survives reboots). Idempotent: the entry is
+    # only written when it is not already present.
+    local _zd_dir _zd_user _zd_places _zd_url
     _zd_dir="$(znh_wine_drive_dir)"
     _zd_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _zd_home="$(getent passwd "${_zd_user:-${USER}}" 2>/dev/null | cut -d: -f6)"
     mkdir -p "${_zd_dir}" 2>/dev/null || true
     if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${_zd_user}" ]; then
         chown -R "${_zd_user}:${_zd_user}" "${_zd_dir}" 2>/dev/null || true
+    fi
+    # The KDE Places device entry (Dolphin sidebar + every KDE file dialog).
+    _zd_places="${_zd_home:-${HOME:-}}/.local/share/user-places.desktops"
+    _zd_url="file://${_zd_dir}"
+    if ! grep -qF "${_zd_url}" "${_zd_places}" 2>/dev/null; then
+        mkdir -p "$(dirname "${_zd_places}")" 2>/dev/null || true
+        {
+            echo ""
+            echo "[Desktop Entry]"
+            echo "Icon=drive-harddisk"
+            echo "Name=Wine (D:)"
+            echo "Type=Link"
+            printf '%s\n' "URL[\$e]=${_zd_url}"
+        } >>"${_zd_places}" 2>/dev/null || true
+        if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${_zd_user}" ]; then
+            chown "${_zd_user}:${_zd_user}" "${_zd_places}" 2>/dev/null || true
+        fi
+        log_info "[wine] the D: drive now appears in Dolphin as a device entry (KDE Places: Wine (D:) — reopen Dolphin to see it)."
     fi
     return 0
 }
