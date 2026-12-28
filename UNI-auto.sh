@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.0"
+ZNH_VERSION="125.1"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -64594,6 +64594,139 @@ znh_app_worlds_flatpak_remove() {
     return 1
 }
 
+znh_app_worlds_android_apk_is_bundle() {
+    # Args: <file> — prints 1 when the file is an APKMirror-style SPLIT
+    # BUNDLE zip (base.apk + split_*.apk nested inside — NOT a plain apk;
+    # the plain session channel parses such a zip as one apk and Android
+    # rejects it with Failed to parse, live-caught with the Facebook bundle).
+    command -v unzip >/dev/null 2>&1 || return 1
+    unzip -l "$1" 2>/dev/null | grep -qE ' base\.apk$' || return 1
+    printf '%s' '1'
+    return 0
+}
+
+znh_app_worlds_android_apk_needs_bridge() {
+    # Args: <file> — prints 1 when a PLAIN apk carries ARM-only native libs
+    # (ARM dirs present, no x86_64 counterpart) — on x86_64 it needs the
+    # libndk translation layer or pm dies with INSTALL_FAILED_NO_MATCHING_ABIS.
+    command -v unzip >/dev/null 2>&1 || return 1
+    unzip -l "$1" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi)' || return 1
+    if unzip -l "$1" 2>/dev/null | grep -q 'lib/x86_64'; then return 1; fi
+    printf '%s' '1'
+    return 0
+}
+
+znh_app_worlds_android_apk_split_install() {
+    # Args: <file> <dry> — v125.1 (every step live-proven with the Facebook
+    # APKMirror bundle): the staged multi-session installer for SPLIT
+    # BUNDLES and ARM-only content. Flow: extract/copy into the session
+    # data dir (visible in-container as /data/waydroid_tmp/znh_split) ->
+    # when any staged apk is ARM-only and the native bridge is absent, install
+    # libndk via the stock waydroid_script tool + bounce the session ->
+    # pm install-create -> install-write base + every split (ONE dpi variant,
+    # the best present) -> install-commit -> registry rebuild. The commit
+    # verdict is honest (pm prints Success, else FAILED with the pm error
+    # above it).
+    local _sp_file="$1" _sp_dry="$2"
+    local _sp_data="${SUDO_USER_HOME:-${HOME:-}}/.local/share/waydroid/data"
+    local _sp_stage="${_sp_data}/waydroid_tmp/znh_split"
+    local _sp_bundle _sp_arch _sp_needbridge _sp_bridge _sp_dpi _sp_keep _sp_f _sp_n _sp_s _sp_sess _sp_w
+    command -v unzip >/dev/null 2>&1 || { log_error "[app-worlds] unzip is required to inspect split bundles (install it with your package manager)."; return 1; }
+    _sp_bundle=0
+    znh_app_worlds_android_apk_is_bundle "${_sp_file}" && _sp_bundle=1
+    _sp_arch="$(uname -m 2>/dev/null || printf '%s' 'x86_64')"
+    echo ""
+    if [ "${_sp_bundle}" -eq 1 ]; then
+        echo "App Worlds — Android SPLIT BUNDLE sideload [$(basename "${_sp_file}")]"
+        echo "  The file is an APKMirror-style bundle (base.apk + split apks nested inside) — the plain channel cannot"
+        echo "  parse it; installing via the staged multi-session flow (pm install-create/write/commit — a store-style delivery)."
+    else
+        echo "App Worlds — Android staged APK sideload [$(basename "${_sp_file}")] (ARM-only content: the translation layer is ensured first)"
+    fi
+    if [ "${_sp_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: ${_sp_bundle:+extract the bundle + }stage the apk(s) under /data/waydroid_tmp/znh_split -> ensure libndk when ARM-only content is present -> install-create + install-write base + splits (one dpi) -> install-commit -> verify."
+        return 0
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would extract + stage the bundle, ensure the bridge and run the multi-session install."
+        return 0
+    fi
+    znh_app_worlds_need_root "run the staged split install" || return 1
+    # 1) Stage: a bundle is extracted; a plain apk is staged as base.apk.
+    rm -rf "${_sp_stage}"
+    mkdir -p "${_sp_stage}" 2>/dev/null || { log_error "[app-worlds] cannot create the staging dir under the Waydroid data dir (is Waydroid initialized?)."; return 1; }
+    if [ "${_sp_bundle}" -eq 1 ]; then
+        (cd "${_sp_stage}" && unzip -oq "${_sp_file}") 2>/dev/null || { log_error "[app-worlds] the bundle extraction failed (corrupt zip?)."; rm -rf "${_sp_stage}"; return 1; }
+    else
+        cp -- "${_sp_file}" "${_sp_stage}/base.apk" 2>/dev/null || { log_error "[app-worlds] staging the apk failed."; rm -rf "${_sp_stage}"; return 1; }
+    fi
+    [ -f "${_sp_stage}/base.apk" ] || { log_error "[app-worlds] the staged set has no base.apk — not a valid bundle/apk."; rm -rf "${_sp_stage}"; return 1; }
+    # 2) ARM-only content -> ensure the libndk translation bridge.
+    _sp_needbridge=0
+    for _sp_f in "${_sp_stage}"/*.apk; do
+        [ -f "${_sp_f}" ] || continue
+        if unzip -l "${_sp_f}" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi)'; then
+            unzip -l "${_sp_f}" 2>/dev/null | grep -q 'lib/x86_64' || _sp_needbridge=1
+        fi
+    done
+    if [ "${_sp_needbridge}" -eq 1 ] && [ "${_sp_arch}" = "x86_64" ]; then
+        _sp_bridge="$(LC_ALL=C timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- getprop ro.dalvik.vm.native.bridge 2>/dev/null | head -n1 || true)"
+        if [ -z "${_sp_bridge}" ] || [ "${_sp_bridge}" = "0" ]; then
+            log_info "[app-worlds] ARM-only native content on x86_64 — installing the libndk translation layer first (the container restarts once)..."
+            znh_app_worlds_android_root_tool_ensure || { rm -rf "${_sp_stage}"; return 1; }
+            if ! (cd "${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}/waydroid_script" && env XDG_CACHE_HOME="${ZNH_APP_WORLDS_WAYDROID_ROOT_TOOL_DIR}/cache" timeout 600 ./venv/bin/python3 main.py install libndk); then
+                log_error "[app-worlds] the libndk install failed (network? tool?) — the APK cannot run ARM-only code without it."
+                rm -rf "${_sp_stage}"
+                return 1
+            fi
+            znh_app_worlds_user_cmd
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "$(znh_app_worlds_waydroid_cmd)" session stop >/dev/null 2>&1 || true
+            znh_app_worlds_waydroid_session_unit_start
+            printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
+            log_info "[app-worlds] waiting for Android to boot with the native bridge (up to 240s)..."
+            _sp_w=0
+            while [ "${_sp_w}" -lt 240 ] 2>/dev/null; do
+                [ "$(timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- getprop sys.boot_completed 2>/dev/null | head -n1)" = "1" ] && break
+                sleep 10
+                _sp_w=$((_sp_w + 10))
+            done
+        fi
+    fi
+    # 3) The multi-session install: create -> write base + splits (ONE dpi) -> commit.
+    _sp_sess="$(timeout 30 "$(znh_app_worlds_waydroid_cmd)" shell -- pm install-create -r 2>/dev/null | grep -oE '[0-9]+' | tail -n1)"
+    [ -n "${_sp_sess}" ] || { log_error "[app-worlds] pm install-create failed (container up?)."; rm -rf "${_sp_stage}"; return 1; }
+    _sp_s="$(stat -c %s "${_sp_stage}/base.apk" 2>/dev/null || printf '%s' '0')"
+    if ! timeout 150 "$(znh_app_worlds_waydroid_cmd)" shell -- pm install-write -S "${_sp_s}" "${_sp_sess}" base /data/waydroid_tmp/znh_split/base.apk >/dev/null 2>&1; then
+        log_error "[app-worlds] pm install-write failed for base.apk."
+        rm -rf "${_sp_stage}"
+        return 1
+    fi
+    _sp_keep=""
+    for _sp_dpi in xxxhdpi xxhdpi xhdpi hdpi mdpi ldpi tvdpi; do
+        [ -f "${_sp_stage}/split_config.${_sp_dpi}.apk" ] && { _sp_keep="${_sp_dpi}"; break; }
+    done
+    for _sp_f in "${_sp_stage}"/split_*.apk; do
+        [ -f "${_sp_f}" ] || continue
+        _sp_n="$(basename "${_sp_f}" .apk)"
+        case "${_sp_n}" in
+            split_config.*dpi) [ "${_sp_n}" = "split_config.${_sp_keep}" ] || continue ;;
+        esac
+        _sp_s="$(stat -c %s "${_sp_f}" 2>/dev/null || printf '%s' '0')"
+        timeout 150 "$(znh_app_worlds_waydroid_cmd)" shell -- pm install-write -S "${_sp_s}" "${_sp_sess}" "${_sp_n}" "/data/waydroid_tmp/znh_split/$(basename "${_sp_f}")" >/dev/null 2>&1 || true
+    done
+    if timeout 240 "$(znh_app_worlds_waydroid_cmd)" shell -- pm install-commit "${_sp_sess}" 2>&1 | tee -a "${LOG_FILE}" | grep -q '^Success'; then
+        rm -rf "${_sp_stage}"
+        znh_app_registry_build
+        log_success "[app-worlds] the staged install COMMITTED — the package is installed and its launcher appears in the KDE menu by itself."
+        update_status "SUCCESS: android staged apk install"
+        return 0
+    fi
+    rm -rf "${_sp_stage}"
+    log_error "[app-worlds] pm install-commit FAILED (the pm error is above — ABIs? storage? signature?)."
+    update_status "FAILED: android staged apk install"
+    return 1
+}
+
 znh_app_worlds_android_apk() {
     # Args: <file.apk> <dry> — sideload an APK into the running Waydroid
     # session (a USER command: runs as the desktop user, never sudo; the
@@ -64606,6 +64739,17 @@ znh_app_worlds_android_apk() {
     echo "App Worlds — Android APK sideload [$(basename "${_awak_file}")]"
     echo "  Runs 'waydroid app install' as YOUR user — the Waydroid session must be running (launch Waydroid first);"
     echo "  the installed app appears in the KDE launcher by itself (its .desktop lands in ~/.local/share/applications)."
+    # v125.1 (live-caught with an APKMirror Facebook bundle): a SPLIT-BUNDLE
+    # zip (base.apk + split_*.apk nested inside) is NOT a plain apk — the
+    # session channel stages it and Android's pm fails to parse it, and the
+    # failure is INVISIBLE (the CLI still exits 0). Route bundles + ARM-only
+    # content to the dedicated staged multi-session installer instead (BEFORE
+    # the dry-run return so a dry-run reflects the flow that would run).
+    if znh_app_worlds_android_apk_is_bundle "${_awak_file}" \
+       || znh_app_worlds_android_apk_needs_bridge "${_awak_file}"; then
+        znh_app_worlds_android_apk_split_install "${_awak_file}" "${_awak_dry}"
+        return $?
+    fi
     if [ "${_awak_dry}" -eq 1 ]; then
         echo "[dry-run] Would run: waydroid app install ${_awak_file}"
         return 0
@@ -76151,7 +76295,11 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "  --app-worlds android apk <file.apk>"
     echo "                          Sideload an APK into the RUNNING Waydroid session (a user"
     echo "                          command; launch Waydroid first). The app's .desktop lands in"
-    echo "                          ~/.local/share/applications by itself."
+    echo "                          ~/.local/share/applications by itself. v125.1: APKMirror-"
+    echo "                          style SPLIT BUNDLE zips (base.apk + split_*.apk inside —"
+    echo "                          the plain channel parses them as one apk and silently"
+    echo "                          fails) are installed via the staged multi-session flow, and ARM-only native"
+    echo "                          content auto-installs the libndk translation layer first (x86_64 hosts)."
     echo "  --app-worlds check [--all]"
     echo "                          Cross-world update probe (Phase 7; run by the new"
     echo "                          zypper-auto-app-worlds.timer): flatpak remote-ls --updates +"
