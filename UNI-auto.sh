@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.3"
+ZNH_VERSION="126.4"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73072,7 +73072,14 @@ znh_app_worlds_ensure_engine_wine() {
     # v122.76 sh-c-quote lint class). One retry for a slow mirror.
     local _znw_ins_try _znw_ins_rc=1
     for _znw_ins_try in 1 2; do
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; sudo pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader mesa-vulkan-drivers >/dev/null 2>&1; command -v wine >/dev/null 2>&1 || exit 1; sudo sed -i "/^#\[multilib\]/,+1{s/^#//}" /etc/pacman.conf 2>/dev/null || true; sudo pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-mesa-vulkan-drivers >/dev/null 2>&1 || true; exit 0'; then
+        # v126.4 (live-caught on this host): three Arch-name bugs in the
+        # engine pass — mesa-vulkan-drivers does NOT exist on Arch (the RADV
+        # driver is vulkan-radeon), the new archlinux:latest images ship
+        # pacman.conf with NO multilib stanza at all (the old sed never
+        # matched -> lib32 silently skipped), and vulkan-tools (the
+        # diagnostics) was never installed. Fixed: correct names + an
+        # append-when-missing multilib section.
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; sudo pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/dev/null 2>&1; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/dev/null 2>&1 || true; exit 0'; then
             _znw_ins_rc=0
             break
         fi
