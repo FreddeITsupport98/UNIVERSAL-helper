@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.6"
+ZNH_VERSION="125.7"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37098,6 +37098,11 @@ generate_dashboard() {
                     btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove this .app bundle from the Darling prefix (MACOSAPPREMOVE)">Remove</button>' : '';
                 } else if (w === 'android') {
                     btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Uninstall this APK from the Waydroid container (ANDROIDAPPREMOVE)">Remove</button>' : '';
+                } else if (w === 'wine') {
+                    // v125.7: wine rows finally get their Remove button — the unified
+                    // app remove routing has handled the wine world since v124.0, but
+                    // the All Apps drawer rendered wine rows button-less.
+                    btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove this Wine app: its per-app prefix + data drive are deleted (WINEREMOVE confirmation); the Wine box itself stays for other apps.">Remove</button>' : '';
                 } else if (w === 'bridge') {
                     btns = _aaOk ? ' <button class="pill" type="button" data-aa-remove="' + _znhAppWorldsEscape(a.id) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove the package inside its pm-bridge box (BRIDGEREMOVE — the launcher prunes itself)">Remove</button>' : '';
                 }
