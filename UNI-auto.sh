@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="125.7"
+ZNH_VERSION="126.0"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36911,7 +36911,7 @@ generate_dashboard() {
         // --- Windows programs card (v125.6, the user-s ask): the Wine/VM surface ---
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
         html.push('<div style="font-weight:900; color:var(--text);">Windows programs — Wine (fast) or a real Windows VM (guaranteed)</div>');
-        html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Pick any installer file (.exe / .msi) — the next dialog asks which engine: the Wine world (seconds to start, a compatibility stack in a container) or the real Windows VM (guaranteed, native windows). A Wine failure falls back to the VM automatically.</div>');
+        html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Pick any installer file (.exe / .msi) — the next dialog asks which engine: the Wine world (seconds to start), Proton (for games — umu-run with DXVK, VKD3D, esync and the game-fix database; no Steam), or the real Windows VM (guaranteed, native windows). A Wine failure falls back to the VM automatically.</div>');
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
         html.push('<button class="pill" type="button" data-qa="app-install-pick" title="Open the install-a-package file picker on your desktop (any format — .exe and .msi included). A Windows installer then asks which engine: Wine (fast) or a real Windows VM (guaranteed).">Install a program…</button>');
         html.push('</div>');
@@ -37052,7 +37052,7 @@ generate_dashboard() {
         awBind('[data-qa="app-install-pick"]', {
             action: 'app-install-pick',
             title: 'Install a program (file picker — any world)',
-            desc: 'Opens the install-a-package file picker on your desktop (any format: .deb, .rpm, .apk, .AppImage, .flatpakref, .dmg, .exe, .msi and more). A Windows installer then asks which engine: Wine (fast — the compatibility stack in a container) or a real Windows VM (guaranteed — native windows, big first-time setup). The automatic fallback is Wine first.',
+            desc: 'Opens the install-a-package file picker on your desktop (any format: .deb, .rpm, .apk, .AppImage, .flatpakref, .dmg, .exe, .msi and more). A Windows installer then asks which engine: Wine (fast — the compatibility stack in a container), Proton (for games — umu-run with DXVK + VKD3D + esync + the game-fix database, no Steam, first run downloads ~1GB), or a real Windows VM (guaranteed — native windows, big first-time setup). The automatic fallback is Wine first.',
             copy_cmd: 'zypper-auto-helper app install-pick',
             danger: false,
             interactive: false
@@ -53735,6 +53735,9 @@ PYUCA3
     if [ -n "${SUDO_USER_HOME:-}" ]; then
         execute_guarded "Remove the empty-only Wine world dirs (prefixes/data)" rmdir "${SUDO_USER_HOME}/.local/share/zypper-auto/wine-prefixes" "${SUDO_USER_HOME}/.local/share/zypper-auto/wine-data" 2>/dev/null || true
         log_info "[uninstall] Wine app prefixes + data under ${SUDO_USER_HOME}/.local/share/zypper-auto/wine-* are KEPT (user data; remove yourself: rm -rf ${SUDO_USER_HOME}/.local/share/zypper-auto/wine-prefixes ${SUDO_USER_HOME}/.local/share/zypper-auto/wine-data) — the Wine box is a podman container: podman rm appworlds-wine."
+        # v126.0: the Proton world user tree — same empty-only cleanup.
+        execute_guarded "Remove the empty-only Proton world dir (prefixes)" rmdir "${SUDO_USER_HOME}/.local/share/zypper-auto/proton-prefixes" 2>/dev/null || true
+        log_info "[uninstall] Proton app prefixes under ${SUDO_USER_HOME}/.local/share/zypper-auto/proton-prefixes are KEPT (user data; remove yourself: rm -rf ${SUDO_USER_HOME}/.local/share/zypper-auto/proton-prefixes) — umu-run + the Proton runtime live under ~/.local/share/umu and ~/.local/share/Steam/compatibilitytools.d (remove yourself if you want them gone)."
     fi
     # Same empty-only cleanup for the App Worlds download cache dir.
     execute_guarded "Remove App Worlds cache dir if empty (/var/cache/zypper-auto/app-worlds)" rmdir "/var/cache/zypper-auto/app-worlds" || true
@@ -65242,6 +65245,21 @@ except Exception:
 # v124.0: the WINE world feed — every installed wine app (per-app prefix,
 # least-privilege drives) appears in the unified registry + the All Apps
 # drawer, and is removable via the standard 'app remove' routing.
+pro = state.get("proton", {}) if isinstance(state.get("proton"), dict) else {}
+try:
+    for entry in str(pro.get("apps", "")).split(";"):
+        if not entry or ":" not in entry:
+            continue
+        appid, _rest = entry.split(":", 1)
+        apps.append({
+            "world": "proton", "id": appid, "name": appid, "version": "",
+            "origin": "Proton (umu-launcher)",
+            "box": "",
+            "update_available": False,
+            "isolation": "Proton in the Steam Linux Runtime (pressure-vessel)",
+        })
+except Exception:
+    pass
 win = state.get("wine", {}) if isinstance(state.get("wine"), dict) else {}
 try:
     for entry in str(win.get("apps", "")).split(";"):
@@ -65537,7 +65555,7 @@ run_app_worlds_only() {
                     *) _aw_cmd="status" ;;
                 esac
                 ;;
-            android|macos|linux|flatpak|windows|wine)
+            android|macos|linux|flatpak|windows|wine|proton)
                 [ -z "${_aw_world}" ] || { log_error "Only one world per invocation (got '$1' after '${_aw_world}')."; return 1; }
                 _aw_world="$1"
                 _aw_cmd="status"
@@ -65702,6 +65720,29 @@ run_app_worlds_only() {
         wine:remove)
             [ -n "${_aw_target}" ] || { log_error "wine remove needs an app id: --app-worlds wine remove <appid>"; return 1; }
             znh_wine_remove_app "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        proton:status)
+            znh_proton_status "${_aw_json}"
+            return 0
+            ;;
+        proton:list)
+            znh_proton_list
+            return 0
+            ;;
+        proton:install)
+            [ -n "${_aw_target}" ] || { log_error "proton install needs a .exe/.msi file: --app-worlds proton install <file>"; return 1; }
+            znh_app_worlds_proton_install_app "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        proton:run)
+            [ -n "${_aw_target}" ] || { log_error "proton run needs an app id: --app-worlds proton run <appid>"; return 1; }
+            znh_proton_run_app "${_aw_target}"
+            return $?
+            ;;
+        proton:remove)
+            [ -n "${_aw_target}" ] || { log_error "proton remove needs an app id: --app-worlds proton remove <appid>"; return 1; }
+            znh_proton_remove_app "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         macos:check)
@@ -73255,11 +73296,236 @@ znh_wine_status() {
     return 0
 }
 
+# --- v126.0: THE PROTON ENGINE (the user-s ask: "you missing proton") ---
+# --- Proton via umu-launcher (umu-run) — the unified Proton launcher ---
+# --- used by Lutris/Heroic/Bottles/Spool; runs any Windows game through ---
+# --- Proton + the Steam Linux Runtime (pressure-vessel) with NO Steam, ---
+# --- with DXVK + VKD3D-Proton + esync + the protonfixes database built ---
+# --- in. Per-app WINEPREFIX (the same least-privilege pattern as the ---
+# --- Wine world). Engine install: the distro package (umu-launcher is in ---
+# --- the Fedora/Arch repos) with a pipx --user fallback; the Steam Runtime ---
+# --- + UMU-Proton (~1GB) download LAZILY on the first app run (honest log). ---
+
+znh_app_worlds_proton_umu_cmd() {
+    # Prints the umu-run path ('' when absent): the desktop user's
+    # ~/.local/bin first (the pipx fallback), then PATH. Read-only.
+    local _pu_user _pu_home _pu_bin
+    _pu_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _pu_home="$(getent passwd "${_pu_user:-$USER}" 2>/dev/null | cut -d: -f6)"
+    _pu_bin="${_pu_home:-${HOME:-}}/.local/bin/umu-run"
+    if [ -x "${_pu_bin}" ]; then printf '%s' "${_pu_bin}"; return 0; fi
+    if command -v umu-run >/dev/null 2>&1; then command -v umu-run; return 0; fi
+    printf '%s' ''
+    return 0
+}
+
+znh_app_worlds_ensure_engine_proton() {
+    # Args: <yes> — v126.0: provision the PROTON engine (umu-run). ONE
+    # ENGINEINSTALL confirm (the same v115 pattern; an installed engine is
+    # an instant no-op). Install order: the distro package (umu-launcher —
+    # Fedora official / Arch multilib; resolved cross-distro) -> pipx --user
+    # as the desktop user (~/.local/bin/umu-run) -> pip --user. Verify
+    # umu-run answers --help afterwards. The Steam Linux Runtime + the
+    # UMU-Proton build (~1GB total) download lazily INSIDE umu on the FIRST
+    # app run — logged honestly, never faked.
+    local _pep_yes="$1" _pep_cmd _pep_user _pep_runner
+    _pep_cmd="$(znh_app_worlds_proton_umu_cmd)"
+    [ -n "${_pep_cmd}" ] && return 0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would provision the Proton engine (umu-launcher)."
+        znh_app_worlds_state_set proton installed true
+        return 0
+    fi
+    echo ""
+    echo "The Proton engine needs umu-launcher (umu-run — the unified Proton launcher; runs Windows"
+    echo "  games through Proton + the Steam Linux Runtime with NO Steam, with DXVK/VKD3D/esync and"
+    echo "  the protonfixes game-fix database built in)."
+    znh_consent sandbox-provision ENGINEINSTALL "${_pep_yes}" \
+        "to provision the Proton engine (umu-launcher) now" \
+        "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
+    znh_app_worlds_need_root "install the umu-launcher package" || return 1
+    if ! znh_install_package_via_system_pm "$(znh_resolve_package_name "umu-launcher")"; then
+        log_info "[app-worlds] the distro umu-launcher package is unavailable — falling back to a pipx --user install as the desktop user..."
+        znh_app_worlds_user_cmd
+        _pep_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+        _pep_runner=()
+        [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${_pep_user}" ] && _pep_runner=(sudo -u "${_pep_user}" env HOME="$(getent passwd "${_pep_user}" | cut -d: -f6)" XDG_RUNTIME_DIR="/run/user/$(id -u "${_pep_user}")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "${_pep_user}")/bus")
+        if command -v pipx >/dev/null 2>&1; then
+            ${_pep_runner[@]+"${_pep_runner[@]}"} pipx install umu-launcher || ${_pep_runner[@]+"${_pep_runner[@]}"} pipx install --force umu-launcher || true
+        fi
+        [ -n "$(znh_app_worlds_proton_umu_cmd)" ] \
+            || ${_pep_runner[@]+"${_pep_runner[@]}"} python3 -m pip install --user --break-system-packages umu-launcher >/dev/null 2>&1 || true
+    fi
+    _pep_cmd="$(znh_app_worlds_proton_umu_cmd)"
+    [ -n "${_pep_cmd}" ] || { log_error "[app-worlds] umu-run was not installed (package + pipx + pip all failed). Install it manually: sudo dnf install umu-launcher"; return 1; }
+    znh_app_worlds_state_set proton installed true
+    log_success "[app-worlds] the Proton engine is ready (umu-run at ${_pep_cmd}). The first game run downloads the Steam Runtime + UMU-Proton (~1GB, once)."
+    return 0
+}
+
+znh_proton_prefixes_dir() {
+    printf '%s' "${SUDO_USER_HOME:-${HOME:-}}/.local/share/zypper-auto/proton-prefixes"
+    return 0
+}
+
+znh_proton_state_apps_set() {
+    # Args: <appid> <spec|''> — set/drop one proton app ("appid:exe;...").
+    local _pas_app="$1" _pas_spec="$2" _pas_cur _pas_new="" _pas_e
+    _pas_cur="$(znh_app_worlds_state_read proton apps)"
+    local IFS=';'
+    # shellcheck disable=SC2086
+    for _pas_e in ${_pas_cur}; do
+        [ -n "${_pas_e}" ] || continue
+        case "${_pas_e}" in "${_pas_app}":*) continue ;; esac
+        _pas_new="${_pas_new:+${_pas_new};}${_pas_e}"
+    done
+    unset IFS
+    [ -z "${_pas_spec}" ] || _pas_new="${_pas_new:+${_pas_new};}${_pas_app}:${_pas_spec}"
+    znh_app_worlds_state_set proton apps "${_pas_new}"
+    return 0
+}
+
+znh_proton_state_apps_count() {
+    printf '%s\n' "$(znh_app_worlds_state_read proton apps)" | awk -F';' 'NF>0 && $1!="" {n++} END {print n+0}'
+    return 0
+}
+
+znh_app_worlds_proton_install_app() {
+    # Args: <file> <dry> <yes> — v126.0: install a Windows game/program
+    # through PROTON (umu-run). Per-app prefix (the least-privilege wine
+    # pattern), the installer runs inside Proton as the DESKTOP USER on the
+    # HOST (umu pressure-vessel provides the container — verified design:
+    # umu is a host-side launcher, NOT a box app), the menu launcher is
+    # written with the per-app WINEPREFIX, and the app lands in the unified
+    # registry as world 'proton'. NO automatic VM fallback here (the engine
+    # choice already offered it; Proton IS the games path).
+    local _ppa_file="$1" _ppa_dry="$2" _ppa_yes="$3"
+    local _ppa_app _ppa_name _ppa_pfx _ppa_exe _ppa_launcher _ppa_user _ppa_runner
+    [ -f "${_ppa_file}" ] || { log_error "no such file: ${_ppa_file}"; return 1; }
+    _ppa_app="$(basename "${_ppa_file}" | sed 's/\.[Ee][Xx][Ee]$//; s/\.[Mm][Ss][Ii]$//' | tr ' ' '_' | tr -cd 'A-Za-z0-9_.-' | tr 'A-Z' 'a-z')"
+    _ppa_name="$(basename "${_ppa_file}" | sed 's/\.[Ee][Xx][Ee]$//; s/\.[Mm][Ss][Ii]$//')"
+    [ -n "${_ppa_app}" ] || { log_error "could not derive an app id from ${_ppa_file}"; return 1; }
+    echo ""
+    echo "App Worlds — Proton install [${_ppa_name}] (umu-run + UMU-Proton)"
+    echo "  Runs the installer through Proton (DXVK + VKD3D + esync + the protonfixes database) with a"
+    echo "  per-app prefix; the game lands in your menu. First run downloads the Steam Runtime +"
+    echo "  UMU-Proton (~1GB, once)."
+    if [ "${_ppa_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: ensure umu-run -> create the per-app prefix -> run the installer through Proton -> write the menu launcher -> registry."
+        return 0
+    fi
+    znh_consent sandbox-install PROTONINSTALL "${_ppa_yes}" \
+        "to install '${_ppa_name}' through Proton (umu-run) now" \
+        "Not confirmed (expected PROTONINSTALL); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive install requires --yes." || return 1
+    znh_app_worlds_ensure_engine_proton "${_ppa_yes}" || return 1
+    _ppa_pfx="$(znh_proton_prefixes_dir)/${_ppa_app}"
+    _ppa_exe="$(readlink -f "${_ppa_file}")"
+    _ppa_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _ppa_runner=()
+    [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null && [ -n "${_ppa_user}" ] \
+        && _ppa_runner=(sudo -u "${_ppa_user}" env HOME="$(getent passwd "${_ppa_user}" | cut -d: -f6)" XDG_RUNTIME_DIR="/run/user/$(id -u "${_ppa_user}")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "${_ppa_user}")/bus" DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}")
+    mkdir -p "$(znh_proton_prefixes_dir)" 2>/dev/null || true
+    # the exe must be reachable from the user's context (the home is shared)
+    log_info "[proton] running the installer through Proton (umu-run; the first run also downloads the runtime + Proton — this can take a while)..."
+    if ! ${_ppa_runner[@]+"${_ppa_runner[@]}"} env WINEPREFIX="${_ppa_pfx}" GAMEID=umu-default PROTON_VERB=waitforexitandrun "$(znh_app_worlds_proton_umu_cmd)" "${_ppa_exe}"; then
+        log_error "[proton] the installer run failed — see the umu/Proton output above (runtime download? installer error?)."
+        update_status "FAILED: proton install (${_ppa_app})"
+        return 1
+    fi
+    _ppa_launcher="$(znh_app_worlds_apps_dir)/${_ppa_app}.desktop"
+    cat >"${_ppa_launcher}" <<EOF
+[Desktop Entry]
+Type=Application
+Name=${_ppa_name}
+Exec=env WINEPREFIX=${_ppa_pfx} GAMEID=umu-default $(znh_app_worlds_proton_umu_cmd) ${_ppa_exe}
+Icon=waydroid
+Categories=X-AppWorlds;
+EOF
+    if [ -n "${_ppa_user}" ]; then chown "${_ppa_user}:${_ppa_user}" "${_ppa_launcher}" 2>/dev/null || true; fi
+    znh_proton_state_apps_set "${_ppa_app}" "$(basename "${_ppa_exe}")"
+    znh_app_worlds_state_set proton installed true
+    znh_app_registry_build
+    log_success "[proton] '${_ppa_name}' installed (prefix: ${_ppa_pfx}; launcher: ${_ppa_launcher}). Launch it from the KDE menu."
+    update_status "SUCCESS: proton install (${_ppa_app})"
+    return 0
+}
+
+znh_proton_run_app() {
+    # Args: <appid> — launch an installed proton app (its recorded exe).
+    local _ppr_app="$1" _ppr_exe _ppr_pfx
+    _ppr_exe="$(printf '%s' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | grep -m1 "^${_ppr_app}:" | cut -d: -f2-)"
+    [ -n "${_ppr_exe}" ] || { log_error "no proton app named '${_ppr_app}' (see: zypper-auto-helper --app-worlds proton list)"; return 1; }
+    # the recorded name is the installer FILE name; resolve it in the
+    # Downloads-style shared home when the absolute path is gone
+    _ppr_pfx="$(znh_proton_prefixes_dir)/${_ppr_app}"
+    znh_app_worlds_ensure_engine_proton 1 || return 1
+    znh_app_worlds_user_cmd
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env WINEPREFIX="${_ppr_pfx}" GAMEID=umu-default "$(znh_app_worlds_proton_umu_cmd)" "${_ppr_exe}"
+    return $?
+}
+
+znh_proton_remove_app() {
+    # Args: <appid> <dry> <yes> — remove the per-app prefix + launcher + row.
+    local _ppm_app="$1" _ppm_dry="$2" _ppm_yes="$3" _ppm_pfx _ppm_home
+    _ppm_pfx="$(znh_proton_prefixes_dir)/${_ppm_app}"
+    if [ ! -d "${_ppm_pfx}" ] && [ -z "$(printf '%s' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | grep -m1 "^${_ppm_app}:")" ]; then
+        log_error "no proton app named '${_ppm_app}' (see: zypper-auto-helper --app-worlds proton list)"
+        return 1
+    fi
+    echo ""
+    echo "App Worlds — Proton remove [${_ppm_app}]"
+    echo "  Removes: the per-app Proton prefix (all its files) + the menu launcher + the registry row."
+    echo "  Keeps: umu-run + the Proton runtime (other apps) and everything else."
+    if [ "${_ppm_dry}" -eq 1 ]; then
+        echo "[dry-run] Would remove: ${_ppm_pfx} + the launcher + the row."
+        return 0
+    fi
+    znh_consent destructive PROTONREMOVE "${_ppm_yes}" \
+        "to remove the Proton app '${_ppm_app}' (its prefix is deleted)" \
+        "Not confirmed (expected PROTONREMOVE); aborting." \
+        "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
+    rm -rf -- "${_ppm_pfx}" 2>/dev/null || true
+    rm -f -- "$(znh_app_worlds_apps_dir)/${_ppm_app}.desktop" 2>/dev/null || true
+    znh_proton_state_apps_set "${_ppm_app}" ""
+    znh_app_registry_build
+    log_success "[proton] '${_ppm_app}' removed (umu-run and the Proton runtime are untouched)."
+    return 0
+}
+
+znh_proton_list() {
+    printf '%s\n' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | grep -v '^$' | while IFS= read -r _ppl_row; do
+        [ -n "${_ppl_row}" ] || continue
+        printf '  %-40s %s\n' "${_ppl_row%%:*}" "proton prefix: $(znh_proton_prefixes_dir)/${_ppl_row%%:*}"
+    done
+    return 0
+}
+
+znh_proton_status() {
+    # Args: [json 0|1] — read-only proton world status.
+    local _pps_json="$1" _pps_n _pps_umu _pps_inst="false"
+    _pps_n="$(znh_proton_state_apps_count)"
+    _pps_umu="$(znh_app_worlds_proton_umu_cmd)"
+    [ -n "${_pps_umu}" ] && _pps_inst="true"
+    if [ "${_pps_json}" -eq 1 ]; then
+        printf '{"world":"proton","engine":"umu-run + Proton (Steam Linux Runtime)","installed":"%s","umu_run":"%s","apps":%s}\n' "${_pps_inst}" "$(__znh_distro_upgrade_json_escape "${_pps_umu}")" "${_pps_n}"
+    else
+        echo ""
+        echo "Proton world (umu-run — Windows games through Proton, no Steam)"
+        echo "  Engine   : ${_pps_inst}${_pps_umu:+ (umu-run at ${_pps_umu})}"
+        echo "  Apps     : ${_pps_n} (list: --app-worlds proton list)"
+        echo "  Install  : zypper-auto-helper app install <file.exe>  (asks: Wine, Proton or the real Windows VM)"
+    fi
+    return 0
+}
+
 znh_wine_or_windows_install() {
-    # Args: <file> <dry> <yes> — v124.0 (the user-s explicit ask): a Windows
-    # program (.exe/.msi) gets the WORLD CHOICE —
+    # Args: <file> <dry> <yes> — v124.0/v126.0: a Windows program
+    # (.exe/.msi) gets the ENGINE CHOICE —
     #   1) Wine (fast: the compatibility stack in a rootless container)
-    #   2) real Windows (WinPodX: guaranteed, provisions a KVM Windows VM)
+    #   2) Proton (games: umu-run — DXVK + VKD3D + esync + protonfixes)
+    #   3) real Windows (WinPodX: guaranteed, provisions a KVM Windows VM)
     # Interactive: ask. Non-interactive (--yes / no tty): Wine first (the
     # plan auto-pick), and znh_wine_install_app falls back to the VM on
     # failure — so the redirect is automatic either way.
@@ -73268,13 +73534,17 @@ znh_wine_or_windows_install() {
     if [ -t 0 ] && [ "${_zow_yes}" -ne 1 ] && [ "${ZNH_NON_INTERACTIVE:-0}" -ne 1 ]; then
         echo ""
         echo "A Windows program detected: $(basename "${_zow_file}")"
-        echo "  1) Wine world        FAST — runs through the Wine compatibility stack in a rootless container (no licensing, seconds to start; a compatibility risk for some apps)"
-        echo "  2) Real Windows VM   GUARANTEED — WinPodX: a full Windows in a KVM container (unattended install, native RemoteApp windows; ~7.5 GB, 5-10 min first time)"
+        echo "  1) Wine world        FAST — the Wine compatibility stack in a rootless container (no licensing, seconds to start; a compatibility risk for some apps)"
+        echo "  2) Proton            GAMES — umu-run: Proton + the Steam Linux Runtime with DXVK, VKD3D, esync"
+        echo "                        and the protonfixes game-fix database built in (no Steam needed; the first"
+        echo "                        run downloads the runtime + Proton, ~1GB once)"
+        echo "  3) Real Windows VM   GUARANTEED — WinPodX: a full Windows in a KVM container (unattended install, native RemoteApp windows; ~7.5 GB, 5-10 min first time)"
         echo ""
-        read -p "Which one? [1-Wine / 2-Windows VM / 3-cancel] > " -r _zow_choice
+        read -p "Which one? [1-Wine / 2-Proton / 3-Windows VM / 4-cancel] > " -r _zow_choice
         case "${_zow_choice}" in
             1|w|wine|Wine) : ;;
-            2|v|vm|windows|Windows) znh_app_worlds_windows_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
+            2|p|proton|Proton) znh_app_worlds_proton_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
+            3|v|vm|windows|Windows) znh_app_worlds_windows_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
             *) echo "Cancelled. Nothing was changed."; return 1 ;;
         esac
     else
@@ -73288,10 +73558,12 @@ znh_wine_or_windows_install() {
         if [ "${_zow_yes}" -ne 1 ] && [ -n "$(znh_gui_tool)" ]; then
             _zow_choice="$(znh_gui_pick "A Windows program: $(basename "${_zow_file}") — which engine?" \
                 "wine" "Wine world — fast (the compatibility stack in a container; seconds to start)" \
+                "proton" "Proton — for games (umu-run: DXVK + VKD3D + esync + game fixes; no Steam; first run downloads ~1GB)" \
                 "windows" "Real Windows VM — guaranteed (WinPodX; native windows; big first-time setup)" \
                 "cancel" "Cancel — install nothing")" || true
             case "${_zow_choice}" in
                 wine) : ;;
+                proton) znh_app_worlds_proton_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
                 windows) znh_app_worlds_windows_install_app "${_zow_file}" "${_zow_dry}" "${_zow_yes}"; return $? ;;
                 *) log_info "[wine] engine choice cancelled — nothing was changed."; return 1 ;;
             esac
@@ -76770,6 +77042,13 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" \
     echo "                          installs also tag exported launchers with the X-AppWorlds"
     echo "                          menu category + Electron StartupWMClass (P10)."
     echo "  --app-worlds wine [status|install <file.exe>|list|run <id>|remove <id>]"
+    echo "  --app-worlds proton [status|install <file.exe>|list|run <id>|remove <id>]"
+    echo "                          v126.0: the PROTON engine — Windows games through Proton"
+    echo "                          (umu-run: DXVK + VKD3D + esync + the protonfixes game-fix"
+    echo "                          database; no Steam; the Steam Linux Runtime + UMU-Proton"
+    echo "                          download lazily on the first app run, ~1GB once). Per-app"
+    echo "                          prefixes; the engine choice (Wine / Proton / the real"
+    echo "                          Windows VM) appears whenever a .exe/.msi is installed."
     echo "                          v124.0 THE WINE WORLD (the fast counterpart to the Windows VM):"
     echo "                          .exe/.msi apps run through the Wine compatibility stack in a"
     echo "                          ROOTLESS distrobox (no licensing, seconds to start). Per-app"
@@ -82307,7 +82586,8 @@ complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --my-tools' -f -a
 ${MT_FISH_EDITIONS_BLOCK}
 
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows wine proton check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from proton' -f -a "status install run remove list --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from elevation' -f -a "status enable disable"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup reprovision list run desktop remove pod doctor --edition --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows; and __fish_seen_subcommand_from --edition' -f -a "tiny11 11 ltsc11 tiny10"
