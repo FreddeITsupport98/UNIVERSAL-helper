@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.1"
+ZNH_VERSION="126.2"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -72964,23 +72964,51 @@ znh_wine_state_apps_count() {
     return 0
 }
 
+znh_wine_mono_gecko_ensure() {
+    # Args: none — v126.2 (the user-s ask): install Wine MONO (the .NET
+    # runtime Wine uses for .NET apps) + Wine GECKO (the embedded MSHTML
+    # engine for apps with embedded web views) into the engine box so EVERY
+    # prefix gets them system-wide (/usr/share/wine/mono + gecko) — without
+    # them, wineboot pops a per-prefix download dialog (or silently skips
+    # them headless) and .NET/webview apps misbehave. Idempotent (a quick
+    # dir check first — installed = instant no-op), best-effort + logged
+    # (their absence never blocks an app install; the runtime is optional).
+    # NO apostrophes inside the single-quoted in-box script (the sh-c lint).
+    local _zmg_box
+    _zmg_box="$(znh_wine_box_current)"
+    znh_app_worlds_user_cmd
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 distrobox enter "${_zmg_box}" -- sh -lc 'test -d /usr/share/wine/mono && test -d /usr/share/wine/gecko' 2>/dev/null; then
+        return 0
+    fi
+    log_info "[wine] installing Wine Mono (.NET) + Wine Gecko (MSHTML) into the engine box (one time; ~100MB)..."
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 600 distrobox enter "${_zmg_box}" -- sh -lc 'sudo pacman -Sy --needed --noconfirm wine-mono wine-gecko >/dev/null 2>&1; test -d /usr/share/wine/mono && test -d /usr/share/wine/gecko'; then
+        log_success "[wine] Wine Mono + Gecko installed in the engine box — every prefix gets them (no per-prefix download prompts)."
+    else
+        log_warn "[wine] wine-mono/wine-gecko could not be installed (repo? network?) — .NET/webview apps may prompt per prefix. Non-fatal."
+    fi
+    return 0
+}
+
 znh_app_worlds_ensure_engine_wine() {
     # Args: <yes> — v124.0: provision the WINE world engine — a dedicated
     # rootless distrobox (freshest Wine + winetricks + the Vulkan userspace
     # so DXVK-class graphics work later) as the desktop user. ONE
     # ENGINEINSTALL confirm (remembered, idempotent — the v115 pattern).
+    # v126.2: the engine also carries Wine Mono + Gecko (see the ensure).
     local _znw_yes="$1" _znw_box _znw_image _znw_rc
     _znw_box="$(znh_wine_box_current)"
     _znw_image="${ZNH_APP_WORLDS_WINE_IMAGE}"
     if znh_app_worlds_fixture_mode; then
-        log_info "[app-worlds][fixture] would provision the Wine box '${_znw_box}' from ${_znw_image} (wine + winetricks + Vulkan)."
+        log_info "[app-worlds][fixture] would provision the Wine box '${_znw_box}' from ${_znw_image} (wine + winetricks + Vulkan + Mono + Gecko)."
         znh_app_worlds_state_set wine installed true
         return 0
     fi
     znh_app_worlds_user_cmd
-    # Fast path: the box exists AND wine answers inside it.
+    # Fast path: the box exists AND wine answers inside it (mono/gecko ride
+    # along — the ensure is an instant no-op when they are present).
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_znw_box}" 2>/dev/null \
        && ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1' 2>/dev/null; then
+        znh_wine_mono_gecko_ensure
         znh_app_worlds_state_set wine installed true
         znh_app_worlds_state_set wine box "${_znw_box}"
         return 0
@@ -73030,10 +73058,11 @@ znh_app_worlds_ensure_engine_wine() {
         log_error "[wine] the in-box engine install failed — inspect: distrobox enter ${_znw_box} -- pacman -S wine"
         return 1
     fi
+    znh_wine_mono_gecko_ensure
     znh_app_worlds_state_set wine installed true
     znh_app_worlds_state_set wine box "${_znw_box}"
     znh_app_worlds_state_set wine image "${_znw_image}"
-    log_success "[wine] the engine is ready (box '${_znw_box}'; wine answers inside it)."
+    log_success "[wine] the engine is ready (box '${_znw_box}'; wine + Mono + Gecko answer inside it)."
     return 0
 }
 
