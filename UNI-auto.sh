@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.30"
+ZNH_VERSION="126.32"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -36943,7 +36943,7 @@ generate_dashboard() {
             // This button has its own metadata-aware handler; delegation must not reopen it.
             btn._znh_bound = true;
             // Match the API allowlist: only these App Worlds actions are read-only / picker-entry (not destructive).
-            conf.danger = conf.action !== 'app-worlds-linux-boxes' && conf.action !== 'app-worlds-macos-check' && conf.action !== 'app-install-pick';
+            conf.danger = conf.action !== 'app-worlds-linux-boxes' && conf.action !== 'app-worlds-macos-check' && conf.action !== 'app-install-pick' && conf.action !== 'app-worlds-wine-update';
             btn.addEventListener('click', function(ev) {
                 try { if (ev) { ev.preventDefault(); ev.stopPropagation(); } } catch (eStop) {}
                 try { if (ev) addRipple(btn, ev.clientX, ev.clientY); } catch (eR) {}
@@ -37068,6 +37068,17 @@ generate_dashboard() {
             danger: false,
             interactive: false
         });
+        // v126.31 (the user's ask): the wine ENGINE update — Arch rolling
+        // inside the box (wine-staging itself + winetricks + Vulkan + Mono/
+        // Gecko). Detected by the daily check-all; applied here or via CLI.
+        awBind('[data-qa="app-worlds-wine-update"]', {
+            action: 'app-worlds-wine-update',
+            title: 'App Worlds: Update the Wine engine box',
+            desc: 'A plain Arch rolling upgrade inside the engine box — wine-staging itself, winetricks, the Vulkan userspace, Mono/Gecko and every other package update to current. Your wine apps and their prefixes are untouched; a running app keeps its old binary until you restart it. WINEUPDATE confirmation.',
+            copy_cmd: 'sudo zypper-auto-helper --app-worlds wine update --yes',
+            danger: false,
+            interactive: false
+        });
         // v126.11 (the user-s ask: win gets its own section): the
         // Windows-programs surface (engine state + per-app Run/Remove + the
         // Install-a-program button) now renders into its OWN drawer — see
@@ -37090,9 +37101,19 @@ generate_dashboard() {
         html.push('<div style="font-weight:900; color:var(--text);">Wine — the fast engine (rootless distrobox; per-app private prefixes)</div>');
         if (w.wine_installed) {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">engine ready • box ' + _znhAppWorldsEscape(w.wine_box || 'appworlds-wine') + ' • ' + String(w.wine_apps || 0) + ' wine app(s) • shared D: drive: ' + _znhAppWorldsEscape(w.drive || '~/Wine') + (w.drive_present ? ' (present — in the Dolphin sidebar)' : ' (created on the next install)') + '</div>');
+            // v126.31 (the user's ask): the ENGINE UPDATE marker — the daily
+            // check-all records the upgradable-package count in the box
+            // (wine-staging itself rides Arch rolling).
+            var _wbup = parseInt(String(w.box_updates || '0'), 10) || 0;
+            if (_wbup > 0) {
+                html.push('<div style="margin-top:4px; font-size:0.86rem; color:var(--muted); font-weight:800;">• <span style="color: rgba(250,204,21,0.95); font-weight:900;">' + _wbup + ' ENGINE PACKAGE UPDATE(S) AVAILABLE</span> (wine-staging + everything inside the box — the Update engine button applies them).</div>');
+            }
         } else {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not provisioned yet — the next .exe install (engine choice: Wine) OR a Run click rebuilds the box automatically (arch-linux + wine + winetricks + Vulkan + Mono + Gecko). Your installed apps live in per-app prefixes outside the box — they are never lost with it.</div>');
         }
+        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
+        html.push('<button class="pill" type="button" data-qa="app-worlds-wine-update" title="Update EVERY package inside the engine box (Arch rolling: wine-staging, winetricks, the Vulkan userspace, Mono/Gecko). WINEUPDATE confirmation.">Update engine</button>');
+        html.push('</div>');
         html.push('</div>');
         // --- the Proton engine card ---
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
@@ -62658,6 +62679,9 @@ znh_app_worlds_winprog_probe() {
     # Proton engine: umu-run answering is the whole truth (a file check).
     ZNH_AW_WINPROG_UMU="$(znh_app_worlds_proton_umu_cmd)"
     [ -n "${ZNH_AW_WINPROG_UMU}" ] && ZNH_AW_WINPROG_PROTON_INSTALLED=1
+    # v126.31: the engine box upgradable-package count (recorded by the
+    # daily check-all; '' = box missing/not yet probed).
+    ZNH_AW_WINPROG_BOX_UPDATES="$(znh_app_worlds_state_read wine box_updates)"
     return 0
 }
 
@@ -62728,13 +62752,14 @@ znh_app_worlds_status_json() {
     # drawer (fed by the fast winprog probe; the real-Windows VM keeps its
     # own /api/app-worlds/windows endpoint + drawer).
     local _awsj_winprog
-    _awsj_winprog="$(printf '{"wine_installed":%s,"wine_box":"%s","wine_apps":%s,"wine_apps_list":"%s","drive":"%s","drive_present":%s,"proton_installed":%s,"umu_run":"%s","proton_apps":%s,"proton_apps_list":"%s"}' \
+    _awsj_winprog="$(printf '{"wine_installed":%s,"wine_box":"%s","wine_apps":%s,"wine_apps_list":"%s","drive":"%s","drive_present":%s,"box_updates":"%s","proton_installed":%s,"umu_run":"%s","proton_apps":%s,"proton_apps_list":"%s"}' \
         "$([ "${ZNH_AW_WINPROG_WINE_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "$(znh_wine_box_current)")" \
         "${ZNH_AW_WINPROG_WINE_APPS:-0}" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_WINE_APPS_LIST:-}")" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_DRIVE:-}")" \
         "$([ "${ZNH_AW_WINPROG_DRIVE_PRESENT:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_BOX_UPDATES:-}")" \
         "$([ "${ZNH_AW_WINPROG_PROTON_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_UMU:-}")" \
         "${ZNH_AW_WINPROG_PROTON_APPS:-0}" \
@@ -65766,6 +65791,13 @@ znh_app_worlds_check_all() {
     #    (the timer never passes it).
     _awca_linux_n="$(znh_app_worlds_linux_upgradable_count)"
     [ -n "${_awca_linux_n}" ] || _awca_linux_n=""
+    # 3c) v126.31 (the user's ask): the WINE engine box — the upgradable
+    #     package count (wine-staging itself rides Arch rolling; the apply
+    #     verb is --app-worlds wine update). Best-effort; empty when the
+    #     box is missing. Recorded for the Windows-programs drawer marker.
+    local _awca_wine_n
+    _awca_wine_n="$(znh_wine_engine_updates_count)"
+    [ -n "${_awca_wine_n}" ] && znh_app_worlds_state_set wine box_updates "${_awca_wine_n}" 2>/dev/null || true
     _awca_wd_rc="skipped"
     if [ "${2:-0}" -eq 1 ]; then
         _awca_wd_cmd="$(znh_app_worlds_waydroid_cmd)"
@@ -65823,7 +65855,7 @@ znh_app_worlds_check_all() {
     znh_app_export >"${_awca_snap_dir}/app-manifest-$(date +%Y%m%d).json" 2>/dev/null || true
     ls -1t "${_awca_snap_dir}"/app-manifest-*.json 2>/dev/null | tail -n +8 | xargs -r rm -f 2>/dev/null || true
     # 5) Dedup'd notification: fire only when the update SIGNATURE changes.
-    _awca_sig="fp:${_awca_ids};macos:${_awca_mac_upd};linux:${_awca_linux_n}"
+    _awca_sig="fp:${_awca_ids};macos:${_awca_mac_upd};linux:${_awca_linux_n};wine:${_awca_wine_n}"
     _awca_old=""
     [ -r "${ZNH_APP_WORLDS_NOTIFY_STATE}" ] && _awca_old="$(head -n1 "${ZNH_APP_WORLDS_NOTIFY_STATE}" 2>/dev/null || true)"
     if [ "${_awca_sig}" != "${_awca_old}" ]; then
@@ -65833,7 +65865,7 @@ znh_app_worlds_check_all() {
         [ "${_awca_mac_upd}" = "true" ] && _awca_total="$((_awca_total + 1))"
         if [ "${_awca_total}" -gt 0 ] 2>/dev/null; then
             znh_app_worlds_notify "App Worlds: ${_awca_total} app update(s) available" \
-                "Flatpak apps with updates: ${_awca_n}${_awca_mac_upd:+; a newer Darling nightly}. Apply with: sudo zypper-auto-helper --app-worlds flatpak update all" "normal"
+                "Flatpak apps with updates: ${_awca_n}${_awca_mac_upd:+; a newer Darling nightly}${_awca_wine_n:+; ${_awca_wine_n} wine engine package update(s)}. Apply flatpak with: --app-worlds flatpak update all; wine engine with: --app-worlds wine update" "normal"
         fi
     fi
     # 6) Output.
@@ -65852,6 +65884,14 @@ znh_app_worlds_check_all() {
             echo "  Linux   : ${_awca_linux_n} package(s) upgradable inside the box (apply: --app-worlds linux update)"
         else
             echo "  Linux   : not probed (no box yet)"
+        fi
+        # v126.32 (live-caught: this block was nested inside the linux
+        # if-branch, so the Wine line never printed when the linux box was
+        # absent — its own probe, its own line, always).
+        if [ -n "${_awca_wine_n}" ]; then
+            echo "  Wine    : ${_awca_wine_n} package(s) upgradable in the ENGINE box — wine-staging itself rides Arch rolling (apply: --app-worlds wine update)"
+        else
+            echo "  Wine    : not probed (no engine box)"
         fi
         echo "  Android : waydroid upgrade ${_awca_wd_rc} (opt-in apply: --app-worlds check --all --apply-waydroid)"
         echo "  Registry refreshed: ${ZNH_APP_REGISTRY_FILE}"
@@ -66057,6 +66097,12 @@ run_app_worlds_only() {
             # v126.26: the Wine system tools (the menu launchers exec this).
             [ -n "${_aw_target}" ] || { log_error "wine tool needs a name: --app-worlds wine tool <explorer|taskmgr|notepad|cmd|regedit|control|winecfg|uninstaller>"; return 1; }
             znh_wine_run_tool "${_aw_target}"
+            return $?
+            ;;
+        wine:update)
+            # v126.31 (the user's ask): update EVERY package inside the
+            # engine box (wine-staging itself rides Arch rolling).
+            znh_wine_engine_update "${_aw_dry}" "${_aw_yes}"
             return $?
             ;;
         proton:status)
@@ -73532,6 +73578,66 @@ znh_app_worlds_ensure_engine_wine() {
     log_success "[wine] the engine is ready (box '${_znw_box}'; wine + Mono + Gecko answer inside it)."
     znh_notify_desktop "Wine engine ready" \
         "The Wine engine box is rebuilt — your wine apps work again. The Wine system tools are in your menu." normal >/dev/null 2>&1 || true
+    return 0
+}
+
+znh_wine_engine_updates_count() {
+    # Prints the count of upgradable packages in the wine engine box (''
+    # when the box is missing/unprobeable — never faked, never fatal).
+    # v126.31 (the user's ask): the engine has an UPDATE story at last — the
+    # box is Arch rolling, so wine-staging itself and everything inside
+    # updates with a plain pacman -Syu (the 'wine update' verb). This count
+    # feeds the daily check-all notification + the Windows-programs drawer
+    # marker. The -Sy db refresh is part of the probe (a stale db would
+    # report nothing — the v126.30 lesson).
+    local _zweu_box
+    if znh_app_worlds_fixture_mode; then
+        printf '%s' ''
+        return 0
+    fi
+    _zweu_box="$(znh_wine_box_current)"
+    znh_app_worlds_user_cmd
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "${_zweu_box}" 2>/dev/null; then
+        printf '%s' ''
+        return 0
+    fi
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 240 distrobox enter "${_zweu_box}" -- sh -lc 'sudo -n pacman -Sy >/dev/null 2>&1 || true; pacman -Qu 2>/dev/null | grep -c .' 2>/dev/null || true
+    return 0
+}
+
+znh_wine_engine_update() {
+    # Args: <dry> <yes> — v126.31: update EVERYTHING inside the wine engine
+    # box (wine-staging itself, winetricks, the Vulkan userspace, Mono/
+    # Gecko — Arch rolling) with one WINEUPDATE confirm. The apps and their
+    # prefixes are untouched; a running app keeps its old binary until
+    # restart (Linux inode semantics — safe).
+    local _zweup_dry="$1" _zweup_yes="$2" _zweup_box
+    _zweup_box="$(znh_wine_box_current)"
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would update the wine engine box (pacman -Syu)."
+        return 0
+    fi
+    echo ""
+    echo "Wine engine — update [${_zweup_box}] (Arch rolling: wine-staging, winetricks, Vulkan, Mono/Gecko)"
+    if [ "${_zweup_dry}" -eq 1 ]; then
+        echo "[dry-run] Would: pacman -Syu inside the box (every package), then re-ensure Mono/Gecko."
+        return 0
+    fi
+    znh_consent sandbox-provision WINEUPDATE "${_zweup_yes}" \
+        "to update every package inside the wine engine box (wine-staging + winetricks + Vulkan + Mono/Gecko)" \
+        "Not confirmed (expected WINEUPDATE); aborting. Nothing was changed." \
+        "FAILCHECK (no silent defaults): non-interactive engine update requires --yes." || return 1
+    znh_app_worlds_user_cmd
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 1200 distrobox enter "${_zweup_box}" -- sh -lc 'pgrep -x pacman >/dev/null 2>&1 || sudo -n rm -f /var/lib/pacman/db.lck 2>/dev/null || true; sudo -n pacman -Syu --noconfirm >/tmp/znh-pac-up-$$-val.log 2>&1 || { tail -n 5 /tmp/znh-pac-up-$$-val.log; exit 1; }'; then
+        log_error "[wine] the engine box update failed — inspect: distrobox enter ${_zweup_box} -- sudo pacman -Syu"
+        return 1
+    fi
+    znh_wine_mono_gecko_ensure
+    znh_app_worlds_state_set wine box_updates 0
+    znh_notify_desktop "Wine engine updated" \
+        "Every package in the engine box is now current (wine-staging + winetricks + Vulkan + Mono/Gecko)." normal >/dev/null 2>&1 || true
+    log_success "[wine] the engine box is updated (pacman -Syu + the Mono/Gecko ensure)."
+    update_status "SUCCESS: wine engine update"
     return 0
 }
 
@@ -83550,7 +83656,7 @@ ${MT_FISH_EDITIONS_BLOCK}
 
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows wine proton check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from wine' -f -a "status install run remove list tool explorer taskmgr notepad cmd regedit control winecfg uninstaller --dry-run --yes --json --detach"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from wine' -f -a "status install update run remove list tool explorer taskmgr notepad cmd regedit control winecfg uninstaller --dry-run --yes --json --detach"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from proton' -f -a "status install run remove list --dry-run --yes --json --detach"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from elevation' -f -a "status enable disable"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup reprovision list run desktop remove pod doctor --edition --dry-run --yes --json"
@@ -92860,6 +92966,16 @@ def _quick_action_table() -> dict:
             "phrase": "FLATPAKINSTALL",
             "explain": "Run 'flatpak update' for every installed app (system-wide; Flathub). The unified registry refreshes automatically afterwards.",
             "warning": "This updates every Flatpak app on the system. Individual apps can be updated per-row in the All Apps drawer.",
+        },
+        # v126.31 (the user's ask): the wine ENGINE update — Arch rolling
+        # inside the box; detected by the daily check-all (the drawer badge).
+        "app-worlds-wine-update": {
+            "title": "App Worlds: Update the Wine engine box",
+            "cmd": [HELPER_BIN, "--app-worlds", "wine", "update", "--yes"],
+            "timeout_s": 30 * 60,
+            "needs_confirm": True,
+            "phrase": "WINEUPDATE",
+            "explain": "A plain Arch rolling upgrade inside the wine engine box: wine-staging itself, winetricks, the Vulkan userspace, Wine Mono + Gecko and every other package update to current. The wine apps and their per-app prefixes are untouched; a running app keeps its old binary until it is restarted. WINEUPDATE confirmation.",
         },
         "app-worlds-linux-boxes": {
             "title": "App Worlds: list distroboxes (read-only)",
