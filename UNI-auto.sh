@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.14"
+ZNH_VERSION="126.15"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -70883,6 +70883,21 @@ run_app_command() {
                     # PM remove verb; the exported launcher prunes itself
                     # via the dispatcher's remove-verb guard.
                     znh_app_worlds_bridge_remove_app "${_ap_id}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
+                    ;;
+                wine)
+                    # v126.15 (the user's live catch: the WebUI Remove click
+                    # ran the whole WINEREMOVE confirm flow and then died as
+                    # "Unknown world 'wine' in the registry" — the unified
+                    # remove router was never taught the wine world (v124.0
+                    # shipped it in the --app-worlds dispatcher only; the
+                    # registry + the WebUI rows existed since v125.7).
+                    znh_wine_remove_app "${_ap_id}" "${_ap_dry}" "${_ap_yes}"
+                    return $?
+                    ;;
+                proton)
+                    # v126.15: the same live catch for the proton world.
+                    znh_proton_remove_app "${_ap_id}" "${_ap_dry}" "${_ap_yes}"
                     return $?
                     ;;
                 *)
