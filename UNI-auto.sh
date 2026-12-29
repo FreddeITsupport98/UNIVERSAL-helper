@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.36"
+ZNH_VERSION="126.38"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73983,11 +73983,25 @@ znh_wine_install_app() {
     # (the wine-data tree; the sanitized copy is what wine, the launcher and
     # the recipe reference — so re-runs work too). cp sees the unicode path
     # fine; only wine is affected.
-    local _zwi_stage_dir="$(znh_wine_data_dir)/.stage" _zwi_stage "_zwi_base"
+    # v126.37 (the REAL fix for "Error launching installer", caught after
+    # the user's live retries): the staged installer now lives INSIDE the
+    # prefix's drive_c (<pfx>/drive_c/znh-stage/) and runs on a REAL DOS
+    # PATH (C:\\znh-stage\\...) with the working directory ON a DOS drive.
+    # Root cause: wine-staging did NOT fix the fatal SHGetFileInfoW — an
+    # NSIS bootstrapper resolves its OWN icon via SHGetFileInfoW, and wine
+    # cannot build a shell pidl for a \\??\\unix staging path, so the pidl
+    # comes back null and the bootstrapper aborts ("Error launching
+    # installer") — the earlier staging test survived only because the
+    # light-load run happened to tolerate the null; the user's loaded runs
+    # died reproducibly. A DOS path gives the shell namespace a C:\\ form it
+    # can resolve. The ASCII sanitization + the fallback name + the chown-
+    # back stay (the drive_c path is ASCII by construction).
+    local _zwi_stage_dir="${_zwi_pfx}/drive_c/znh-stage" _zwi_stage "_zwi_base" _zwi_winpath
     mkdir -p "${_zwi_stage_dir}" 2>/dev/null || true
     _zwi_base="$(basename "${_zwi_file}" | LC_ALL=C tr -cd 'A-Za-z0-9._-')"
     [ -n "${_zwi_base}" ] || _zwi_base="installer.exe"
     _zwi_stage="${_zwi_stage_dir}/${_zwi_app}__${_zwi_base}"
+    _zwi_winpath="$(printf 'C:\\znh-stage\\%s' "${_zwi_app}__${_zwi_base}")"
     if ! cp -- "$(readlink -f "${_zwi_file}")" "${_zwi_stage}" 2>/dev/null; then
         log_error "[wine] could not stage the installer to the ASCII-safe path ${_zwi_stage}."
         return 1
@@ -73999,10 +74013,18 @@ znh_wine_install_app() {
     if [ "${EUID:-$(id -u)}" -eq 0 ]; then
         local _zwi_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
         if [ -n "${_zwi_user}" ]; then
-            chown "${_zwi_user}:${_zwi_user}" "${_zwi_stage}" 2>/dev/null || true
+            # v126.38 (live-caught on the first v126.37 run: the staged
+            # installer never started — 'cd: .../drive_c/znh-stage:
+            # Permission denied'): a root-context mkdir under umask 077
+            # leaves the stage DIR root-owned 0700, the desktop-user cd/
+            # wine cannot enter it, and the install dies before the first
+            # installer byte. The chown must cover the WHOLE stage dir
+            # (recursive), not just the file — the v126.6 lesson extended
+            # to the new drive_c staging.
+            chown -R "${_zwi_user}:${_zwi_user}" "${_zwi_stage_dir}" 2>/dev/null || true
         fi
     fi
-    log_info "[wine] installer staged to the ASCII-safe path: ${_zwi_stage}"
+    log_info "[wine] installer staged inside the prefix (drive_c/znh-stage — a real DOS path for the installer): ${_zwi_stage}"
     # v126.7: the installer run gets the full DESKTOP env (DISPLAY etc — the
     # v124 prefix-setup pattern) so GUI installers can actually show.
     local _zwi_duser="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
@@ -74045,10 +74067,13 @@ znh_wine_install_app() {
     # parallel installs of the same app).
     local _zwi_runlog="/tmp/znh-wine-installer-run-${_zwi_app}-$$.log"
     set +e
+    # v126.37: the run uses the DOS path + the CWD on a DOS drive — wine
+    # reports the CWD to the installer as C:\\znh-stage, so bootstrapper
+    # children spawned from the working directory also resolve.
     if [ "${_zwi_kind}" = "msi" ]; then
-        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine msiexec /i "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- sh -lc "cd \"${_zwi_stage_dir}\" && env WINEPREFIX=\"${_zwi_pfx}\" WINEARCH=win64 DISPLAY=\"${DISPLAY:-:0}\" XDG_RUNTIME_DIR=\"/run/user/${_zwi_duid}\" wine msiexec /i \"${_zwi_winpath}\"" 2>&1 | tee "${_zwi_runlog}"
     else
-        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- sh -lc "cd \"${_zwi_stage_dir}\" && env WINEPREFIX=\"${_zwi_pfx}\" WINEARCH=win64 DISPLAY=\"${DISPLAY:-:0}\" XDG_RUNTIME_DIR=\"/run/user/${_zwi_duid}\" wine \"${_zwi_winpath}\"" 2>&1 | tee "${_zwi_runlog}"
     fi
     _zwi_rc=${PIPESTATUS[0]}
     set -e
@@ -74075,9 +74100,9 @@ znh_wine_install_app() {
             echo "[wine] retrying the installer on wine-staging — the window is opening again on your desktop."
             set +e
             if [ "${_zwi_kind}" = "msi" ]; then
-                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine msiexec /i "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- sh -lc "cd \"${_zwi_stage_dir}\" && env WINEPREFIX=\"${_zwi_pfx}\" WINEARCH=win64 DISPLAY=\"${DISPLAY:-:0}\" XDG_RUNTIME_DIR=\"/run/user/${_zwi_duid}\" wine msiexec /i \"${_zwi_winpath}\"" 2>&1 | tee "${_zwi_runlog}"
             else
-                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- sh -lc "cd \"${_zwi_stage_dir}\" && env WINEPREFIX=\"${_zwi_pfx}\" WINEARCH=win64 DISPLAY=\"${DISPLAY:-:0}\" XDG_RUNTIME_DIR=\"/run/user/${_zwi_duid}\" wine \"${_zwi_winpath}\"" 2>&1 | tee "${_zwi_runlog}"
             fi
             _zwi_rc=${PIPESTATUS[0]}
             set -e
