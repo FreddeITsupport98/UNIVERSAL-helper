@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.34"
+ZNH_VERSION="126.35"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -74021,7 +74021,17 @@ znh_wine_install_app() {
     # old 15-minute cap killed slow click-throughs mid-install; the new cap
     # is 2 hours (the WebUI job ceiling — a CLI run from a terminal is
     # bounded by nothing but this line).
-    echo "[wine] the installer window is opening on your desktop — click through it; this flow waits for you (up to 2 hours)."
+    # v126.35 (the user's ask): use Windows' OWN installer machinery —
+    # .msi files (OLE compound magic) go through MSIEXEC, the Microsoft
+    # Installer service (the same engine Add/Remove Programs is built on);
+    # a bare 'wine file.msi' cannot run an OLE document at all. .exe keeps
+    # the direct run. The KIND also drives the retry line below.
+    local _zwi_magic _zwi_kind="exe"
+    _zwi_magic="$(head -c 8 "${_zwi_stage}" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    case "${_zwi_magic}" in d0cf11e0a1b11ae1) _zwi_kind="msi" ;; esac
+    local _zwi_note=""
+    [ "${_zwi_kind}" = "msi" ] && _zwi_note=" (MSI: Windows own installer service, msiexec — the Add/Remove-Programs engine; manage it later from the Wine — Programs Uninstaller menu entry.)"
+    echo "[wine] the installer window is opening on your desktop — click through it; this flow waits for you (up to 2 hours).${_zwi_note}"
     znh_notify_desktop "Windows installer (Wine)" \
         "The installer window is opening on your desktop — click through it; the flow waits until you finish (up to 2 hours)." normal >/dev/null 2>&1 || true
     # v126.23: the run is tee'd (the live output stays visible on the
@@ -74035,7 +74045,11 @@ znh_wine_install_app() {
     # parallel installs of the same app).
     local _zwi_runlog="/tmp/znh-wine-installer-run-${_zwi_app}-$$.log"
     set +e
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+    if [ "${_zwi_kind}" = "msi" ]; then
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine msiexec /i "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+    else
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+    fi
     _zwi_rc=${PIPESTATUS[0]}
     set -e
     # v126.23 (the user's approved option, live-proven): the LADDER rung —
@@ -74060,7 +74074,11 @@ znh_wine_install_app() {
         if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- sh -lc 'yes | sudo -n pacman -Sy --needed wine-staging >/tmp/znh-staging-swap-$$.log 2>&1; pacman -Q wine-staging >/dev/null 2>&1'; then
             echo "[wine] retrying the installer on wine-staging — the window is opening again on your desktop."
             set +e
-            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+            if [ "${_zwi_kind}" = "msi" ]; then
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine msiexec /i "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+            else
+                ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+            fi
             _zwi_rc=${PIPESTATUS[0]}
             set -e
         else
@@ -74496,11 +74514,25 @@ znh_app_worlds_proton_install_app() {
     # the wine world — no silent switches ever; the installer GUI opens on
     # the desktop and the run waits for the click-through (no timeout here
     # at all: a terminal run is bounded only by the user).
-    echo "[proton] the installer window is opening on your desktop — click through it; this run waits for you (and the first run also downloads the runtime + Proton)."
+    # v126.35 (the user's ask): MSI goes through MSIEXEC — Windows' own
+    # installer service (the Add/Remove-Programs engine) — the same fix as
+    # the wine world; umu-run resolves msiexec inside the Proton prefix.
+    local _ppa_magic _ppa_kind="exe"
+    _ppa_magic="$(head -c 8 "${_ppa_exe}" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    case "${_ppa_magic}" in d0cf11e0a1b11ae1) _ppa_kind="msi" ;; esac
+    local _ppa_note=""
+    [ "${_ppa_kind}" = "msi" ] && _ppa_note=" (MSI: msiexec — Windows own installer service.)"
+    echo "[proton] the installer window is opening on your desktop — click through it; this run waits for you (and the first run also downloads the runtime + Proton).${_ppa_note}"
     znh_notify_desktop "Windows installer (Proton)" \
         "The installer window is opening on your desktop — click through it; the run waits until you finish (the first run also downloads the Steam Runtime + Proton)." normal >/dev/null 2>&1 || true
     log_info "[proton] running the installer through Proton (umu-run; the first run also downloads the runtime + Proton — this can take a while)..."
-    if ! ${_ppa_runner[@]+"${_ppa_runner[@]}"} env WINEPREFIX="${_ppa_pfx}" GAMEID=umu-default PROTON_VERB=waitforexitandrun "$(znh_app_worlds_proton_umu_cmd)" "${_ppa_exe}"; then
+    if [ "${_ppa_kind}" = "msi" ]; then
+        if ! ${_ppa_runner[@]+"${_ppa_runner[@]}"} env WINEPREFIX="${_ppa_pfx}" GAMEID=umu-default PROTON_VERB=waitforexitandrun "$(znh_app_worlds_proton_umu_cmd)" msiexec /i "${_ppa_exe}"; then
+            log_error "[proton] the MSI installer run failed (msiexec; runtime download? installer error?) — see the umu/Proton output above."
+            update_status "FAILED: proton install (${_ppa_app})"
+            return 1
+        fi
+    elif ! ${_ppa_runner[@]+"${_ppa_runner[@]}"} env WINEPREFIX="${_ppa_pfx}" GAMEID=umu-default PROTON_VERB=waitforexitandrun "$(znh_app_worlds_proton_umu_cmd)" "${_ppa_exe}"; then
         log_error "[proton] the installer run failed — see the umu/Proton output above (runtime download? installer error?)."
         update_status "FAILED: proton install (${_ppa_app})"
         return 1
