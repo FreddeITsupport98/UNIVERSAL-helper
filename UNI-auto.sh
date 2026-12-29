@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.38"
+ZNH_VERSION="126.39"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68890,6 +68890,28 @@ znh_app_worlds_windows_setup() {
         return 1
     fi
     _ewsu_row="$(znh_windows_edition_catalog | grep -m1 "^${_ewsu_ed}|")"
+    # v126.39 (the user's report: 'setup --edition X' on an EXISTING install
+    # just WAITS — it neither kills the running VM nor changes anything):
+    # a setup with an existing pod is a REPROVISION, not a repair — winpodx's
+    # own setup skips when it finds the existing config and the flow waits
+    # forever. Route to the reprovision flow (it stops the pod, FORCE-KILLS
+    # every winpodx process, wipes the storage volume, and rebuilds as the
+    # new edition — the WINREPROVISION consent names the destruction).
+    if command -v podman >/dev/null 2>&1 && ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
+            echo ""
+            echo "  A Windows VM ALREADY EXISTS — 'setup' on an existing install is a REPROVISION:"
+            echo "    the running VM is stopped + every winpodx process killed, the Windows disk is"
+            echo "    WIPED, and ${_ewsu_ed} installs fresh (everything inside Windows is lost)."
+            if [ "${_ewsu_dry}" -eq 1 ]; then
+                echo "[dry-run] Would: stop the pod + kill the winpodx processes + recreate --wipe-storage as ${_ewsu_ed}."
+                return 0
+            fi
+            znh_app_worlds_windows_reprovision "${_ewsu_ed}" "${_ewsu_dry}" "${_ewsu_yes}"
+            return $?
+        fi
+    fi
     if [ "${_ewsu_dry}" -eq 1 ]; then
         _ewsu_free="$(df -Pm "${HOME:-/}" 2>/dev/null | awk 'NR==2 {print $4}')"
         read -r _ewsu_ram _ewsu_cpu <<WSZ
@@ -69067,6 +69089,19 @@ znh_app_worlds_windows_reprovision() {
         "FAILCHECK (no silent defaults): non-interactive reprovision requires --yes." || return 1
     znh_app_worlds_user_cmd
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" pod stop >/dev/null 2>&1 </dev/null || true
+    # v126.39 (the user's ask: 'it should KILL all winpodx processes to
+    # force the change'): a stopped-looking pod can still hold processes
+    # (the tray, wait-ready watchers, a wedged QEMU) that make the recreate
+    # wait. FORCE: kill every winpodx-side process of the desktop user +
+    # force-remove the container. The Windows DISK volume survives until
+    # the documented --wipe-storage recreate wipes it.
+    _ewrp_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    if [ -n "${_ewrp_user}" ]; then
+        pkill -u "${_ewrp_user}" -f "winpod[x] tray" 2>/dev/null || true
+        pkill -u "${_ewrp_user}" -f "winpod[x] pod wait-ready" 2>/dev/null || true
+        pkill -u "${_ewrp_user}" -f "winpod[x] app run" 2>/dev/null || true
+    fi
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 podman rm -f winpodx-windows >/dev/null 2>&1 || true
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.win_version "${_ewrp_ed}" >/dev/null 2>&1 </dev/null || true
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewrp_cmd}" config set pod.backend podman >/dev/null 2>&1 </dev/null || true
     znh_app_worlds_state_set windows edition "${_ewrp_ed}"
@@ -69589,8 +69624,71 @@ znh_windows_pod_allocate() {
         "Not confirmed (expected WINALLOCATE); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive allocation requires --yes." || return 1
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awal_cmd}" config set pod.ram_gb "${_awal_ram}" >/dev/null 2>&1 </dev/null || true
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awal_cmd}" config set pod.cpu_cores "${_awal_cpu}" >/dev/null 2>&1 </dev/null || true
+    # v126.39 (the user's report: allocation clicks 'are not honored'): the
+    # old flow's ONLY writer was the winpodx CLI 'config set' — the v122.4
+    # hang class (the CLI stops answering while the VM is mid-boot/install)
+    # made a click time out with NOTHING written. The toml is now written
+    # DIRECTLY first (atomic + section-aware, never hangs), then a BOUNDED
+    # CLI attempt runs for the LIVE re-apply (winpodx 0.13's documented
+    # running-container recreate); a CLI failure is honest (recorded; it
+    # applies at the next pod start — the drift-guard heal re-applies it
+    # once the CLI answers) instead of a fake silent success.
+    _awal_toml_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    if ZNH_WP_TOML="${_awal_toml}" ZNH_WP_RAM="${_awal_ram}" ZNH_WP_CPU="${_awal_cpu}" python3 - <<'PYWP' 2>/dev/null; then
+import os, tempfile
+p = os.environ["ZNH_WP_TOML"]
+ram = os.environ["ZNH_WP_RAM"]
+cpu = os.environ["ZNH_WP_CPU"]
+lines = open(p, encoding="utf-8").read().split("\n")
+out = []
+sec = 0
+wrote_ram = wrote_cpu = False
+def flush_missing():
+    global wrote_ram, wrote_cpu
+    if not wrote_ram:
+        out.append("ram_gb = " + ram)
+        wrote_ram = True
+    if not wrote_cpu:
+        out.append("cpu_cores = " + cpu)
+        wrote_cpu = True
+for l in lines:
+    if l.strip() == "[pod]":
+        sec = 1
+        out.append(l)
+        continue
+    if l.startswith("[") and sec:
+        flush_missing()
+        sec = 0
+        out.append(l)
+        continue
+    if sec and l.strip().startswith("ram_gb"):
+        out.append("ram_gb = " + ram)
+        wrote_ram = True
+        continue
+    if sec and l.strip().startswith("cpu_cores"):
+        out.append("cpu_cores = " + cpu)
+        wrote_cpu = True
+        continue
+    out.append(l)
+if sec:
+    flush_missing()
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(p), delete=False, mode="w")
+with tmp as fh:
+    fh.write("\n".join(out))
+os.replace(tmp.name, p)
+PYWP
+        if [ "$(id -u)" -eq 0 ] && [ -n "${_awal_toml_user}" ]; then
+            chown "${_awal_toml_user}:${_awal_toml_user}" "${_awal_toml}" 2>/dev/null || true
+        fi
+        log_info "[windows] allocation written to the winpodx config directly: ${_awal_ram} GB / ${_awal_cpu} cores (CLI-independent)."
+    else
+        log_warn "[windows] the direct toml write failed — falling back to the winpodx CLI writer."
+    fi
+    _awal_cli_ok=0
+    if LC_ALL=C timeout 25 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awal_cmd}" config set pod.ram_gb "${_awal_ram}" </dev/null >/dev/null 2>&1 \
+       && LC_ALL=C timeout 25 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awal_cmd}" config set pod.cpu_cores "${_awal_cpu}" </dev/null >/dev/null 2>&1; then
+        _awal_cli_ok=1
+    fi
     # v122.49: record the PROTECTED BASELINE (the drift guard's truth).
     znh_app_worlds_state_set windows ram_gb "${_awal_ram}"
     znh_app_worlds_state_set windows cpu_cores "${_awal_cpu}"
@@ -69602,8 +69700,12 @@ znh_windows_pod_allocate() {
     # always regenerated from the config).
     if command -v podman >/dev/null 2>&1 \
        && env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
-        znh_windows_session_warmup
-        log_success "[windows] allocation applied: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (winpodx config set re-applies a running container by itself — storage preserved, ~30s recreate; recorded as the protected baseline — it survives winpodx setup/wizard rewrites)."
+        if [ "${_awal_cli_ok}" -eq 1 ]; then
+            znh_windows_session_warmup
+            log_success "[windows] allocation applied: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the config is written and the winpodx CLI re-applied the running container — storage preserved, ~30s recreate; recorded as the protected baseline — it survives winpodx setup/wizard rewrites)."
+        else
+            log_warn "[windows] allocation RECORDED: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the winpodx CLI is unresponsive right now — the running VM applies the new allocation at its NEXT restart; the drift-guard heal re-applies it once the CLI answers). Restart it now with: --app-worlds windows pod stop && --app-worlds windows pod start"
+        fi
     else
         log_success "[windows] allocation recorded: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the pod is stopped — the next start regenerates the compose with the new values; recorded as the protected baseline)."
     fi
