@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.7"
+ZNH_VERSION="126.10"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73315,7 +73315,13 @@ znh_wine_install_app() {
     local _zwi_duser="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
     local _zwi_duid="$(id -u "${_zwi_duser}" 2>/dev/null || echo 1000)"
     # Live I/O: prompts and installers stay interactive on the calling terminal.
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${_zwi_duid}}" wine "${_zwi_stage}"
+    # v126.9: XDG_RUNTIME_DIR is FORCED to the desktop user's runtime —
+    # sudo -u PRESERVES the ambient value, and the root context's ambient is
+    # /run/user/0 (root's), which leaked into the fb run (live-caught: the
+    # stuck installer run had XDG_RUNTIME_DIR=/run/user/0). The :- fallback
+    # could never fire. DISPLAY keeps the :- form (fb shares the session
+    # display).
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}"
     _zwi_rc=$?
     if [ "${_zwi_rc}" -ne 0 ]; then
         log_warn "[wine] the installer run failed (rc=${_zwi_rc}) — trying the NSIS extraction salvage before the VM fallback..."
@@ -73333,9 +73339,10 @@ znh_wine_install_app() {
         local _zwi_ext_exe="$(timeout 300 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "$(znh_wine_box_current)" -- sh -lc "${_zwi_ext_script}" 2>/dev/null || true)"
         if [ -n "${_zwi_ext_exe}" ]; then
             log_success "[wine] the NSIS salvage worked — '${_zwi_name}' extracted as a portable app (installer is incompatible with wine; the app itself runs)."
-            znh_wine_recipe_write "${_zwi_app}" "${_zwi_ext_exe}" >/dev/null 2>&1 || true
-            _zwi_launcher="$(znh_wine_launcher_write "${_zwi_app}" "${_zwi_name}" "${_zwi_ext_exe}")"
+            znh_wine_recipe_write "${_zwi_app}" "${_zwi_stage}" >/dev/null 2>&1 || true
+            _zwi_launcher="$(znh_wine_launcher_write "${_zwi_app}" "${_zwi_name}")"
             znh_wine_state_apps_set "${_zwi_app}" "${_zwi_ext_exe}"
+            znh_wine_apps_user_mirror_write
             znh_app_registry_build
             log_success "[wine] '${_zwi_name}' installed in the Wine world via extraction (prefix: ${_zwi_pfx}; launcher: ${_zwi_launcher})."
             update_status "SUCCESS: wine install via extraction (${_zwi_app})"
@@ -73355,16 +73362,69 @@ znh_wine_install_app() {
     znh_wine_recipe_write "${_zwi_app}" "${_zwi_stage}" >/dev/null 2>&1 || true
     _zwi_launcher="$(znh_wine_launcher_write "${_zwi_app}" "${_zwi_name}")"
     znh_wine_state_apps_set "${_zwi_app}" "${_zwi_stage}"
+    znh_wine_apps_user_mirror_write
     znh_app_registry_build
     log_success "[wine] '${_zwi_name}' installed in the Wine world (prefix: ${_zwi_pfx}; launcher: ${_zwi_launcher}). Launch it from the KDE menu (X-AppWorlds) or: zypper-auto-helper --app-worlds wine run ${_zwi_app}"
     update_status "SUCCESS: wine install (${_zwi_app})"
     return 0
 }
 
+znh_wine_apps_user_mirror_write() {
+    # v126.8 (live-caught: the KDE launcher runs the helper as the DESKTOP
+    # USER, and /var/lib/zypper-auto is 0700 root — the wine/proton run
+    # verbs could never read the state from a menu launch: "no wine app
+    # named" even though the app IS installed). The pm-bridge v118 pattern:
+    # mirror the wine+proton apps lists into a USER-readable file
+    # (~/.local/share/zypper-auto/wine-apps.json, user-owned 0644). Written
+    # after every apps-list change; read by the run verbs as the fallback.
+    local _zm_user _zm_home _zm_dir _zm_file
+    _zm_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    [ -n "${_zm_user}" ] || return 0
+    _zm_home="$(getent passwd "${_zm_user}" 2>/dev/null | cut -d: -f6)"
+    [ -n "${_zm_home}" ] || return 0
+    _zm_dir="${_zm_home}/.local/share/zypper-auto"
+    _zm_file="${_zm_dir}/wine-apps.json"
+    mkdir -p "${_zm_dir}" 2>/dev/null || true
+    ZNH_ZM_WINE="$(znh_app_worlds_state_read wine apps)" \
+    ZNH_ZM_PROTON="$(znh_app_worlds_state_read proton apps)" \
+    ZNH_ZM_OUT="${_zm_file}" python3 - <<'PYZM' 2>/dev/null || true
+import json, os, tempfile
+out = {"wine": os.environ.get("ZNH_ZM_WINE", ""), "proton": os.environ.get("ZNH_ZM_PROTON", "")}
+path = os.environ["ZNH_ZM_OUT"]
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False, mode="w", encoding="utf-8")
+with tmp as fh:
+    json.dump(out, fh)
+    fh.write("\n")
+os.replace(tmp.name, path)
+os.chmod(path, 0o644)
+PYZM
+    if [ "$(id -u)" -eq 0 ]; then
+        chown "${_zm_user}:${_zm_user}" "${_zm_file}" 2>/dev/null || true
+    fi
+    return 0
+}
+
 znh_wine_run_app() {
     # Args: <appid> — launch an installed wine app (its launcher Exec).
+    # v126.8: the state read falls back to the USER mirror (a menu launch
+    # runs as the desktop user, who cannot traverse /var/lib/zypper-auto).
     local _zwr_app="$1" _zwr_exe _zwr_pfx _zwr_box
     _zwr_exe="$(printf '%s' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -m1 "^${_zwr_app}:" | cut -d: -f2)"
+    if [ -z "${_zwr_exe}" ] && [ -r "${HOME:-}/.local/share/zypper-auto/wine-apps.json" ]; then
+        _zwr_exe="$(ZNH_ZR_APP="${_zwr_app}" python3 - <<'PYZR' 2>/dev/null || true
+import json, os
+try:
+    with open(os.path.expanduser("~/.local/share/zypper-auto/wine-apps.json"), "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    for e in str(d.get("wine", "")).split(";"):
+        if e.startswith(os.environ["ZNH_ZR_APP"] + ":"):
+            print(e.split(":", 1)[1])
+            break
+except Exception:
+    pass
+PYZR
+)"
+    fi
     [ -n "${_zwr_exe}" ] || { log_error "no wine app named '${_zwr_app}' (see: zypper-auto-helper --app-worlds wine list)"; return 1; }
     _zwr_pfx="$(znh_wine_prefixes_dir)/${_zwr_app}"
     if [ ! -d "${_zwr_pfx}" ]; then
@@ -73419,8 +73479,24 @@ znh_wine_list() {
 
 znh_wine_status() {
     # Args: <json 0|1> — the wine world status (read-only, no root).
+    # v126.10: a USER-context run (no sudo) cannot read the root state —
+    # the apps count falls back to the USER mirror so a menu-launched or
+    # plain-user status is honest instead of a false 0.
     local _zws_json="$1" _zws_n _zws_installed _zws_box _zws_vul
     _zws_n="$(znh_wine_state_apps_count)"
+    if [ "${_zws_n:-0}" -eq 0 ] 2>/dev/null && [ -r "${HOME:-}/.local/share/zypper-auto/wine-apps.json" ]; then
+        _zws_n="$(ZNH_ZS_MIRROR="${HOME:-}/.local/share/zypper-auto/wine-apps.json" python3 - <<'PYZS' 2>/dev/null || printf '%s' '0'
+import json, os
+try:
+    with open(os.environ["ZNH_ZS_MIRROR"], "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    n = [e for e in str(d.get("wine", "")).split(";") if e and ":" in e]
+    print(len(n))
+except Exception:
+    print(0)
+PYZS
+)"
+    fi
     _zws_installed="false"
     _zws_box="$(znh_wine_box_current)"
     _zws_vul="unknown"
@@ -73596,7 +73672,8 @@ Icon=waydroid
 Categories=X-AppWorlds;
 EOF
     if [ -n "${_ppa_user}" ]; then chown "${_ppa_user}:${_ppa_user}" "${_ppa_launcher}" 2>/dev/null || true; fi
-    znh_proton_state_apps_set "${_ppa_app}" "$(basename "${_ppa_exe}")"
+    znh_proton_state_apps_set "${_ppa_app}" "${_ppa_exe}"
+    znh_wine_apps_user_mirror_write
     znh_app_worlds_state_set proton installed true
     znh_app_registry_build
     log_success "[proton] '${_ppa_name}' installed (prefix: ${_ppa_pfx}; launcher: ${_ppa_launcher}). Launch it from the KDE menu."
@@ -73606,8 +73683,25 @@ EOF
 
 znh_proton_run_app() {
     # Args: <appid> — launch an installed proton app (its recorded exe).
+    # v126.8: the state read falls back to the USER mirror (the same
+    # menu-launch context fix as the wine run verb).
     local _ppr_app="$1" _ppr_exe _ppr_pfx
     _ppr_exe="$(printf '%s' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | grep -m1 "^${_ppr_app}:" | cut -d: -f2-)"
+    if [ -z "${_ppr_exe}" ] && [ -r "${HOME:-}/.local/share/zypper-auto/wine-apps.json" ]; then
+        _ppr_exe="$(ZNH_ZR_APP="${_ppr_app}" python3 - <<'PYZR' 2>/dev/null || true
+import json, os
+try:
+    with open(os.path.expanduser("~/.local/share/zypper-auto/wine-apps.json"), "r", encoding="utf-8") as fh:
+        d = json.load(fh)
+    for e in str(d.get("proton", "")).split(";"):
+        if e.startswith(os.environ["ZNH_ZR_APP"] + ":"):
+            print(e.split(":", 1)[1])
+            break
+except Exception:
+    pass
+PYZR
+)"
+    fi
     [ -n "${_ppr_exe}" ] || { log_error "no proton app named '${_ppr_app}' (see: zypper-auto-helper --app-worlds proton list)"; return 1; }
     # the recorded name is the installer FILE name; resolve it in the
     # Downloads-style shared home when the absolute path is gone
@@ -73641,6 +73735,7 @@ znh_proton_remove_app() {
     rm -rf -- "${_ppm_pfx}" 2>/dev/null || true
     rm -f -- "$(znh_app_worlds_apps_dir)/${_ppm_app}.desktop" 2>/dev/null || true
     znh_proton_state_apps_set "${_ppm_app}" ""
+    znh_wine_apps_user_mirror_write
     znh_app_registry_build
     log_success "[proton] '${_ppm_app}' removed (umu-run and the Proton runtime are untouched)."
     return 0
