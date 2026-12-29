@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.20"
+ZNH_VERSION="126.22"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73226,7 +73226,9 @@ znh_wine_mono_gecko_ensure() {
         return 0
     fi
     log_info "[wine] installing Wine Mono (.NET) + Wine Gecko (MSHTML) into the engine box (one time; ~100MB)..."
-    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 600 distrobox enter "${_zmg_box}" -- sh -lc 'sudo pacman -Sy --needed --noconfirm wine-mono wine-gecko >/dev/null 2>&1; test -d /usr/share/wine/mono && test -d /usr/share/wine/gecko'; then
+    # v126.22: sudo -n (never prompt — the v126.22 class; a TTY-less job
+    # cannot answer a password prompt).
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 600 distrobox enter "${_zmg_box}" -- sh -lc 'sudo -n pacman -Sy --needed --noconfirm wine-mono wine-gecko >/dev/null 2>&1; test -d /usr/share/wine/mono && test -d /usr/share/wine/gecko'; then
         log_success "[wine] Wine Mono + Gecko installed in the engine box — every prefix gets them (no per-prefix download prompts)."
     else
         log_warn "[wine] wine-mono/wine-gecko could not be installed (repo? network?) — .NET/webview apps may prompt per prefix. Non-fatal."
@@ -73266,6 +73268,11 @@ znh_app_worlds_ensure_engine_wine() {
         "to provision the Wine world engine (box ${_znw_box} from ${_znw_image})" \
         "Not confirmed (expected ENGINEINSTALL); aborting. Nothing was changed." \
         "FAILCHECK (no silent defaults): non-interactive engine provisioning requires --yes." || return 1
+    # v126.21 (the user's ask): the heal is VISIBLE — a desktop notification
+    # when the rebuild starts (a Run/install silently sitting on a multi-
+    # minute box rebuild looks hung otherwise) and one when it is done.
+    znh_notify_desktop "Wine engine rebuild started" \
+        "The engine box was missing or broken — rebuilding it now (arch-linux + Wine + Vulkan + Mono/Gecko; a couple of minutes). Your installed apps and data are untouched." normal >/dev/null 2>&1 || true
     if ! znh_app_worlds_linux_ensure_box "${_znw_box}" "${_znw_image}"; then
         log_error "[wine] the box creation failed (network? image pull?)."
         return 1
@@ -73279,14 +73286,18 @@ znh_app_worlds_ensure_engine_wine() {
     # the box explicitly right after the create — idempotent (an already-
     # running container is a no-op) and safe for every image.
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start "${_znw_box}" >/dev/null 2>&1 || true
-    # v124.0 (live-caught in the round-trip): the FIRST distrobox enter
-    # runs the full distrobox-init (user + passwordless sudo setup) — an
-    # engine install entering immediately after the create races it and
-    # pacman fails before sudo exists. WAIT for in-box passwordless sudo
-    # (podman exec as the desktop user; bounded, honest timeout).
-    local _znw_su_try _znw_su_ok=0
+    # v124.0/v126.22 (live-caught in the round-trip AND again in the heal
+    # tests): the FIRST distrobox enter races the distrobox-init (user +
+    # passwordless sudo setup) and pacman dies before sudo exists. WAIT for
+    # in-box passwordless sudo AS THE DESKTOP USER — the old probe was a
+    # NO-OP: bare 'podman exec' runs as the container's default user (root),
+    # so 'sudo -n true' passed instantly even when the fb sudoers rule did
+    # not exist yet, and the install then died on a sudo password prompt in
+    # a TTY-less job. '--user' makes the probe honest; bounded retries.
+    local _znw_su_try _znw_su_ok=0 _znw_su_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
     for _znw_su_try in 1 2 3 4 5 6; do
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 20 podman exec "${_znw_box}" sudo -n true 2>/dev/null; then
+        if [ -n "${_znw_su_user}" ] \
+           && ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 20 podman exec --user "${_znw_su_user}" "${_znw_box}" sudo -n true 2>/dev/null; then
             _znw_su_ok=1
             break
         fi
@@ -73335,7 +73346,10 @@ znh_app_worlds_ensure_engine_wine() {
         # (2) pacman output was fully hidden, so the instant failures were
         # undiagnosable — pacman now logs to /tmp/znh-pac.log and its tail is
         # printed on failure (no apostrophes — the sh-c-quote lint).
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; pgrep -x pacman >/dev/null 2>&1 || sudo rm -f /var/lib/pacman/db.lck 2>/dev/null || true; sudo pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/tmp/znh-pac.log 2>&1 || { tail -n 5 /tmp/znh-pac.log; exit 1; }; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/tmp/znh-pac32.log 2>&1 || { tail -n 3 /tmp/znh-pac32.log; true; }; exit 0'; then
+        # v126.22: every in-box sudo is -n (never prompt): in a TTY-less job
+        # a promptable sudo fails cryptically — with the passwordless rule
+        # in place -n succeeds, and without it we fail FAST and visibly.
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; pgrep -x pacman >/dev/null 2>&1 || sudo -n rm -f /var/lib/pacman/db.lck 2>/dev/null || true; sudo -n pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/tmp/znh-pac.log 2>&1 || { tail -n 5 /tmp/znh-pac.log; exit 1; }; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo -n tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo -n pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/tmp/znh-pac32.log 2>&1 || { tail -n 3 /tmp/znh-pac32.log; true; }; exit 0'; then
             _znw_ins_rc=0
             break
         fi
@@ -73350,6 +73364,8 @@ znh_app_worlds_ensure_engine_wine() {
     znh_app_worlds_state_set wine box "${_znw_box}"
     znh_app_worlds_state_set wine image "${_znw_image}"
     log_success "[wine] the engine is ready (box '${_znw_box}'; wine + Mono + Gecko answer inside it)."
+    znh_notify_desktop "Wine engine ready" \
+        "The Wine engine box is rebuilt — your wine apps work again." normal >/dev/null 2>&1 || true
     return 0
 }
 
@@ -73577,7 +73593,17 @@ znh_wine_install_app() {
     # stuck installer run had XDG_RUNTIME_DIR=/run/user/0). The :- fallback
     # could never fire. DISPLAY keeps the :- form (fb shares the session
     # display).
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}"
+    # v126.21 (the user's ask: FULLY interactive installs): the installer is
+    # never run with silent switches (NSIS /S, Inno /VERYSILENT, msiexec /qn
+    # are hint-printed ONLY via the opt-in ZNH_APP_WORLDS_WINEXE_SILENT) —
+    # its OWN window opens on the desktop and the flow waits for YOU. The
+    # old 15-minute cap killed slow click-throughs mid-install; the new cap
+    # is 2 hours (the WebUI job ceiling — a CLI run from a terminal is
+    # bounded by nothing but this line).
+    echo "[wine] the installer window is opening on your desktop — click through it; this flow waits for you (up to 2 hours)."
+    znh_notify_desktop "Windows installer (Wine)" \
+        "The installer window is opening on your desktop — click through it; the flow waits until you finish (up to 2 hours)." normal >/dev/null 2>&1 || true
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}"
     _zwi_rc=$?
     if [ "${_zwi_rc}" -ne 0 ]; then
         log_warn "[wine] the installer run failed (rc=${_zwi_rc}) — trying the NSIS extraction salvage before the VM fallback..."
@@ -73988,6 +74014,13 @@ znh_app_worlds_proton_install_app() {
         && _ppa_runner=(sudo -u "${_ppa_user}" env HOME="$(getent passwd "${_ppa_user}" | cut -d: -f6)" XDG_RUNTIME_DIR="/run/user/$(id -u "${_ppa_user}")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "${_ppa_user}")/bus" DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}")
     mkdir -p "$(znh_proton_prefixes_dir)" 2>/dev/null || true
     # the exe must be reachable from the user's context (the home is shared)
+    # v126.21 (the user's ask: FULLY interactive installs): same stance as
+    # the wine world — no silent switches ever; the installer GUI opens on
+    # the desktop and the run waits for the click-through (no timeout here
+    # at all: a terminal run is bounded only by the user).
+    echo "[proton] the installer window is opening on your desktop — click through it; this run waits for you (and the first run also downloads the runtime + Proton)."
+    znh_notify_desktop "Windows installer (Proton)" \
+        "The installer window is opening on your desktop — click through it; the run waits until you finish (the first run also downloads the Steam Runtime + Proton)." normal >/dev/null 2>&1 || true
     log_info "[proton] running the installer through Proton (umu-run; the first run also downloads the runtime + Proton — this can take a while)..."
     if ! ${_ppa_runner[@]+"${_ppa_runner[@]}"} env WINEPREFIX="${_ppa_pfx}" GAMEID=umu-default PROTON_VERB=waitforexitandrun "$(znh_app_worlds_proton_umu_cmd)" "${_ppa_exe}"; then
         log_error "[proton] the installer run failed — see the umu/Proton output above (runtime download? installer error?)."
@@ -92475,11 +92508,11 @@ def _quick_action_table() -> dict:
         "app-install-pick": {
             "title": "Install a program (file picker — any world)",
             "cmd": [HELPER_BIN, "app", "install-pick"],
-            "timeout_s": 40 * 60,
+            "timeout_s": 120 * 60,
             "needs_confirm": False,
             "phrase": "",
             "needs_dash_user_env": True,
-            "explain": "Opens the install-a-package file picker on YOUR desktop (any format: .deb/.rpm/.apk/.AppImage/.flatpakref/.dmg/.exe/.msi and more). A Windows installer then asks which engine: Wine (fast, the compatibility stack in a container) or a real Windows VM (guaranteed, native windows, big first-time setup) — the automatic fallback is Wine first. The install runs in the owning world and the app appears in your menu.",
+            "explain": "Opens the install-a-package file picker on YOUR desktop (any format: .deb/.rpm/.apk/.AppImage/.flatpakref/.dmg/.exe/.msi and more). A Windows installer then asks which engine: Wine (fast, the compatibility stack in a container), Proton (for games) or a real Windows VM (guaranteed, native windows, big first-time setup) — the automatic fallback is Wine first. Windows installers are FULLY INTERACTIVE: their own window opens on your desktop and you click through it (no silent switches are ever passed); the job waits for you (up to the 2-hour ceiling). The app appears in your menu when you finish.",
             "warning": "The picked file is installed for real — each world has its own confirmation flow.",
         },
         "app-registry-refresh": {
