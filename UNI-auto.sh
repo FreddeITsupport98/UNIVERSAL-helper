@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.29"
+ZNH_VERSION="126.30"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73849,7 +73849,11 @@ znh_wine_install_app() {
     # v124 pipe lesson) so the failure SIGNATURE is detectable for the
     # staging ladder below. set +e wraps the pipeline: under pipefail a
     # failing installer would abort the script before the rc is captured.
-    local _zwi_runlog="/tmp/znh-wine-installer-run.log"
+    # v126.30 (the user-s review): a FIXED shared runlog path meant two
+    # concurrent installs overwrote each other and the signature detection
+    # could miss — the log is now PER-APP + PER-PID (unique even for two
+    # parallel installs of the same app).
+    local _zwi_runlog="/tmp/znh-wine-installer-run-${_zwi_app}-$$.log"
     set +e
     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
     _zwi_rc=${PIPESTATUS[0]}
@@ -73869,7 +73873,11 @@ znh_wine_install_app() {
         log_warn "[wine] the installer died on the known wine+NSIS icon-lookup bug (SHGetFileInfoW) — swapping the engine to wine-staging and retrying once..."
         znh_notify_desktop "Wine engine: swapping to wine-staging" \
             "The installer hit a known fatal bug in the standard wine build (the NSIS icon lookup). Swapping the engine to wine-staging and retrying — a couple of minutes." normal >/dev/null 2>&1 || true
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- sh -lc 'yes | sudo -n pacman -S --needed wine-staging >/tmp/znh-staging-swap.log 2>&1; pacman -Q wine-staging >/dev/null 2>&1'; then
+        # v126.30 (the user-s review): -S --needed without -y fails with
+        # "package not found" when the box DB is stale (the transient hit
+        # during the v126.23 live test) — -Sy refreshes first. The swap log
+        # is per-PID too (same unique-path class as the installer runlog).
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- sh -lc 'yes | sudo -n pacman -Sy --needed wine-staging >/tmp/znh-staging-swap-$$.log 2>&1; pacman -Q wine-staging >/dev/null 2>&1'; then
             echo "[wine] retrying the installer on wine-staging — the window is opening again on your desktop."
             set +e
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
