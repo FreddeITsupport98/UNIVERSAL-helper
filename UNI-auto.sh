@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.25"
+ZNH_VERSION="126.27"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65747,7 +65747,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|use|new|apk|root|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update)
+            install|update|remove|list|boxes|destroy|use|new|apk|root|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update|tool)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -65908,6 +65908,12 @@ run_app_worlds_only() {
         wine:remove)
             [ -n "${_aw_target}" ] || { log_error "wine remove needs an app id: --app-worlds wine remove <appid>"; return 1; }
             znh_wine_remove_app "${_aw_target}" "${_aw_dry}" "${_aw_yes}"
+            return $?
+            ;;
+        wine:tool)
+            # v126.26: the Wine system tools (the menu launchers exec this).
+            [ -n "${_aw_target}" ] || { log_error "wine tool needs a name: --app-worlds wine tool <explorer|taskmgr|notepad|cmd|regedit|control|winecfg|uninstaller>"; return 1; }
+            znh_wine_run_tool "${_aw_target}"
             return $?
             ;;
         proton:status)
@@ -73265,6 +73271,7 @@ znh_app_worlds_ensure_engine_wine() {
         znh_wine_mono_gecko_ensure
         znh_app_worlds_state_set wine installed true
         znh_app_worlds_state_set wine box "${_znw_box}"
+        znh_wine_tools_launchers_ensure
         return 0
     fi
     echo ""
@@ -73378,9 +73385,10 @@ znh_app_worlds_ensure_engine_wine() {
     znh_app_worlds_state_set wine installed true
     znh_app_worlds_state_set wine box "${_znw_box}"
     znh_app_worlds_state_set wine image "${_znw_image}"
+    znh_wine_tools_launchers_ensure
     log_success "[wine] the engine is ready (box '${_znw_box}'; wine + Mono + Gecko answer inside it)."
     znh_notify_desktop "Wine engine ready" \
-        "The Wine engine box is rebuilt — your wine apps work again." normal >/dev/null 2>&1 || true
+        "The Wine engine box is rebuilt — your wine apps work again. The Wine system tools are in your menu." normal >/dev/null 2>&1 || true
     return 0
 }
 
@@ -73541,6 +73549,81 @@ WINEDESK
     chmod 644 "${_zlw_file}" 2>/dev/null || true
     printf '%s' "${_zlw_file}"
     return 0
+}
+
+znh_wine_tools_launchers_ensure() {
+    # v126.26 (the user's ask): the Wine world's OWN system tools appear in
+    # the app launcher menu — File Explorer (opened on the D: drive), Task
+    # Manager, Notepad, Command Prompt, Registry Editor, Control Panel,
+    # winecfg and the programs uninstaller — each a .desktop that execs the
+    # helper's self-healing 'wine tool' verb (engine ensure + a dedicated
+    # shared _wine-tools prefix). Idempotent: an existing launcher file is
+    # never rewritten. Fixture mode writes nothing.
+    local _zwt_dir _zwt_user _zwt_file _zwt_name _zwt_icon _zwt_term _zwt_tool _zwt_row
+    if znh_app_worlds_fixture_mode; then
+        return 0
+    fi
+    _zwt_dir="$(znh_app_worlds_apps_dir)"
+    _zwt_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    mkdir -p "${_zwt_dir}" 2>/dev/null || true
+    # display-name|file|icon|terminal(spec true/false)|tool-key
+    # v126.27 (live-caught): the spec requires Terminal=true/false — the
+    # first pass wrote 0/1, which the spec calls invalid (lenient parsers
+    # happen to treat them as false, but the cmd launcher NEEDS true).
+    local _zwt_tools=(
+        "File Explorer|wine-tool-explorer|system-file-manager|false|explorer"
+        "Task Manager|wine-tool-taskmgr|utilities-system-monitor|false|taskmgr"
+        "Notepad|wine-tool-notepad|accessories-text-editor|false|notepad"
+        "Command Prompt|wine-tool-cmd|utilities-terminal|true|cmd"
+        "Registry Editor|wine-tool-regedit|preferences-system|false|regedit"
+        "Control Panel|wine-tool-control|preferences-desktop|false|control"
+        "Wine Configuration (winecfg)|wine-tool-winecfg|applications-engineering|false|winecfg"
+        "Programs Uninstaller|wine-tool-uninstaller|applications-other|false|uninstaller"
+    )
+    for _zwt_row in "${_zwt_tools[@]}"; do
+        IFS='|' read -r _zwt_name _zwt_file _zwt_icon _zwt_term _zwt_tool <<<"${_zwt_row}"
+        [ -f "${_zwt_dir}/${_zwt_file}.desktop" ] && continue
+        cat >"${_zwt_dir}/${_zwt_file}.desktop" <<WTDESK
+[Desktop Entry]
+Type=Application
+Name=Wine — ${_zwt_name}
+GenericName=Windows system tool (Wine)
+Exec=zypper-auto-helper --app-worlds wine tool ${_zwt_tool}
+Icon=${_zwt_icon}
+Categories=X-AppWorlds;
+Terminal=${_zwt_term}
+WTDESK
+        chmod 644 "${_zwt_dir}/${_zwt_file}.desktop" 2>/dev/null || true
+        if [ "$(id -u)" -eq 0 ] && [ -n "${_zwt_user}" ]; then
+            chown "${_zwt_user}:${_zwt_user}" "${_zwt_dir}/${_zwt_file}.desktop" 2>/dev/null || true
+        fi
+    done
+    return 0
+}
+
+znh_wine_run_tool() {
+    # Args: <tool-key> — v126.26: launch one of the Wine system tools (the
+    # menu launchers exec this verb). Whitelisted keys only; the engine is
+    # ensured first (the full-heal pattern — a deleted box rebuilds), and
+    # the tools run in a DEDICATED shared prefix (_wine-tools) so they never
+    # touch the per-app prefixes. Explorer opens on the D: drive (the
+    # ~/Wine folder) — the user-meaningful root.
+    local _zwtool="$1" _zwtool_args="" _zwtool_pfx _zwtool_user _zwtool_duid
+    case "${_zwtool}" in
+        explorer) _zwtool_args="explorer /e,D:" ;;
+        taskmgr|notepad|regedit|control|winecfg|uninstaller|cmd) _zwtool_args="${_zwtool}" ;;
+        *) log_error "unknown wine tool '${_zwtool}' (tools: explorer | taskmgr | notepad | cmd | regedit | control | winecfg | uninstaller)"; return 1 ;;
+    esac
+    if ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_ensure_engine_wine 1 || return 1
+    fi
+    _zwtool_pfx="$(znh_wine_prefixes_dir)/_wine-tools"
+    _zwtool_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _zwtool_duid="$(id -u "${_zwtool_user}" 2>/dev/null || echo 1000)"
+    znh_app_worlds_user_cmd
+    # shellcheck disable=SC2086
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwtool_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwtool_duid}" wine ${_zwtool_args}
+    return $?
 }
 
 znh_wine_install_app() {
@@ -83283,7 +83366,7 @@ ${MT_FISH_EDITIONS_BLOCK}
 
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows wine proton check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from wine' -f -a "status install run remove list --dry-run --yes --json --detach"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from wine' -f -a "status install run remove list tool explorer taskmgr notepad cmd regedit control winecfg uninstaller --dry-run --yes --json --detach"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from proton' -f -a "status install run remove list --dry-run --yes --json --detach"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from elevation' -f -a "status enable disable"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup reprovision list run desktop remove pod doctor --edition --dry-run --yes --json"
