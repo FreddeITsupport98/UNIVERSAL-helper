@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.22"
+ZNH_VERSION="126.23"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73349,7 +73349,15 @@ znh_app_worlds_ensure_engine_wine() {
         # v126.22: every in-box sudo is -n (never prompt): in a TTY-less job
         # a promptable sudo fails cryptically — with the passwordless rule
         # in place -n succeeds, and without it we fail FAST and visibly.
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; pgrep -x pacman >/dev/null 2>&1 || sudo -n rm -f /var/lib/pacman/db.lck 2>/dev/null || true; sudo -n pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/tmp/znh-pac.log 2>&1 || { tail -n 5 /tmp/znh-pac.log; exit 1; }; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo -n tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo -n pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/tmp/znh-pac32.log 2>&1 || { tail -n 3 /tmp/znh-pac32.log; true; }; exit 0'; then
+        # v126.23 (the user's approved option, live-proven): the engine now
+        # installs WINE-STAGING — the standard wine build makes the NSIS
+        # icon lookup FATAL (err:shell:SHGetFileInfoW -> the bootstrapper
+        # dies -> the installer's own "Error launching installer" dialog),
+        # staging logs the same call and carries on (verified live: the NSIS
+        # child spawned and the setup engine ran). wine-staging provides
+        # /usr/bin/wine, so every check + winetricks keep working; on a
+        # fresh box there is no wine/wine-staging conflict to resolve.
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; pgrep -x pacman >/dev/null 2>&1 || sudo -n rm -f /var/lib/pacman/db.lck 2>/dev/null || true; sudo -n pacman -Sy --needed --noconfirm wine-staging winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/tmp/znh-pac.log 2>&1 || { tail -n 5 /tmp/znh-pac.log; exit 1; }; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo -n tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo -n pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/tmp/znh-pac32.log 2>&1 || { tail -n 3 /tmp/znh-pac32.log; true; }; exit 0'; then
             _znw_ins_rc=0
             break
         fi
@@ -73603,8 +73611,41 @@ znh_wine_install_app() {
     echo "[wine] the installer window is opening on your desktop — click through it; this flow waits for you (up to 2 hours)."
     znh_notify_desktop "Windows installer (Wine)" \
         "The installer window is opening on your desktop — click through it; the flow waits until you finish (up to 2 hours)." normal >/dev/null 2>&1 || true
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}"
-    _zwi_rc=$?
+    # v126.23: the run is tee'd (the live output stays visible on the
+    # terminal AND in the job log; PIPESTATUS[0] keeps the honest rc — the
+    # v124 pipe lesson) so the failure SIGNATURE is detectable for the
+    # staging ladder below. set +e wraps the pipeline: under pipefail a
+    # failing installer would abort the script before the rc is captured.
+    local _zwi_runlog="/tmp/znh-wine-installer-run.log"
+    set +e
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+    _zwi_rc=${PIPESTATUS[0]}
+    set -e
+    # v126.23 (the user's approved option, live-proven): the LADDER rung —
+    # plain wine 11.23 makes the NSIS icon lookup FATAL (err:shell:
+    # SHGetFileInfoW -> the bootstrapper dies -> the "Error launching
+    # installer" dialog); wine-staging logs the same call and survives.
+    # When an installer dies with that signature on a PLAIN-wine box (an
+    # engine built before v126.23), swap the engine to wine-staging and
+    # retry ONCE before the existing salvage/VM-fallback chain. The swap
+    # uses yes| (the wine/wine-staging conflict prompt defaults to No —
+    # --noconfirm would refuse; wine-staging provides wine, so winetricks
+    # stays satisfied — live-proven).
+    if [ "${_zwi_rc}" -ne 0 ] && grep -aq "err:shell:SHGetFileInfoW" "${_zwi_runlog}" 2>/dev/null \
+       && ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 60 distrobox enter "$(znh_wine_box_current)" -- sh -lc 'pacman -Q wine-staging >/dev/null 2>&1' 2>/dev/null; then
+        log_warn "[wine] the installer died on the known wine+NSIS icon-lookup bug (SHGetFileInfoW) — swapping the engine to wine-staging and retrying once..."
+        znh_notify_desktop "Wine engine: swapping to wine-staging" \
+            "The installer hit a known fatal bug in the standard wine build (the NSIS icon lookup). Swapping the engine to wine-staging and retrying — a couple of minutes." normal >/dev/null 2>&1 || true
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "$(znh_wine_box_current)" -- sh -lc 'yes | sudo -n pacman -S --needed wine-staging >/tmp/znh-staging-swap.log 2>&1; pacman -Q wine-staging >/dev/null 2>&1'; then
+            echo "[wine] retrying the installer on wine-staging — the window is opening again on your desktop."
+            set +e
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 7200 distrobox enter "$(znh_wine_box_current)" -- env WINEPREFIX="${_zwi_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwi_duid}" wine "${_zwi_stage}" 2>&1 | tee "${_zwi_runlog}"
+            _zwi_rc=${PIPESTATUS[0]}
+            set -e
+        else
+            log_warn "[wine] the wine-staging swap did not complete (repo? network?) — continuing to the salvage/fallback chain."
+        fi
+    fi
     if [ "${_zwi_rc}" -ne 0 ]; then
         log_warn "[wine] the installer run failed (rc=${_zwi_rc}) — trying the NSIS extraction salvage before the VM fallback..."
         # v126.7 (live-caught with vlc-3.0.24: the NSIS installer dies in
