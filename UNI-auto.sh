@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.23"
+ZNH_VERSION="126.25"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -73181,7 +73181,14 @@ znh_wine_state_apps_set() {
     # shellcheck disable=SC2086
     for _was_e in ${_was_cur}; do
         [ -n "${_was_e}" ] || continue
-        case "${_was_e}" in "${_was_app}:*") continue ;; esac
+        # v126.24 (live-caught: the app remove left the state entry — root
+        # cause found with an isolated test): the pattern "${_was_app}:*" is
+        # FULLY quoted, so the * matches a LITERAL asterisk and the skip
+        # NEVER fired — removes never dropped the entry, re-installs
+        # appended (the debug-era 3x tripling), and after v126.12 the
+        # collapse pass kept the OLD path instead of the new one. The fix:
+        # quote the variable, leave the glob star unquoted.
+        case "${_was_e}" in "${_was_app}":*) continue ;; esac
         _was_new="${_was_new:+${_was_new};}${_was_e}"
     done
     unset IFS
@@ -73850,6 +73857,10 @@ znh_wine_remove_app() {
     rm -rf -- "${_zwm_pfx}" "${_zwm_data}" 2>/dev/null || true
     rm -f "$(znh_app_worlds_apps_dir)/${_zwm_app}.desktop" 2>/dev/null || true
     znh_wine_state_apps_set "${_zwm_app}" ""
+    # v126.25 (live-caught: the remove left the USER mirror stale — the
+    # install flows rewrite it, the remove flows never did): refresh it so
+    # the menu-launch fallback never lists a removed app.
+    znh_wine_apps_user_mirror_write
     znh_app_registry_build
     log_success "[wine] '${_zwm_app}' removed (the box and other wine apps are untouched)."
     update_status "SUCCESS: wine remove (${_zwm_app})"
@@ -73993,7 +74004,8 @@ znh_proton_state_apps_set() {
     # shellcheck disable=SC2086
     for _pas_e in ${_pas_cur}; do
         [ -n "${_pas_e}" ] || continue
-        case "${_pas_e}" in "${_pas_app}:*") continue ;; esac
+        # v126.24: the same fully-quoted-glob fix as the wine set.
+        case "${_pas_e}" in "${_pas_app}":*) continue ;; esac
         _pas_new="${_pas_new:+${_pas_new};}${_pas_e}"
     done
     unset IFS
@@ -74169,8 +74181,9 @@ znh_proton_remove_app() {
         "Not confirmed (expected PROTONREMOVE); aborting." \
         "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     rm -rf -- "${_ppm_pfx}" 2>/dev/null || true
-    rm -f -- "$(znh_app_worlds_apps_dir)/${_ppm_app}.desktop" 2>/dev/null || true
+    rm -f "$(znh_app_worlds_apps_dir)/${_ppm_app}.desktop" 2>/dev/null || true
     znh_proton_state_apps_set "${_ppm_app}" ""
+    # v126.25: the same mirror refresh as the wine remove.
     znh_wine_apps_user_mirror_write
     znh_app_registry_build
     log_success "[proton] '${_ppm_app}' removed (umu-run and the Proton runtime are untouched)."
