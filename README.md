@@ -41,6 +41,8 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
   - The Wine + Proton engines (v124–v126 — Windows programs, the fast way)
   - The Windows worlds matured (allocation, autostart, updates, removal)
   - Self-healing + recovery + stale care
+  - The journey: v65 → v126.39 (the whole growth, verified against both files)
+  - Cross-cutting themes + honest limits
   - The unified `app` verb + All Apps registry
   - The goal
   - Key features
@@ -71,6 +73,9 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 - [The Wine + Proton engines (v124–v126 — Windows programs, the fast way)](#wine-proton-engines)
 - [The Windows worlds matured (v122–v126: allocation, autostart, updates, removal)](#windows-matured)
 - [Self-healing + recovery + stale care (v126)](#self-healing-recovery)
+- [The journey: v65 → v126.39 (the whole growth, verified against both files)](#journey-v65-v126)
+- [Cross-cutting themes (what stayed true the whole way)](#cross-cutting-themes)
+- [Honest limits / deferred](#honest-limits)
 - [The unified `app` verb + All Apps registry (v113)](#app-verb)
 - [The goal](#goal)
 - [Key features](#key-features)
@@ -306,6 +311,100 @@ Everything the Windows VM + Android worlds gained after the initial v121/v112 bu
 - **Stale-state care (v126.29 — the user's ask)**: the wine shortcuts sync (which runs on every registry rebuild — installs, the daily timer, the WebUI refresh, the heal) prunes: program entries whose exe is gone; **base app entries** whose prefix or recorded exe vanished (entry + launcher removed); **orphan launchers** whose Exec targets an unregistered id; and **reports orphan prefixes** (a prefix dir with no state entry — user data, KEPT, with the exact manual cleanup command logged — never auto-deleted). The app remove flow also deletes the app's staged installer copies.
 - **The user mirror never goes stale (v126.12 + v126.25)**: a non-root context whose state read fails can no longer overwrite the mirror with emptiness (the guard); the remove flows refresh the mirror (only installs did before).
 - **Unified `app remove` router (v126.15 + v126.24)**: the router learned the wine + proton worlds (the live catch: a WebUI Remove click ran the whole confirm then died as "Unknown world"); the wine/proton state setters' drop-replace logic was a fully-quoted glob that never matched — removes never dropped entries, re-installs appended duplicates (the debug-era 3x state) — fixed and regression-tested (`regressions/test_wine_state_apps_set_regression.sh`: append/replace/drop/collapse + a static lint that the pattern class can never return).
+
+-----
+
+<a id="journey-v65-v126"></a>
+## 📊 The journey: v65 → v126.39 (the whole growth, verified against both files)
+
+The one-sentence story: the old file was a **maintenance tool for your system's package managers** — a web dashboard, diagnostics, distro-upgrade and rollback hygiene for zypper/dnf/pacman. The new file is all of that **plus an entire cross-distro application platform** — a "FlowOS-alike" that runs Windows, Android, macOS, Linux and Flatpak apps and surfaces every one of them into your KDE menu, from a single shell script. The maintenance core didn't go away; a whole second product grew on top of it.
+
+### At a glance (verified against both files)
+
+| | OLD (v65) | NEW (v126.39) |
+|---|---|---|
+| Version banner | **VERSION 65** — "dashboard + diagnostics + hardened self-update + turbo/rollback hygiene" | **ZNH_VERSION 126.39** |
+| Lines | 69,568 | 102,581 (**+33,013**, +47%) |
+| On disk | ~2.9 MB | ~4.9 MB |
+| Shell functions (`znh_*`) | 122 | **468** (3.8×) |
+| App-worlds code references | **0** | 2,137 |
+| pm-bridge references | **0** | 370 |
+| distrobox references | **0** | 401 |
+| Waydroid references | **0** | 512 |
+| WinPodX (real Windows VM) | **0** | 358 |
+| Darling (macOS) | **0** | 320 |
+| Wine world (`znh_wine`) | **0** | 108 |
+| Magisk / Proton / RemoteApp | **0 / 0 / 0** | 105 / 181 / 82 |
+| snapper / Snapshot (kept + grown) | 1,343 / 581 | 1,467 / 622 |
+| flatpak (kept + grown) | 181 | 540 |
+
+The pattern is unambiguous: every "worlds" subsystem is a **net-new addition** (zero in v65), while the original maintenance machinery (snapper, dashboard, flatpak, systemd) is still present and has grown.
+
+### What the OLD build (v65) was
+
+The v65 header calls it the **"Zypper Auto Helper — Enterprise Edition"** with a live HTML **"Command Center" dashboard (optional)**". Reading its CLI surface (the `--flags` it exposes), v65 was a focused **system-maintenance and diagnostics tool** for the host's own package managers:
+
+- **Maintenance / upgrades:** `--check`, `--distro-upgrade` (+ `status`/`check`/`apply`/`finish`), `--check-distro-upgrade`, `--download-only`, `--allow-vendor-change`, vendor/PM handling for zypper, dnf, pacman, **brew** and flatpak.
+- **Safety / rollback:** `--clean-restore`, `--backup-dir`/`--backup-root`/`--boot-dir`/`--entries-dir`, and heavy **snapper/Snapshot** integration (1,343 references) — the "turbo/rollback hygiene" in the banner.
+- **The dashboard:** a live HTML Command Center (`--dashboard`, `--dash-open`, `--dash-install`, `--dash-bg[-enable|-disable]`, `--dash-api-on|off|status`, `--dash-stop`).
+- **Diagnostics:** `--diagnose`, `--analyze`, `--collect`, `--diag-bundle`, `--diag-logs-on|off|runner`, `--detect`, `--debug`, `--debug-menu`.
+- **Plumbing:** `--config`, `--completion`, `--dry-run`, hardened self-update, a PolicyKit action ("Zypper Auto system repair tool").
+
+What v65 did **not** have (all zero): distrobox, any "app world", the pm-bridge, Wine, Waydroid, Windows VM, Darling, the unified app registry, install-from-file-manager, or the systemd mesh. It managed the packages already on your machine; it did not run foreign-OS apps.
+
+### What the NEW build (v126.39) is
+
+Everything above is still there (and grew), and on top of it the script became an **"App Worlds" platform**: a unified way to install and run apps from **five foreign ecosystems** on the distro you already run, each surfaced into the KDE menu, each with an honest isolation label. The CLI now carries a full set of world verbs:
+
+```fish
+--app-worlds linux     (46 host call-sites in the build)
+--app-worlds flatpak
+--app-worlds android
+--app-worlds macos
+--app-worlds windows
+--app-worlds wine
+--pm-bridge ...
+--systemd ...          # the systemd mesh
+```
+
+### The maintenance core that carried over (and matured)
+
+Between v65 and ~v112 the original maintenance engine kept growing — the dashboard, diagnostics, distro-upgrade and snapper/rollback logic are all still present and larger in the new build (dashboard 899→1,063 references; snapper 1,343→1,467; systemd 333→597). The fine-grained per-version steps across that span aren't individually enumerated here (this write-up focuses on the **capability deltas**, and the headline deltas all land from v112 onward), but the short version is: the core got more hardened, the dashboard got richer, and the config/validation plumbing that the App Worlds layer later reused was laid down here.
+
+### The transformation era by era (v112 → v126)
+
+- **v112 — App Worlds is born:** Android (Waydroid) + macOS (Darling) container support plus the App Worlds WebUI drawer — the seed everything else grew from: the idea that a foreign-OS app can be installed into a container/translation layer and surfaced to the host menu.
+- **v113 — Linux + Flatpak worlds + the unified `app` dispatcher:** the Ubuntu 24.04 distrobox world (rootless podman; every box op dispatches as the desktop user — a root-side `distrobox enter` would hit root's podman); the locale trap caught live (`flatpak list --app --json` localizes its keys — every machine-parsed flatpak call now `LC_ALL=C`); the unified `app` dispatcher routes by artifact type; the All Apps registry with honest isolation labels; the first systemd piece (the daily app-worlds service + OnFailure router).
+- **v114 — the systemd mesh + portability:** vendor apt repos inside the box; the systemd mesh (one shared budget, one switch, OnFailure routing); export/import with the fetchable-vs-file-based honesty.
+- **v115 — the "it just works" layer:** the session-aware notifier (walks every active graphical login session — the old one keyed off SUDO_USER which a system unit never sets); provision-on-first-use; the conservative self-heal pass; the zero-config wizard; the opt-in auto-apply policy; timestamped manifest snapshots.
+- **v116 — the live-verification + review-fix round:** header-proof Flathub remote detection, the setup triple-prompt collapsed into one, per-engine best-effort setup, the `distrobox-assemble` declarative box-rebuild engine wired into `app import` with a real round-trip test.
+- **v117–v119 — the pm-bridge:** type **any** distro's PM on your host and it runs transparently inside the matching distrobox — `apt`/`pacman`/`apk`/`zypper`/`xbps`/`emerge` route to per-PM boxes; **dnf/rpm stay native and are never shimmed**; a native-PM guard hard-refuses to shim the host's own PM; installs auto-export GUI apps to the KDE menu and prune on removal; v118 proved it live; v119 added system-wide sudo-aware shims (`sudo apt install wine` works in every shell) + container discovery/adoption.
+- **v120 — install from any file manager:** MIME + magic-byte detection (the `.apk` Android-vs-Alpine ambiguity is content-sniffed), routing, GUI consent (kdialog/zenity), and `--register-file-handlers` writes the integration for Dolphin, Nautilus, Caja, Nemo, Thunar and PCManFM.
+- **v121 — the real Windows VM:** WinPodX + dockur/windows on Podman/KVM — an actual Windows guest, installed unattended from an answer-file ISO, every Windows app as a native RemoteApp window. The "guaranteed" path the Wine world later falls back to.
+- **v122 — the suggestion round:** `--pm-bridge doctor` (a live self-test, green including a real install/remove round-trip), per-PM host completions, an install-end "enable pm-bridge?" offer, an Arch/base-devel live test.
+- **v124–v126 — the Wine world + Android grown up (the newest era, detailed in the sections above):** the rootless arch wine box with per-app least-privilege prefixes, the shared D: drive, the engine choice, the "Error launching installer" root-cause chain (SHGetFileInfoW → wine-staging → the DOS-path staging fix), the NSIS salvage + VM fallback ladder, the staged multi-session APK installer (split bundles + ARM content via libndk + Magisk root groundwork), and the whole recovery/stale-care round.
+
+-----
+
+<a id="cross-cutting-themes"></a>
+## 🧭 Cross-cutting themes (what stayed true the whole way)
+
+- **Security model.** Rootless podman/distrobox throughout; every box op runs as the desktop user, never root's podman. WebUI quick actions are **server-side allowlisted** and derived from the helper's own CLI, so the browser can never inject commands. Destructive actions are gated behind explicit consent phrases (ENGINEINSTALL, WINEINSTALL, PMBRIDGE, LINUXINSTALL, ANDROIDROOT, …) and are never silent.
+- **Honesty model.** Thin/unfinished worlds print honest guidance instead of pretending; failures degrade to a stated fallback; re-fetchable vs file-based apps are distinguished in export/import; isolation strength is labeled per app (not oversold).
+- **The "always-updated uninstaller" rule.** Every new subsystem adds its teardown to the uninstaller in the same round (shims, units, state, snippets) while **keeping** your installed apps/boxes with a hint for removing them.
+- **6-surface config wiring.** Each new knob is wired through shell default + config template + schema + validator + Settings drawer + settings dump — consistently.
+- **Versioning (from v126).** `ZNH_VERSION` is bumped in the same diff as every change — whole-integer for a major, the part after the dot for smaller changes.
+
+<a id="honest-limits"></a>
+## ⚠️ Honest limits / deferred
+
+- The Wine world's **DXVK / VKD3D / Proton** graphics stack is **Vulkan-ready but on the roadmap**, not finished — the engine carries the Vulkan userspace so it can be added, but it is not claimed as done (181 `proton` references are plumbing/recipe ladder, not a shipped Proton runner).
+- APK **split-bundle format coverage** is for `base.apk`-style bundles; `.xapk`/`.apkm` and OBB expansion files are not yet handled.
+- The fine-grained v66–v112 per-version history isn't individually enumerated in the journey section; the detailed coverage starts at v112 where the App Worlds deltas begin (the full per-version detail lives in the [Version History](#version-history) below).
+
+### The bottom line
+
+The old file (v65) was a very good **package-manager janitor** with a dashboard. The new file (v126.39) is that same janitor **plus a cross-distro app platform** — six app worlds, a universal PM bridge, a unified registry and WebUI, a systemd mesh, file-manager integration and a zero-config "it just works" layer — grown from 122 to 468 functions without throwing the maintenance core away. The old file managed the packages on your machine; the new file lets your machine run the whole world's apps.
 
 -----
 
