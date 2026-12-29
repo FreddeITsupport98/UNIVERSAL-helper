@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.10"
+ZNH_VERSION="126.14"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -16101,6 +16101,30 @@ generate_dashboard() {
         </div>
         <div id="app-worlds-status" style="margin-top: 10px; display:grid; gap: 12px;">(loading the App Worlds state…)</div>
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">State refreshes from the localhost API (127.0.0.1:8766) on every data cycle; installs/removes run via allowlisted quick actions with confirmation phrases (ANDROIDINSTALL / ANDROIDREMOVE / MACOSINSTALL / MACOSREMOVE).</div>
+      </details>
+
+      <!-- Windows programs (v126.11, the user-s ask): the Wine + Proton -->
+      <!-- engines get their OWN section — engine state, the shared D: -->
+      <!-- drive, per-app Run/Remove buttons. JS-rendered from the winprog -->
+      <!-- object inside /api/app-worlds/status (see _znhWinProgRender). -->
+      <details id="winprog-drawer" style="margin-top: 16px;">
+        <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ Windows programs — Wine &amp; Proton (the fast engines; every .exe/.msi install asks which one)</summary>
+        <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
+          The fast ways to run Windows software. WINE: the compatibility stack in a rootless
+          arch-linux container — per-app private prefixes with least-privilege drives, Wine Mono +
+          Gecko built in, seconds to start; installers are staged to an ASCII-safe path and NSIS
+          archives are auto-extracted when the installer itself dies (the vlc case). PROTON: for
+          GAMES — umu-run drives Proton with DXVK, VKD3D, esync and the protonfixes game-fix
+          database (no Steam needed; the first run downloads the runtime + Proton, ~1GB once).
+          Every .exe/.msi install asks which engine (Wine / Proton / the real Windows VM), and a
+          Wine failure falls back to the real Windows VM automatically. The shared D: drive
+          (~/Wine, in the Dolphin sidebar) is the second drive of every wine prefix. The REAL
+          Windows VM (guaranteed, native windows) has its own section below. Honest limits:
+          Wine is a compatibility layer — some apps misbehave (that is what the VM fallback is
+          for); the windows render through XWayland on a Wayland session.
+        </div>
+        <div id="winprog-status" style="margin-top: 10px; display:grid; gap: 12px;">(loading the Windows programs state…)</div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the winprog object in /api/app-worlds/status (fast local probes — never a container enter); Run launches the app detached as your desktop user (allowlisted app-run quick actions), Remove routes through the unified registry (WINEREMOVE / PROTONREMOVE phrases).</div>
       </details>
 
       <!-- Windows world (v121): WinPodX + dockur on Podman — real Windows, -->
@@ -36908,14 +36932,9 @@ generate_dashboard() {
         html.push('<button class="pill" type="button" data-qa="app-worlds-flatpak-update-all" data-qa-confirm="1" title="Update every installed flatpak app (FLATPAKINSTALL confirmation). The daily zypper-auto-app-worlds.timer also probes for updates and notifies you.">Update all</button>');
         html.push('</div>');
         html.push('</div>');
-        // --- Windows programs card (v125.6, the user-s ask): the Wine/VM surface ---
-        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
-        html.push('<div style="font-weight:900; color:var(--text);">Windows programs — Wine (fast) or a real Windows VM (guaranteed)</div>');
-        html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Pick any installer file (.exe / .msi) — the next dialog asks which engine: the Wine world (seconds to start), Proton (for games — umu-run with DXVK, VKD3D, esync and the game-fix database; no Steam), or the real Windows VM (guaranteed, native windows). A Wine failure falls back to the VM automatically.</div>');
-        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
-        html.push('<button class="pill" type="button" data-qa="app-install-pick" title="Open the install-a-package file picker on your desktop (any format — .exe and .msi included). A Windows installer then asks which engine: Wine (fast) or a real Windows VM (guaranteed).">Install a program…</button>');
-        html.push('</div>');
-        html.push('</div>');
+        // v126.11 (the user-s ask: win gets its own section): the old
+        // one-button Windows-programs card is GONE — the whole surface
+        // moved to its own drawer (winprog-drawer, _znhWinProgRender).
         el.innerHTML = html.join('');
         // Wire the buttons through the standard Quick Action confirm flow.
         var awBind = function(sel, conf) {
@@ -37049,13 +37068,118 @@ generate_dashboard() {
             danger: false,
             interactive: false
         });
-        awBind('[data-qa="app-install-pick"]', {
-            action: 'app-install-pick',
-            title: 'Install a program (file picker — any world)',
-            desc: 'Opens the install-a-package file picker on your desktop (any format: .deb, .rpm, .apk, .AppImage, .flatpakref, .dmg, .exe, .msi and more). A Windows installer then asks which engine: Wine (fast — the compatibility stack in a container), Proton (for games — umu-run with DXVK + VKD3D + esync + the game-fix database, no Steam, first run downloads ~1GB), or a real Windows VM (guaranteed — native windows, big first-time setup). The automatic fallback is Wine first.',
-            copy_cmd: 'zypper-auto-helper app install-pick',
-            danger: false,
-            interactive: false
+        // v126.11 (the user-s ask: win gets its own section): the
+        // Windows-programs surface (engine state + per-app Run/Remove + the
+        // Install-a-program button) now renders into its OWN drawer — see
+        // _znhWinProgRender below (fed by the same status payload).
+        try { _znhWinProgRender(); } catch (eWP0) {}
+    }
+    // ---- v126.11 (the user-s ask): the Windows-programs drawer — the ----
+    // ---- Wine + Proton engines OWN section, rendered from the winprog ----
+    // ---- object in /api/app-worlds/status. String concatenation only ----
+    // ---- (the unquoted-heredoc rule: no template literals, no dollars, ----
+    // ---- no bare apostrophes). ----
+    function _znhWinProgRender() {
+        var el = document.getElementById('winprog-status');
+        if (!el) return;
+        var d = _znhAppWorldsData || {};
+        var w = d.winprog || {};
+        var html = [];
+        // --- the Wine engine card ---
+        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
+        html.push('<div style="font-weight:900; color:var(--text);">Wine — the fast engine (rootless distrobox; per-app private prefixes)</div>');
+        if (w.wine_installed) {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">engine ready • box ' + _znhAppWorldsEscape(w.wine_box || 'appworlds-wine') + ' • ' + String(w.wine_apps || 0) + ' wine app(s) • shared D: drive: ' + _znhAppWorldsEscape(w.drive || '~/Wine') + (w.drive_present ? ' (present — in the Dolphin sidebar)' : ' (created on the next install)') + '</div>');
+        } else {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not provisioned yet — the first .exe install (engine choice: Wine) creates the box automatically (arch-linux + wine + winetricks + Vulkan + Mono + Gecko).</div>');
+        }
+        html.push('</div>');
+        // --- the Proton engine card ---
+        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
+        html.push('<div style="font-weight:900; color:var(--text);">Proton — the games engine (umu-run: DXVK + VKD3D + esync + protonfixes; no Steam)</div>');
+        if (w.proton_installed) {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">umu-run ready at ' + _znhAppWorldsEscape(w.umu_run || '') + ' • ' + String(w.proton_apps || 0) + ' proton app(s) • the first game run downloads the Steam Runtime + Proton (~1GB, once)</div>');
+        } else {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not provisioned yet — the first .exe install (engine choice: Proton) installs umu-launcher automatically.</div>');
+        }
+        html.push('</div>');
+        // --- the apps list card: per-app Run / Remove + Install-a-program ---
+        var wid = String(w.wine_apps_list || '');
+        var pid = String(w.proton_apps_list || '');
+        var hasApps = (wid.length > 0) || (pid.length > 0);
+        html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
+        html.push('<div style="font-weight:900; color:var(--text);">Installed Windows programs</div>');
+        if (!hasApps) {
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">(none yet — Install a program… below; every .exe/.msi install asks which engine)</div>');
+        } else {
+            if (wid.length) {
+                var wl = wid.split(';');
+                for (var wi = 0; wi < wl.length; wi++) {
+                    var wapp = String(wl[wi] || '').trim();
+                    if (!wapp) continue;
+                    var wok = /^[A-Za-z0-9_.-]+$/.test(wapp);
+                    html.push('<div style="padding:2px 0;">- ' + _znhAppWorldsEscape(wapp) + ' <span style="color:var(--muted);">[wine]</span>' + (wok ? ' <button class="pill" type="button" data-wp-run="' + _znhAppWorldsEscape(wapp) + '" data-wp-engine="wine" title="Launch this wine app detached as your desktop user (its per-app prefix; the job returns immediately).">Run</button> <button class="pill" type="button" data-wp-remove="' + _znhAppWorldsEscape(wapp) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove this wine app: its per-app prefix + data drive + launcher are deleted (WINEREMOVE confirmation); the Wine box stays for other apps.">Remove</button>' : '') + '</div>');
+                }
+            }
+            if (pid.length) {
+                var pl = pid.split(';');
+                for (var pj = 0; pj < pl.length; pj++) {
+                    var papp = String(pl[pj] || '').trim();
+                    if (!papp) continue;
+                    var pok = /^[A-Za-z0-9_.-]+$/.test(papp);
+                    html.push('<div style="padding:2px 0;">- ' + _znhAppWorldsEscape(papp) + ' <span style="color:var(--muted);">[proton]</span>' + (pok ? ' <button class="pill" type="button" data-wp-run="' + _znhAppWorldsEscape(papp) + '" data-wp-engine="proton" title="Launch this Proton app detached as your desktop user (umu-run; the first run may download the runtime + Proton).">Run</button> <button class="pill" type="button" data-wp-remove="' + _znhAppWorldsEscape(papp) + '" style="border-color: rgba(239,68,68,0.45);" title="Remove this Proton app: its per-app prefix + launcher are deleted (PROTONREMOVE confirmation); umu-run + the runtime stay for other apps.">Remove</button>' : '') + '</div>');
+                }
+            }
+        }
+        html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
+        html.push('<button class="pill" type="button" data-qa="app-install-pick" title="Open the install-a-package file picker on your desktop (any format — .exe and .msi included). A Windows installer then asks which engine: Wine, Proton or the real Windows VM.">Install a program…</button>');
+        html.push('</div>');
+        html.push('</div>');
+        el.innerHTML = html.join('');
+        // Wire the Install button through the quick-action flow (the
+        // _znh_bound flag keeps the delegated [data-qa] handler from
+        // reopening it — the same guard as awBind).
+        var ipb = el.querySelector('[data-qa="app-install-pick"]');
+        if (ipb && !ipb._znh_bound) {
+            ipb._znh_bound = true;
+            ipb.addEventListener('click', function(ev) {
+                try { if (ev) { ev.preventDefault(); ev.stopPropagation(); } } catch (eSt0) {}
+                try { if (ev) addRipple(ipb, ev.clientX, ev.clientY); } catch (eR0) {}
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen({
+                        action: 'app-install-pick',
+                        title: 'Install a program (file picker — any world)',
+                        desc: 'Opens the install-a-package file picker on YOUR desktop (any format: .deb, .rpm, .apk, .AppImage, .flatpakref, .dmg, .exe, .msi and more). A Windows installer then asks which engine: Wine (fast — the compatibility stack in a container), Proton (for games — umu-run with DXVK + VKD3D + esync + the game-fix database, no Steam, first run downloads ~1GB), or a real Windows VM (guaranteed — native windows, big first-time setup). The automatic fallback is Wine first.',
+                        copy_cmd: 'zypper-auto-helper app install-pick',
+                        danger: false,
+                        interactive: false
+                    });
+                } else {
+                    copyCmd('zypper-auto-helper app install-pick', ipb);
+                }
+            });
+        }
+        // Per-app Run (allowlisted app-run quick actions; detached).
+        el.querySelectorAll('[data-wp-run]').forEach(function(b) {
+            b.addEventListener('click', function(ev) {
+                try { if (ev) addRipple(b, ev.clientX, ev.clientY); } catch (eR1) {}
+                var id = String(b.getAttribute('data-wp-run') || '');
+                var eng = String(b.getAttribute('data-wp-engine') || 'wine');
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen({ action: 'app-run:' + id, title: 'Run ' + id + ' (' + eng + ')', desc: 'Launch the installed Windows program detached as your desktop user — the app window opens on your desktop and this job returns immediately (close the app with the app itself).', copy_cmd: 'sudo zypper-auto-helper --app-worlds ' + eng + ' run ' + id + ' --detach', danger: false, interactive: false });
+                } else { copyCmd('sudo zypper-auto-helper --app-worlds ' + eng + ' run ' + id + ' --detach', b); }
+            });
+        });
+        // Per-app Remove (the unified registry route — the same action the
+        // All Apps rows use).
+        el.querySelectorAll('[data-wp-remove]').forEach(function(b) {
+            b.addEventListener('click', function(ev) {
+                try { if (ev) addRipple(b, ev.clientX, ev.clientY); } catch (eR2) {}
+                var id = String(b.getAttribute('data-wp-remove') || '');
+                if (typeof quickActionOpen === 'function') {
+                    quickActionOpen({ action: 'app-remove:' + id, title: 'Remove ' + id, desc: 'Route the removal to the owning engine via the unified registry — the per-app prefix + launcher are deleted; the engine itself stays for other apps. Confirm phrase per engine (WINEREMOVE / PROTONREMOVE).', copy_cmd: 'sudo zypper-auto-helper app remove ' + id + ' --yes', danger: true, interactive: false });
+                } else { copyCmd('sudo zypper-auto-helper app remove ' + id + ' --yes', b); }
+            });
         });
     }
     // ---- All Apps drawer (v113): the unified registry view. Rendered from
@@ -62494,6 +62618,49 @@ znh_app_worlds_macos_probe() {
     return 0
 }
 
+znh_app_worlds_winprog_probe() {
+    # v126.11 (the user's ask: the Windows engines get their OWN WebUI
+    # section): the FAST trio probe that feeds it — Wine engine (the box
+    # container exists; NEVER a distrobox enter here: the /api/app-worlds/
+    # status endpoint has a 25s budget and the existing probes already spend
+    # most of it), Proton (the umu-run path), the per-app id lists from the
+    # state, and the shared D: drive. Sets the ZNH_AW_WINPROG_* globals
+    # (the probe-globals pattern).
+    ZNH_AW_WINPROG_WINE_INSTALLED=0
+    ZNH_AW_WINPROG_WINE_APPS=0
+    ZNH_AW_WINPROG_WINE_APPS_LIST=""
+    ZNH_AW_WINPROG_PROTON_INSTALLED=0
+    ZNH_AW_WINPROG_PROTON_APPS=0
+    ZNH_AW_WINPROG_PROTON_APPS_LIST=""
+    ZNH_AW_WINPROG_UMU=""
+    ZNH_AW_WINPROG_DRIVE="$(znh_wine_drive_dir)"
+    ZNH_AW_WINPROG_DRIVE_PRESENT=0
+    [ -d "${ZNH_AW_WINPROG_DRIVE}" ] && ZNH_AW_WINPROG_DRIVE_PRESENT=1
+    # The state apps lists ("appid:exe;appid2:exe2") -> ids only, ';'-joined.
+    # v126.12: DEDUP the ids (order-preserving) — a dirty state with repeated
+    # entries must never render repeated drawer rows (live-caught: the vlc
+    # entry had survived three debug-era installs).
+    ZNH_AW_WINPROG_WINE_APPS_LIST="$(printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | sed '/^[[:space:]]*$/d' | cut -d: -f1 | awk 'NF && !seen[$0]++' | paste -sd ';' -)"
+    ZNH_AW_WINPROG_WINE_APPS="$(znh_wine_state_apps_count)"
+    ZNH_AW_WINPROG_PROTON_APPS_LIST="$(printf '%s\n' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | sed '/^[[:space:]]*$/d' | cut -d: -f1 | awk 'NF && !seen[$0]++' | paste -sd ';' -)"
+    ZNH_AW_WINPROG_PROTON_APPS="$(znh_proton_state_apps_count)"
+    # Wine engine: the box CONTAINER existing is the runnable truth (the
+    # deep wine-answers check stays in 'wine status' — too slow for here).
+    # Fixture mode reads the recorded flag instead (no podman at all).
+    if znh_app_worlds_fixture_mode; then
+        [ "$(znh_app_worlds_state_read wine installed)" = "true" ] && ZNH_AW_WINPROG_WINE_INSTALLED=1
+    else
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "$(znh_wine_box_current)" 2>/dev/null; then
+            ZNH_AW_WINPROG_WINE_INSTALLED=1
+        fi
+    fi
+    # Proton engine: umu-run answering is the whole truth (a file check).
+    ZNH_AW_WINPROG_UMU="$(znh_app_worlds_proton_umu_cmd)"
+    [ -n "${ZNH_AW_WINPROG_UMU}" ] && ZNH_AW_WINPROG_PROTON_INSTALLED=1
+    return 0
+}
+
 znh_app_worlds_status_json() {
     # Args: [world] — ONE-LINE JSON (the v111 lesson: the new
     # /api/app-worlds/status endpoint and the quick-action allowlist extract
@@ -62504,6 +62671,7 @@ znh_app_worlds_status_json() {
     znh_app_worlds_macos_probe
     znh_app_worlds_linux_probe
     znh_app_worlds_flatpak_probe
+    znh_app_worlds_winprog_probe
     znh_app_worlds_capabilities
     local _awsj_world="${1:-}" _awsj_upd _awsj_lat_date _awsj_lat_commit _awsj_android _awsj_macos _awsj_caps
     _awsj_upd="$(znh_app_worlds_state_read macos update_available)"
@@ -62555,6 +62723,22 @@ znh_app_worlds_status_json() {
         "$([ "${ZNH_AW_FLATPAK_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
         "${ZNH_AW_FLATPAK_APPS:-0}" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_FLATPAK_REMOTES:-}")")"
+    # v126.11 (the user's ask: 'win should have its own section in webui'):
+    # the winprog object — the Wine + Proton engines' state for their OWN
+    # drawer (fed by the fast winprog probe; the real-Windows VM keeps its
+    # own /api/app-worlds/windows endpoint + drawer).
+    local _awsj_winprog
+    _awsj_winprog="$(printf '{"wine_installed":%s,"wine_box":"%s","wine_apps":%s,"wine_apps_list":"%s","drive":"%s","drive_present":%s,"proton_installed":%s,"umu_run":"%s","proton_apps":%s,"proton_apps_list":"%s"}' \
+        "$([ "${ZNH_AW_WINPROG_WINE_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "$(znh_wine_box_current)")" \
+        "${ZNH_AW_WINPROG_WINE_APPS:-0}" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_WINE_APPS_LIST:-}")" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_DRIVE:-}")" \
+        "$([ "${ZNH_AW_WINPROG_DRIVE_PRESENT:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
+        "$([ "${ZNH_AW_WINPROG_PROTON_INSTALLED:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_UMU:-}")" \
+        "${ZNH_AW_WINPROG_PROTON_APPS:-0}" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_WINPROG_PROTON_APPS_LIST:-}")")"
     if [ "${_awsj_world}" = "android" ]; then
         printf '%s\n' "${_awsj_android}"
         return 0
@@ -62589,8 +62773,8 @@ znh_app_worlds_status_json() {
     # v124.9 (the gap round): the ACTIVE automation policy rides along so
     # the WebUI strip can show it (the settings drawer edits the key; the
     # app-worlds strip is where you LOOK at a glance).
-    printf '{"module":"app-worlds","automation":"%s","android":%s,"macos":%s,"linux":%s,"flatpak":%s,"capabilities":%s,"physical":[%s]}\n' \
-        "${ZNH_APP_WORLDS_AUTOMATION:-guided}" "${_awsj_android}" "${_awsj_macos}" "${_awsj_linux}" "${_awsj_flatpak}" "${_awsj_caps}" "${_awsj_phys}"
+    printf '{"module":"app-worlds","automation":"%s","android":%s,"macos":%s,"linux":%s,"flatpak":%s,"winprog":%s,"capabilities":%s,"physical":[%s]}\n' \
+        "${ZNH_APP_WORLDS_AUTOMATION:-guided}" "${_awsj_android}" "${_awsj_macos}" "${_awsj_linux}" "${_awsj_flatpak}" "${_awsj_winprog}" "${_awsj_caps}" "${_awsj_phys}"
     return 0
 }
 
@@ -65536,7 +65720,10 @@ run_app_worlds_only() {
     # v112/v113: CLI runner for --app-worlds (App Worlds: Android via
     # Waydroid, macOS via Darling, Linux via distrobox, Flatpak). Read-only
     # subcommands need no root; install/remove are confirm-gated.
-    local _aw_cmd="status" _aw_world="" _aw_json=0 _aw_dry=0 _aw_yes=0 _aw_image="vanilla" _aw_purge=0 _aw_box="" _aw_all=0 _aw_target="" _aw_apply_wd=0 _aw_edition=""
+    # v126.11: _aw_detach — the fire-and-forget flag for wine/proton run
+    # (the WebUI Run button: the job returns immediately, the app keeps
+    # running detached; also handy on the CLI — no terminal held hostage).
+    local _aw_cmd="status" _aw_world="" _aw_json=0 _aw_dry=0 _aw_yes=0 _aw_image="vanilla" _aw_purge=0 _aw_box="" _aw_all=0 _aw_target="" _aw_apply_wd=0 _aw_edition="" _aw_detach=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
             status)
@@ -65599,6 +65786,7 @@ run_app_worlds_only() {
             --edition=*) _aw_edition="${1#--edition=}" ;;
             --purge-data) _aw_purge=1 ;;
             --dry-run) _aw_dry=1 ;;
+            --detach) _aw_detach=1 ;;
             --yes|-y|--assume-yes|--non-interactive) _aw_yes=1; ZNH_NON_INTERACTIVE=1 ;;
             --json) _aw_json=1 ;;
             *)
@@ -65714,7 +65902,7 @@ run_app_worlds_only() {
             ;;
         wine:run)
             [ -n "${_aw_target}" ] || { log_error "wine run needs an app id: --app-worlds wine run <appid>"; return 1; }
-            znh_wine_run_app "${_aw_target}"
+            znh_wine_run_app "${_aw_target}" "${_aw_detach}"
             return $?
             ;;
         wine:remove)
@@ -65737,7 +65925,7 @@ run_app_worlds_only() {
             ;;
         proton:run)
             [ -n "${_aw_target}" ] || { log_error "proton run needs an app id: --app-worlds proton run <appid>"; return 1; }
-            znh_proton_run_app "${_aw_target}"
+            znh_proton_run_app "${_aw_target}" "${_aw_detach}"
             return $?
             ;;
         proton:remove)
@@ -72968,7 +73156,11 @@ znh_wine_data_dir() {
 znh_wine_state_apps_set() {
     # Args: <appid> <spec|''> — set (or drop, when spec is empty) one wine
     # app entry in the state apps list ("appid:exename;appid2:exe2").
-    local _was_app="$1" _was_spec="$2" _was_cur _was_new="" _was_e
+    # v126.12 (live-caught: the state once carried the SAME app three times
+    # from the debug-install era — the drawer then rendered triple rows):
+    # the rebuilt list is now COLLAPSED per appid defensively, whatever the
+    # current value looks like.
+    local _was_app="$1" _was_spec="$2" _was_cur _was_new="" _was_e _was_dedup="" _was_k
     _was_cur="$(znh_app_worlds_state_read wine apps)"
     local IFS=';'
     # shellcheck disable=SC2086
@@ -72979,12 +73171,26 @@ znh_wine_state_apps_set() {
     done
     unset IFS
     [ -z "${_was_spec}" ] || _was_new="${_was_new:+${_was_new};}${_was_app}:${_was_spec}"
-    znh_app_worlds_state_set wine apps "${_was_new}"
+    # The collapse pass: keep the FIRST entry per appid (id anchored by the
+    # colon, so an id that is a prefix of another id never matches).
+    local IFS=';'
+    # shellcheck disable=SC2086
+    for _was_e in ${_was_new}; do
+        [ -n "${_was_e}" ] || continue
+        _was_k="${_was_e%%:*}"
+        case "${_was_dedup}" in *"${_was_k}:"*) continue ;; esac
+        _was_dedup="${_was_dedup:+${_was_dedup};}${_was_e}"
+    done
+    unset IFS
+    znh_app_worlds_state_set wine apps "${_was_dedup}"
     return 0
 }
 
 znh_wine_state_apps_count() {
-    printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | awk -F';' 'NF>0 && $1!="" {n++} END {print n+0}'
+    # v126.12 (live-caught): the old awk counted LINES (<=1 for any state
+    # value — a multi-app state reported Apps: 1). Count the real ';'
+    # separated entries.
+    printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' '
     return 0
 }
 
@@ -73385,6 +73591,18 @@ znh_wine_apps_user_mirror_write() {
     _zm_dir="${_zm_home}/.local/share/zypper-auto"
     _zm_file="${_zm_dir}/wine-apps.json"
     mkdir -p "${_zm_dir}" 2>/dev/null || true
+    # v126.12 (live-caught: the mirror was WIPED EMPTY by a user-context
+    # install run — as the desktop user the state read fails (0700 root
+    # dir) and the write then recorded that emptiness over good data, so
+    # every later menu launch lost the fallback): a NON-ROOT context whose
+    # state read yields NOTHING must not overwrite an existing mirror.
+    # Root always writes (it sees the truth); a non-root empty read is
+    # untrustworthy by construction.
+    if [ "$(id -u)" -ne 0 ] && [ -s "${_zm_file}" ] \
+       && [ -z "$(znh_app_worlds_state_read wine apps)" ] \
+       && [ -z "$(znh_app_worlds_state_read proton apps)" ]; then
+        return 0
+    fi
     ZNH_ZM_WINE="$(znh_app_worlds_state_read wine apps)" \
     ZNH_ZM_PROTON="$(znh_app_worlds_state_read proton apps)" \
     ZNH_ZM_OUT="${_zm_file}" python3 - <<'PYZM' 2>/dev/null || true
@@ -73405,10 +73623,16 @@ PYZM
 }
 
 znh_wine_run_app() {
-    # Args: <appid> — launch an installed wine app (its launcher Exec).
-    # v126.8: the state read falls back to the USER mirror (a menu launch
-    # runs as the desktop user, who cannot traverse /var/lib/zypper-auto).
-    local _zwr_app="$1" _zwr_exe _zwr_pfx _zwr_box
+    # Args: <appid> [detach 0|1] — launch an installed wine app (its
+    # launcher Exec). v126.8: the state read falls back to the USER mirror
+    # (a menu launch runs as the desktop user, who cannot traverse
+    # /var/lib/zypper-auto). v126.11: [detach] = fire-and-forget (the WebUI
+    # Run button + CLI convenience — nohup, the app outlives the caller);
+    # and the run line now carries the DESKTOP env explicitly (the v126.7/
+    # v126.9 pattern: DISPLAY falls back to :0 for root job contexts,
+    # XDG_RUNTIME_DIR is FORCED to the desktop user's runtime — sudo -u
+    # preserves the ambient one, which is root's /run/user/0 there).
+    local _zwr_app="$1" _zwr_detach="${2:-0}" _zwr_exe _zwr_pfx _zwr_box _zwr_duser _zwr_duid _zwr_dhome
     _zwr_exe="$(printf '%s' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -m1 "^${_zwr_app}:" | cut -d: -f2)"
     if [ -z "${_zwr_exe}" ] && [ -r "${HOME:-}/.local/share/zypper-auto/wine-apps.json" ]; then
         _zwr_exe="$(ZNH_ZR_APP="${_zwr_app}" python3 - <<'PYZR' 2>/dev/null || true
@@ -73432,8 +73656,40 @@ PYZR
         return 1
     fi
     _zwr_box="$(znh_wine_box_current)"
+    _zwr_duser="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _zwr_duid="$(id -u "${_zwr_duser}" 2>/dev/null || echo 1000)"
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_zwr_box}" -- env WINEPREFIX="${_zwr_pfx}" WINEARCH=win64 wine "${_zwr_exe}"
+    if [ "${_zwr_detach}" -eq 1 ]; then
+        # v126.13/v126.14 (live-caught TWICE): a plain nohup child is killed
+        # when the calling WebUI quick-action job unit ends (cgroup teardown);
+        # and a root SYSTEM transient unit cannot run sudo (SELinux denies
+        # init_t -> sudo_exec_t, status=203/EXEC) nor distrobox directly
+        # (exit 5). The WORKING shape (live-proven with the vlc GUI): a USER
+        # unit in the DESKTOP USER session — root reaches it via sudo (fine:
+        # the job unit is unconfined_service_t, only init_t was denied), the
+        # app runs as the session user with its bus/runtime/display, its own
+        # cgroup (systemctl --user status znh-wine-run-*), and the unit ends
+        # with the app itself. No systemd/bus -> the nohup fallback (a plain
+        # terminal has no cgroup teardown).
+        _zwr_dhome="$(getent passwd "${_zwr_duser}" 2>/dev/null | cut -d: -f6)"
+        local _zwr_unit="znh-wine-run-${_zwr_app}-$(date +%s)-$$"
+        local _zwr_dbus="unix:path=/run/user/${_zwr_duid}/bus"
+        if [ "$(id -u)" -eq 0 ] && command -v systemd-run >/dev/null 2>&1 \
+           && [ -S "/run/user/${_zwr_duid}/bus" ]; then
+            sudo -u "${_zwr_duser}" env HOME="${_zwr_dhome}" XDG_RUNTIME_DIR="/run/user/${_zwr_duid}" DBUS_SESSION_BUS_ADDRESS="${_zwr_dbus}" \
+                systemd-run --user --collect --quiet --unit="${_zwr_unit}" \
+                distrobox enter "${_zwr_box}" -- env WINEPREFIX="${_zwr_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwr_duid}" wine "${_zwr_exe}" >/dev/null 2>&1 || true
+        elif [ "$(id -u)" -ne 0 ] && command -v systemd-run >/dev/null 2>&1 \
+           && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+            systemd-run --user --collect --quiet --unit="${_zwr_unit}" \
+                distrobox enter "${_zwr_box}" -- env WINEPREFIX="${_zwr_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${_zwr_duid}}" wine "${_zwr_exe}" >/dev/null 2>&1 || true
+        else
+            nohup ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_zwr_box}" -- env WINEPREFIX="${_zwr_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwr_duid}" wine "${_zwr_exe}" >/dev/null 2>&1 &
+        fi
+        log_success "[wine] '${_zwr_app}' launched detached (its own user unit; close it with the app itself)."
+        return 0
+    fi
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} distrobox enter "${_zwr_box}" -- env WINEPREFIX="${_zwr_pfx}" WINEARCH=win64 DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_zwr_duid}" wine "${_zwr_exe}"
     return $?
 }
 
@@ -73599,23 +73855,35 @@ znh_proton_prefixes_dir() {
 
 znh_proton_state_apps_set() {
     # Args: <appid> <spec|''> — set/drop one proton app ("appid:exe;...").
-    local _pas_app="$1" _pas_spec="$2" _pas_cur _pas_new="" _pas_e
+    # v126.12: the same defensive per-appid collapse as the wine set.
+    local _pas_app="$1" _pas_spec="$2" _pas_cur _pas_new="" _pas_e _pas_dedup="" _pas_k
     _pas_cur="$(znh_app_worlds_state_read proton apps)"
     local IFS=';'
     # shellcheck disable=SC2086
     for _pas_e in ${_pas_cur}; do
         [ -n "${_pas_e}" ] || continue
-        case "${_pas_e}" in "${_pas_app}":*) continue ;; esac
+        case "${_pas_e}" in "${_pas_app}:*") continue ;; esac
         _pas_new="${_pas_new:+${_pas_new};}${_pas_e}"
     done
     unset IFS
     [ -z "${_pas_spec}" ] || _pas_new="${_pas_new:+${_pas_new};}${_pas_app}:${_pas_spec}"
-    znh_app_worlds_state_set proton apps "${_pas_new}"
+    local IFS=';'
+    # shellcheck disable=SC2086
+    for _pas_e in ${_pas_new}; do
+        [ -n "${_pas_e}" ] || continue
+        _pas_k="${_pas_e%%:*}"
+        case "${_pas_dedup}" in *"${_pas_k}:"*) continue ;; esac
+        _pas_dedup="${_pas_dedup:+${_pas_dedup};}${_pas_e}"
+    done
+    unset IFS
+    znh_app_worlds_state_set proton apps "${_pas_dedup}"
     return 0
 }
 
 znh_proton_state_apps_count() {
-    printf '%s\n' "$(znh_app_worlds_state_read proton apps)" | awk -F';' 'NF>0 && $1!="" {n++} END {print n+0}'
+    # v126.12: count the real ';'-separated entries (the old awk counted
+    # lines — <=1 for any state value).
+    printf '%s\n' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' '
     return 0
 }
 
@@ -73682,10 +73950,13 @@ EOF
 }
 
 znh_proton_run_app() {
-    # Args: <appid> — launch an installed proton app (its recorded exe).
-    # v126.8: the state read falls back to the USER mirror (the same
-    # menu-launch context fix as the wine run verb).
-    local _ppr_app="$1" _ppr_exe _ppr_pfx
+    # Args: <appid> [detach 0|1] — launch an installed proton app (its
+    # recorded exe). v126.8: the state read falls back to the USER mirror
+    # (the same menu-launch context fix as the wine run verb). v126.11:
+    # [detach] = fire-and-forget (the WebUI Run button; nohup) + the run
+    # line carries the DESKTOP env explicitly (the v126.9 pattern — XDG
+    # forced to the desktop user's runtime, DISPLAY falls back to :0).
+    local _ppr_app="$1" _ppr_detach="${2:-0}" _ppr_exe _ppr_pfx _ppr_duser _ppr_duid _ppr_dhome
     _ppr_exe="$(printf '%s' "$(znh_app_worlds_state_read proton apps)" | tr ';' '\n' | grep -m1 "^${_ppr_app}:" | cut -d: -f2-)"
     if [ -z "${_ppr_exe}" ] && [ -r "${HOME:-}/.local/share/zypper-auto/wine-apps.json" ]; then
         _ppr_exe="$(ZNH_ZR_APP="${_ppr_app}" python3 - <<'PYZR' 2>/dev/null || true
@@ -73706,9 +73977,36 @@ PYZR
     # the recorded name is the installer FILE name; resolve it in the
     # Downloads-style shared home when the absolute path is gone
     _ppr_pfx="$(znh_proton_prefixes_dir)/${_ppr_app}"
+    _ppr_duser="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    _ppr_duid="$(id -u "${_ppr_duser}" 2>/dev/null || echo 1000)"
     znh_app_worlds_ensure_engine_proton 1 || return 1
     znh_app_worlds_user_cmd
-    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env WINEPREFIX="${_ppr_pfx}" GAMEID=umu-default "$(znh_app_worlds_proton_umu_cmd)" "${_ppr_exe}"
+    if [ "${_ppr_detach}" -eq 1 ]; then
+        # v126.13/v126.14: the same real-detach fix as the wine run verb —
+        # a USER unit in the desktop session (a nohup child inside a WebUI
+        # job unit dies with the cgroup teardown; a root system transient
+        # unit cannot exec sudo under SELinux — init_t -> sudo_exec_t is
+        # denied). Live-proven shape: sudo (fine from the job context) to
+        # the desktop user, then systemd-run --user.
+        _ppr_dhome="$(getent passwd "${_ppr_duser}" 2>/dev/null | cut -d: -f6)"
+        local _ppr_unit="znh-proton-run-${_ppr_app}-$(date +%s)-$$"
+        local _ppr_dbus="unix:path=/run/user/${_ppr_duid}/bus"
+        if [ "$(id -u)" -eq 0 ] && command -v systemd-run >/dev/null 2>&1 \
+           && [ -S "/run/user/${_ppr_duid}/bus" ]; then
+            sudo -u "${_ppr_duser}" env HOME="${_ppr_dhome}" XDG_RUNTIME_DIR="/run/user/${_ppr_duid}" DBUS_SESSION_BUS_ADDRESS="${_ppr_dbus}" \
+                systemd-run --user --collect --quiet --unit="${_ppr_unit}" \
+                env WINEPREFIX="${_ppr_pfx}" GAMEID=umu-default DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_ppr_duid}" "$(znh_app_worlds_proton_umu_cmd)" "${_ppr_exe}" >/dev/null 2>&1 || true
+        elif [ "$(id -u)" -ne 0 ] && command -v systemd-run >/dev/null 2>&1 \
+           && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+            systemd-run --user --collect --quiet --unit="${_ppr_unit}" \
+                env WINEPREFIX="${_ppr_pfx}" GAMEID=umu-default DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${_ppr_duid}}" "$(znh_app_worlds_proton_umu_cmd)" "${_ppr_exe}" >/dev/null 2>&1 || true
+        else
+            nohup ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env WINEPREFIX="${_ppr_pfx}" GAMEID=umu-default DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_ppr_duid}" "$(znh_app_worlds_proton_umu_cmd)" "${_ppr_exe}" >/dev/null 2>&1 &
+        fi
+        log_success "[proton] '${_ppr_app}' launched detached (its own user unit; close it with the game itself)."
+        return 0
+    fi
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env WINEPREFIX="${_ppr_pfx}" GAMEID=umu-default DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="/run/user/${_ppr_duid}" "$(znh_app_worlds_proton_umu_cmd)" "${_ppr_exe}"
     return $?
 }
 
@@ -82834,7 +83132,8 @@ ${MT_FISH_EDITIONS_BLOCK}
 
 # v112/v113: App Worlds submenu (Android via Waydroid + macOS + Linux + Flatpak)
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds' -f -a "status android macos linux flatpak windows wine proton check heal setup run desktop pod doctor prewarm elevation --apply-waydroid"
-complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from proton' -f -a "status install run remove list --dry-run --yes --json"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from wine' -f -a "status install run remove list --dry-run --yes --json --detach"
+complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from proton' -f -a "status install run remove list --dry-run --yes --json --detach"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from elevation' -f -a "status enable disable"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows' -f -a "status setup reprovision list run desktop remove pod doctor --edition --dry-run --yes --json"
 complete -c zypper-auto-helper -n '__fish_seen_subcommand_from --app-worlds; and __fish_seen_subcommand_from windows; and __fish_seen_subcommand_from --edition' -f -a "tiny11 11 ltsc11 tiny10"
@@ -91550,6 +91849,14 @@ def _app_registry_quick_actions() -> dict:
                 "macos": ("MACOSAPPREMOVE", "the .app bundle from the Darling prefix (~/.darling)"),
                 "android": ("ANDROIDAPPREMOVE", "the APK from the Waydroid container + its launcher"),
                 "bridge": ("BRIDGEREMOVE", "the package inside its pm-bridge box (the exported launcher prunes itself)"),
+                # v126.11 (live-caught gap): the All Apps drawer rendered
+                # wine rows with Remove buttons (v125.7) but this map never
+                # generated an app-remove action for them — every click died
+                # as "unsupported action". wine + proton now generate like
+                # every other world (the CLI remove dispatcher already
+                # routed them; only the allowlist entry was missing).
+                "wine": ("WINEREMOVE", "the wine app: its per-app prefix + data drive + launcher (the Wine box stays for other apps)"),
+                "proton": ("PROTONREMOVE", "the Proton app: its per-app prefix + launcher (umu-run + the runtime stay for other apps)"),
             }
             if world in _removes:
                 phrase, what = _removes[world]
@@ -91564,6 +91871,27 @@ def _app_registry_quick_actions() -> dict:
                         f"the owning world ({what})."
                     ),
                     "warning": f"This uninstalls '{name}' ({world} world).",
+                }
+            # v126.11 (the user-s ask: win gets its own section): per-app RUN
+            # actions for the wine + proton worlds — the Windows-programs
+            # drawer Run buttons. Detached launches as the desktop user (the
+            # --detach verb returns immediately, so the app is never a job-
+            # timeout hostage; the 2h quick-action cap would kill a blocking
+            # run). needs_dash_user_env injects SUDO_USER so the helper
+            # resolves the desktop user home + prefixes.
+            if world in ("wine", "proton"):
+                out[f"app-run:{app_id}"] = {
+                    "title": f"Run {name} ({world})",
+                    "cmd": [HELPER_BIN, "--app-worlds", world, "run", app_id, "--detach"],
+                    "timeout_s": 120,
+                    "needs_confirm": False,
+                    "phrase": "",
+                    "needs_dash_user_env": True,
+                    "explain": (
+                        f"Launch the installed {world} app '{app_id}' detached as your desktop user (its "
+                        "per-app prefix; the app window opens on your desktop and this job returns "
+                        "immediately — close the app with the app itself)."
+                    ),
                 }
     except Exception:
         out = {}
