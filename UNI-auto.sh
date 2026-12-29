@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.27"
+ZNH_VERSION="126.28"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65302,6 +65302,107 @@ znh_app_worlds_android_apk() {
     return 1
 }
 
+znh_wine_shortcuts_sync() {
+    # v126.28 (the user's ask): the SHORTCUT AUTO-DETECT pass for the wine
+    # world — the Start-Menu .lnk files a Windows installer creates inside
+    # a per-app prefix are discovered, resolved to their real target exes
+    # and registered as first-class program entries ("<appid>__<slug>"),
+    # so EVERY installed program gets its own KDE menu launcher, registry
+    # row, WebUI Windows-programs row and Run button — the wine-world
+    # mirror of the Android launcher-sync and the Windows-VM discovery.
+    # Also PRUNES program entries whose exe is gone (an app removed inside
+    # Windows disappears from the menu honestly). Called from the registry
+    # build (every install + the daily timer + the WebUI refresh). Fixture
+    # mode: no-op. Best-effort by design — nothing here ever fails a build.
+    local _zwss_dir _zwss_row _zwss_id _zwss_exe _zwss_lnk _zwss_app _zwss_slug _zwss_name _zwss_res
+    if znh_app_worlds_fixture_mode; then
+        return 0
+    fi
+    _zwss_dir="$(znh_wine_prefixes_dir)"
+    [ -d "${_zwss_dir}" ] || return 0
+    # --- PRUNE: program entries (id has '__') whose recorded exe is gone ---
+    printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -v '^$' | while IFS= read -r _zwss_row; do
+        _zwss_id="${_zwss_row%%:*}"
+        case "${_zwss_id}" in *__*) ;; *) continue ;; esac
+        _zwss_exe="${_zwss_row#*:}"
+        [ -n "${_zwss_exe}" ] || continue
+        if [ ! -e "${_zwss_exe}" ]; then
+            rm -f "$(znh_app_worlds_apps_dir)/${_zwss_id}.desktop" 2>/dev/null || true
+            znh_wine_state_apps_set "${_zwss_id}" ""
+        fi
+    done
+    # --- DISCOVER: every per-app prefix's Start Menu + Desktop .lnk files.
+    # v126.28 (live-caught with a REAL wine-created .lnk): modern wine puts
+    # the per-user Start Menu under users/<u>/AppData/Roaming/Microsoft/
+    # Windows/Start Menu (the bare users/<u>/Start Menu form is the OLD
+    # layout); ALL-USERS shortcuts land in ProgramData/Microsoft/Windows/
+    # Start Menu, and installers also drop Desktop .lnk files — scan them
+    # all so nothing an installer did escapes the auto-detect.
+    find "${_zwss_dir}" \
+        \( -path "*/drive_c/users/*/Start Menu/*" \
+        -o -path "*/drive_c/users/*/AppData/Roaming/Microsoft/Windows/Start Menu/*" \
+        -o -path "*/drive_c/ProgramData/Microsoft/Windows/Start Menu/*" \
+        -o -path "*/drive_c/users/*/Desktop/*" \) \
+        -iname '*.lnk' 2>/dev/null | while IFS= read -r _zwss_lnk; do
+        _zwss_app="${_zwss_lnk#"${_zwss_dir}"/}"
+        _zwss_app="${_zwss_app%%/*}"
+        case "${_zwss_app}" in _wine-tools|"") continue ;; esac
+        _zwss_res="$(ZNH_LNK="${_zwss_lnk}" ZNH_PFX="${_zwss_dir}/${_zwss_app}" python3 - <<'PYWS' 2>/dev/null || true
+import os
+lnk = os.environ["ZNH_LNK"]
+pfx = os.environ["ZNH_PFX"]
+try:
+    data = open(lnk, "rb").read()
+except Exception:
+    raise SystemExit(0)
+BS = chr(92)
+best = ""
+def consider(cand):
+    global best
+    k = max(cand.rfind(":" + BS), cand.rfind(":/"))
+    if k < 1 or k + 1 >= len(cand):
+        return
+    w = cand[k-1:]
+    if len(w) < 5 or w[1] != ":":
+        return
+    unix = os.path.join(pfx, "dosdevices", w[0].lower() + ":", w[3:].replace(BS, "/"))
+    if os.path.exists(unix) and (not best or len(w) < len(best)):
+        best = unix
+for view in (data.decode("utf-16-le", "ignore"), data.decode("latin-1", "ignore")):
+    low = view.lower()
+    pos = 0
+    while True:
+        i = low.find(".exe", pos)
+        if i < 0:
+            break
+        j = i
+        while j > 0 and (i - j) < 260:
+            c = view[j-1]
+            if c < " " or c in "<>|?*" or c == chr(34):
+                break
+            j -= 1
+        consider(view[j:i+4])
+        pos = i + 4
+if best:
+    name = os.path.splitext(os.path.basename(lnk))[0]
+    print(best + chr(9) + name)
+PYWS
+)"
+        [ -n "${_zwss_res}" ] || continue
+        _zwss_exe="${_zwss_res%%$'\t'*}"
+        _zwss_name="${_zwss_res#*$'\t'}"
+        _zwss_slug="$(printf '%s' "${_zwss_name}" | LC_ALL=C tr -cd 'A-Za-z0-9._-' | tr '[:upper:]' '[:lower:]' | cut -c1-40)"
+        [ -n "${_zwss_slug}" ] || continue
+        if [ -z "$(printf '%s' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -m1 "^${_zwss_app}__${_zwss_slug}:")" ]; then
+            znh_wine_state_apps_set "${_zwss_app}__${_zwss_slug}" "${_zwss_exe}"
+            znh_wine_launcher_write "${_zwss_app}__${_zwss_slug}" "${_zwss_name}"
+            znh_wine_apps_user_mirror_write
+            log_info "[wine] shortcut auto-detect: registered '${_zwss_name}' (from the ${_zwss_app} prefix's Start Menu)."
+        fi
+    done
+    return 0
+}
+
 znh_app_registry_build() {
     # Phase 6: aggregate EVERY world into the registry JSON (atomic write).
     # Sources: flatpak = LIVE (flatpak list --app --json under LC_ALL=C — its
@@ -65309,6 +65410,10 @@ znh_app_registry_build() {
     # *aydroid* .desktop launchers in the user's applications dir); linux +
     # macos = persisted module state. Check-all passes the live flatpak
     # update flags through ZNH_APP_WORLDS_FLATPAK_UPDATES.
+    # v126.28: wine state first passes through the shortcut auto-detect
+    # (Start-Menu .lnk -> program entries) so the registry always reflects
+    # what the installers actually installed.
+    znh_wine_shortcuts_sync
     local _argb_tmp_fp _argb_tmp_and _argb_apps _argb_f _argb_name _argb_dir
     _argb_dir="$(dirname "${ZNH_APP_REGISTRY_FILE}")"
     mkdir -p "${_argb_dir}" 2>/dev/null || true
@@ -73858,6 +73963,12 @@ PYZR
     fi
     [ -n "${_zwr_exe}" ] || { log_error "no wine app named '${_zwr_app}' (see: zypper-auto-helper --app-worlds wine list)"; return 1; }
     _zwr_pfx="$(znh_wine_prefixes_dir)/${_zwr_app}"
+    # v126.28: program entries (auto-detected Start-Menu shortcuts, id
+    # "<appid>__<slug>") run in their OWNING app's prefix — the full-id
+    # dir does not exist, so fall back to the base appid before the check.
+    if [ ! -d "${_zwr_pfx}" ]; then
+        _zwr_pfx="$(znh_wine_prefixes_dir)/$(printf '%s' "${_zwr_app%%__*}")"
+    fi
     if [ ! -d "${_zwr_pfx}" ]; then
         log_error "the prefix for '${_zwr_app}' is gone — remove the app and re-install it (the recipe is kept in the state)."
         return 1
