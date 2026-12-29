@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.15"
+ZNH_VERSION="126.20"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37091,7 +37091,7 @@ generate_dashboard() {
         if (w.wine_installed) {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">engine ready • box ' + _znhAppWorldsEscape(w.wine_box || 'appworlds-wine') + ' • ' + String(w.wine_apps || 0) + ' wine app(s) • shared D: drive: ' + _znhAppWorldsEscape(w.drive || '~/Wine') + (w.drive_present ? ' (present — in the Dolphin sidebar)' : ' (created on the next install)') + '</div>');
         } else {
-            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not provisioned yet — the first .exe install (engine choice: Wine) creates the box automatically (arch-linux + wine + winetricks + Vulkan + Mono + Gecko).</div>');
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not provisioned yet — the next .exe install (engine choice: Wine) OR a Run click rebuilds the box automatically (arch-linux + wine + winetricks + Vulkan + Mono + Gecko). Your installed apps live in per-app prefixes outside the box — they are never lost with it.</div>');
         }
         html.push('</div>');
         // --- the Proton engine card ---
@@ -73270,6 +73270,15 @@ znh_app_worlds_ensure_engine_wine() {
         log_error "[wine] the box creation failed (network? image pull?)."
         return 1
     fi
+    # v126.17 (live-caught in the deleted-box heal test): a freshly created
+    # distrobox sits in CREATED state — the distrobox-init (user +
+    # passwordless sudo setup) only runs when the container STARTS, and the
+    # sudo wait loop below uses podman exec, which needs a RUNNING
+    # container (the loop burned through in ~60s with exec failing on every
+    # try: "can only create exec sessions on running containers"). START
+    # the box explicitly right after the create — idempotent (an already-
+    # running container is a no-op) and safe for every image.
+    ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman start "${_znw_box}" >/dev/null 2>&1 || true
     # v124.0 (live-caught in the round-trip): the FIRST distrobox enter
     # runs the full distrobox-init (user + passwordless sudo setup) — an
     # engine install entering immediately after the create races it and
@@ -73288,6 +73297,25 @@ znh_app_worlds_ensure_engine_wine() {
         log_error "[wine] the box init never made sudo usable — inspect: podman logs ${_znw_box}"
         return 1
     fi
+    # v126.18 (live-caught in the deleted-box heal test): sudo being usable
+    # does NOT mean the distrobox-init FINISHED — an engine-install enter
+    # that hits the mid-init box fails fast (two ~15s failures, then the
+    # honest error). Wait for a plain ENTER to succeed — the first enter
+    # also completes whatever init remains — bounded, same shape as the
+    # sudo loop above it.
+    local _znw_en_try _znw_en_ok=0
+    for _znw_en_try in 1 2 3 4 5 6; do
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 90 distrobox enter "${_znw_box}" -- true >/dev/null 2>&1; then
+            _znw_en_ok=1
+            break
+        fi
+        log_info "[wine] waiting for the fresh box to finish its init (enter not ready yet; try ${_znw_en_try}/6)..."
+        sleep 10
+    done
+    if [ "${_znw_en_ok}" -ne 1 ]; then
+        log_error "[wine] the fresh box never became enterable — inspect: podman logs ${_znw_box}"
+        return 1
+    fi
     # In-box engine install (idempotent: only when wine does not answer).
     # NOTE: no apostrophes inside the single-quoted in-box script (the
     # v122.76 sh-c-quote lint class). One retry for a slow mirror.
@@ -73300,7 +73328,14 @@ znh_app_worlds_ensure_engine_wine() {
         # matched -> lib32 silently skipped), and vulkan-tools (the
         # diagnostics) was never installed. Fixed: correct names + an
         # append-when-missing multilib section.
-        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; sudo pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/dev/null 2>&1; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/dev/null 2>&1 || true; exit 0'; then
+        # v126.19 (live-caught twice in the heal tests): (1) a KILLED pacman
+        # (a cut run, a timeout) leaves /var/lib/pacman/db.lck behind and
+        # every later pacman fails INSTANTLY and silently — clear the stale
+        # lock first, but ONLY when no pacman is actually running (pgrep);
+        # (2) pacman output was fully hidden, so the instant failures were
+        # undiagnosable — pacman now logs to /tmp/znh-pac.log and its tail is
+        # printed on failure (no apostrophes — the sh-c-quote lint).
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 900 distrobox enter "${_znw_box}" -- sh -lc 'command -v wine >/dev/null 2>&1 && exit 0; pgrep -x pacman >/dev/null 2>&1 || sudo rm -f /var/lib/pacman/db.lck 2>/dev/null || true; sudo pacman -Sy --needed --noconfirm wine winetricks vulkan-icd-loader vulkan-radeon vulkan-tools >/tmp/znh-pac.log 2>&1 || { tail -n 5 /tmp/znh-pac.log; exit 1; }; command -v wine >/dev/null 2>&1 || exit 1; grep -q "^\[multilib\]" /etc/pacman.conf 2>/dev/null || printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" | sudo tee -a /etc/pacman.conf >/dev/null 2>&1 || true; sudo pacman -Sy --needed --noconfirm lib32-vulkan-icd-loader lib32-vulkan-radeon >/tmp/znh-pac32.log 2>&1 || { tail -n 3 /tmp/znh-pac32.log; true; }; exit 0'; then
             _znw_ins_rc=0
             break
         fi
@@ -73674,6 +73709,20 @@ PYZR
     _zwr_duser="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
     _zwr_duid="$(id -u "${_zwr_duser}" 2>/dev/null || echo 1000)"
     znh_app_worlds_user_cmd
+    # v126.16/v126.18 (the user's ask: FULLY heal — caught TWICE): a Run now
+    # ALWAYS goes through the engine ensure, exactly like the proton run
+    # verb. v126.16 checked only podman-exists — that healed the DELETED box
+    # but a HALF-provisioned box (created + started, wine never installed —
+    # the exact state the first heal test left behind) slipped past the
+    # check and the run died on a missing wine. The ensure's own fast path
+    # is the correct, self-diagnosing gate: box present AND wine answers ->
+    # an instant no-op; anything else (box gone, box broken, engine missing)
+    # -> the full provision. Cost: one enter-based wine check (~2-5s warm)
+    # per launch — the price of full self-heal. Works from every context
+    # (the box is rootless — a menu launch as the desktop user heals it).
+    if ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_ensure_engine_wine 1 || return 1
+    fi
     if [ "${_zwr_detach}" -eq 1 ]; then
         # v126.13/v126.14 (live-caught TWICE): a plain nohup child is killed
         # when the calling WebUI quick-action job unit ends (cgroup teardown);
@@ -91895,10 +91944,17 @@ def _app_registry_quick_actions() -> dict:
             # run). needs_dash_user_env injects SUDO_USER so the helper
             # resolves the desktop user home + prefixes.
             if world in ("wine", "proton"):
+                # v126.16 (the user's ask: fully heal): a wine Run can REBUILD
+                # a deleted engine box before launching — the timeout now
+                # covers a full provision (image is cached; wine + Vulkan +
+                # Mono/Gecko install takes a couple of minutes). Normal runs
+                # still return in ~1s (the detach) — the timeout is only the
+                # ceiling for the heal case.
+                _run_timeout = 20 * 60 if world == "wine" else 10 * 60
                 out[f"app-run:{app_id}"] = {
                     "title": f"Run {name} ({world})",
                     "cmd": [HELPER_BIN, "--app-worlds", world, "run", app_id, "--detach"],
-                    "timeout_s": 120,
+                    "timeout_s": _run_timeout,
                     "needs_confirm": False,
                     "phrase": "",
                     "needs_dash_user_env": True,
@@ -91906,6 +91962,9 @@ def _app_registry_quick_actions() -> dict:
                         f"Launch the installed {world} app '{app_id}' detached as your desktop user (its "
                         "per-app prefix; the app window opens on your desktop and this job returns "
                         "immediately — close the app with the app itself)."
+                        + (" If the engine box was deleted, the Run REBUILDS it automatically first "
+                           "(arch-linux + wine + Vulkan + Mono/Gecko, a couple of minutes) — your apps "
+                           "and their prefixes are never lost with the box." if world == "wine" else "")
                     ),
                 }
     except Exception:
