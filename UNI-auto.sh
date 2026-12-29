@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.35"
+ZNH_VERSION="126.36"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -74682,13 +74682,25 @@ znh_wine_or_windows_install() {
     # Interactive: ask. Non-interactive (--yes / no tty): Wine first (the
     # plan auto-pick), and znh_wine_install_app falls back to the VM on
     # failure — so the redirect is automatic either way.
-    local _zow_file="$1" _zow_dry="$2" _zow_yes="$3" _zow_choice
+    local _zow_file="$1" _zow_dry="$2" _zow_yes="$3" _zow_choice _zow_magic _zow_hdr="" _zow_tag=""
     [ -f "${_zow_file}" ] || { log_error "no such file: ${_zow_file}"; return 1; }
+    # v126.36 (the user's ask): the file picker's ENGINE CHOICE knows the
+    # KIND — an MSI (OLE magic, never the extension) is named as Windows'
+    # OWN installer service (msiexec, the Add/Remove-Programs engine) in the
+    # dialog title + the Wine and Proton option lines; the engines run it
+    # via msiexec (v126.35).
+    _zow_magic="$(head -c 8 "${_zow_file}" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    case "${_zow_magic}" in
+        d0cf11e0a1b11ae1)
+            _zow_hdr=" — an MSI installer: Windows own installer service (msiexec, the Add/Remove-Programs engine) runs it in the Wine and Proton engines"
+            _zow_tag=" [MSI: msiexec — Windows own installer service]"
+            ;;
+    esac
     if [ -t 0 ] && [ "${_zow_yes}" -ne 1 ] && [ "${ZNH_NON_INTERACTIVE:-0}" -ne 1 ]; then
         echo ""
-        echo "A Windows program detected: $(basename "${_zow_file}")"
-        echo "  1) Wine world        FAST — the Wine compatibility stack in a rootless container (no licensing, seconds to start; a compatibility risk for some apps)"
-        echo "  2) Proton            GAMES — umu-run: Proton + the Steam Linux Runtime with DXVK, VKD3D, esync"
+        echo "A Windows program detected: $(basename "${_zow_file}")${_zow_hdr}"
+        echo "  1) Wine world        FAST — the Wine compatibility stack in a rootless container (no licensing, seconds to start; a compatibility risk for some apps)${_zow_tag}"
+        echo "  2) Proton            GAMES — umu-run: Proton + the Steam Linux Runtime with DXVK, VKD3D, esync${_zow_tag}"
         echo "                        and the protonfixes game-fix database built in (no Steam needed; the first"
         echo "                        run downloads the runtime + Proton, ~1GB once)"
         echo "  3) Real Windows VM   GUARANTEED — WinPodX: a full Windows in a KVM container (unattended install, native RemoteApp windows; ~7.5 GB, 5-10 min first time)"
@@ -74709,9 +74721,9 @@ znh_wine_or_windows_install() {
         # headless run (no tty AND no dialog tool, or --yes) keeps the
         # auto-pick (Wine first, the Windows VM as the automatic fallback).
         if [ "${_zow_yes}" -ne 1 ] && [ -n "$(znh_gui_tool)" ]; then
-            _zow_choice="$(znh_gui_pick "A Windows program: $(basename "${_zow_file}") — which engine?" \
-                "wine" "Wine world — fast (the compatibility stack in a container; seconds to start)" \
-                "proton" "Proton — for games (umu-run: DXVK + VKD3D + esync + game fixes; no Steam; first run downloads ~1GB)" \
+            _zow_choice="$(znh_gui_pick "A Windows program: $(basename "${_zow_file}") — which engine?${_zow_hdr}" \
+                "wine" "Wine world — fast (the compatibility stack in a container; seconds to start)${_zow_tag}" \
+                "proton" "Proton — for games (umu-run: DXVK + VKD3D + esync + game fixes; no Steam; first run downloads ~1GB)${_zow_tag}" \
                 "windows" "Real Windows VM — guaranteed (WinPodX; native windows; big first-time setup)" \
                 "cancel" "Cancel — install nothing")" || true
             case "${_zow_choice}" in
