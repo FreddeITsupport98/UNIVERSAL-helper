@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.28"
+ZNH_VERSION="126.29"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -65314,7 +65314,7 @@ znh_wine_shortcuts_sync() {
     # Windows disappears from the menu honestly). Called from the registry
     # build (every install + the daily timer + the WebUI refresh). Fixture
     # mode: no-op. Best-effort by design — nothing here ever fails a build.
-    local _zwss_dir _zwss_row _zwss_id _zwss_exe _zwss_lnk _zwss_app _zwss_slug _zwss_name _zwss_res
+    local _zwss_dir _zwss_row _zwss_id _zwss_exe _zwss_lnk _zwss_app _zwss_slug _zwss_name _zwss_res _zwss_ids _zwss_lf _zwss_exec _zwss_pd
     if znh_app_worlds_fixture_mode; then
         return 0
     fi
@@ -65330,6 +65330,44 @@ znh_wine_shortcuts_sync() {
             rm -f "$(znh_app_worlds_apps_dir)/${_zwss_id}.desktop" 2>/dev/null || true
             znh_wine_state_apps_set "${_zwss_id}" ""
         fi
+    done
+    # --- v126.29 STALE PASS (the user's ask: recovery + stale at the SAME
+    # level of care as the shortcut auto-detect). (a) BASE app entries: the
+    # app is gone when its prefix dir is gone or its recorded exe vanished —
+    # drop the entry + its menu launcher (the __ program children were
+    # pruned above). Honest limit: an app UNINSTALLED INSIDE Windows keeps
+    # its prefix dir, so the base entry stays — its Start-Menu programs
+    # prune themselves via the exe check.
+    printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | grep -v '^$' | while IFS= read -r _zwss_row; do
+        _zwss_id="${_zwss_row%%:*}"
+        case "${_zwss_id}" in *__*) continue ;; esac
+        _zwss_exe="${_zwss_row#*:}"
+        if [ ! -d "${_zwss_dir}/${_zwss_id}" ] || { [ -n "${_zwss_exe}" ] && [ ! -e "${_zwss_exe}" ]; }; then
+            rm -f "$(znh_app_worlds_apps_dir)/${_zwss_id}.desktop" 2>/dev/null || true
+            znh_wine_state_apps_set "${_zwss_id}" ""
+            log_info "[wine] stale pass: the app '${_zwss_id}' is gone (prefix or exe missing) — entry + launcher pruned."
+        fi
+    done
+    _zwss_ids="$(printf '%s\n' "$(znh_app_worlds_state_read wine apps)" | tr ';' '\n' | cut -d: -f1 | tr '\n' ' ')"
+    # (b) orphan LAUNCHERS: a .desktop whose Exec runs a wine app id that is
+    # no longer in the state (a half-failed remove, a hand-edit) is
+    # provably dead — remove the file. The wine TOOL launchers exec the
+    # 'wine tool' verb and never match this pattern.
+    find "$(znh_app_worlds_apps_dir)" -maxdepth 1 -name '*.desktop' -type f 2>/dev/null | while IFS= read -r _zwss_lf; do
+        _zwss_exec="$(sed -n 's/^Exec=.*--app-worlds wine run //p' "${_zwss_lf}" 2>/dev/null | head -n1 | awk '{print $1}')"
+        [ -n "${_zwss_exec}" ] || continue
+        case " ${_zwss_ids} " in *" ${_zwss_exec} "*) continue ;; esac
+        rm -f "${_zwss_lf}" 2>/dev/null || true
+        log_info "[wine] stale pass: the launcher '$(basename "${_zwss_lf}")' targets the unregistered app '${_zwss_exec}' — removed."
+    done
+    # (c) orphan PREFIXES: a prefix dir with no state entry (a cancelled
+    # install, a manual experiment) is USER DATA — reported with the manual
+    # cleanup path, NEVER auto-deleted (the heal's never-destroy posture).
+    find "${_zwss_dir}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while IFS= read -r _zwss_pd; do
+        _zwss_id="$(basename "${_zwss_pd}")"
+        [ "${_zwss_id}" = "_wine-tools" ] && continue
+        case " ${_zwss_ids} " in *" ${_zwss_id} "*) continue ;; esac
+        log_info "[wine] stale pass: the prefix '${_zwss_id}' has no registered app — KEPT (user data); remove it manually if unwanted: rm -rf '${_zwss_pd}'"
     done
     # --- DISCOVER: every per-app prefix's Start Menu + Desktop .lnk files.
     # v126.28 (live-caught with a REAL wine-created .lnk): modern wine puts
@@ -74050,6 +74088,11 @@ znh_wine_remove_app() {
         "FAILCHECK (no silent defaults): non-interactive remove requires --yes." || return 1
     rm -rf -- "${_zwm_pfx}" "${_zwm_data}" 2>/dev/null || true
     rm -f "$(znh_app_worlds_apps_dir)/${_zwm_app}.desktop" 2>/dev/null || true
+    # v126.29: the STAGED installer copies (.stage/<appid>__*) are
+    # app-owned garbage once the app is removed — the prefix (and with it
+    # the recipe that referenced the staged path) is deleted above; the
+    # user's original file still lives wherever they downloaded it.
+    rm -f -- "$(znh_wine_data_dir)/.stage/${_zwm_app}__"* 2>/dev/null || true
     znh_wine_state_apps_set "${_zwm_app}" ""
     # v126.25 (live-caught: the remove left the USER mirror stale — the
     # install flows rewrite it, the remove flows never did): refresh it so
@@ -74754,6 +74797,28 @@ znh_app_worlds_heal() {
     if [ "${_hl_timer}" -eq 0 ]; then
         echo ""
         echo "App Worlds — self-heal pass (conservative: repair, never destroy)"
+    fi
+    # 1b) v126.29 (the user's ask — recovery + stale at the same level of
+    #     care): the WINE engine. When the state says installed + apps are
+    #     registered but the BOX container is missing, REPORT it — the heal
+    #     never recreates a deliberately destroyed box (its posture), but
+    #     the user must not sit on a silently-broken world: a once-daily
+    #     notification (a stamp file, so the 1-minute quiet timer can never
+    #     spam) says the next Run/install rebuilds it automatically (the
+    #     v126.16-v126.22 self-heal).
+    if [ "$(znh_app_worlds_state_read wine installed)" = "true" ] \
+       && [ -n "$(znh_app_worlds_state_read wine apps)" ] \
+       && ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_user_cmd
+        if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists "$(znh_wine_box_current)" 2>/dev/null; then
+            log_info "[wine] heal: the engine box is missing while apps are registered — NOT recreating from the heal (the never-recreate posture); the next Run/install rebuilds it automatically."
+            if [ "$(( $(date +%s) - $(cat "${ZNH_APP_WORLDS_STATE_DIR}/wine-box-missing.state" 2>/dev/null || printf '%s' '0') ))" -gt 86400 ] 2>/dev/null; then
+                printf '%s' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/wine-box-missing.state" 2>/dev/null || true
+                znh_notify_desktop "Wine engine box missing" \
+                    "The Wine engine box is gone while apps are registered — the next Run or install rebuilds it automatically (a couple of minutes). Nothing was recreated by the heal." normal >/dev/null 2>&1 || true
+                _hl_fixed="${_hl_fixed:+${_hl_fixed}; }wine engine box reported missing"
+            fi
+        fi
     fi
     # 1) Waydroid service: installed but stopped -> start it (root; guarded;
     #    fixture mode logs only — a harness must never touch real units).
