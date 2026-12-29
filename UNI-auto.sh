@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.32"
+ZNH_VERSION="126.33"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37409,6 +37409,17 @@ generate_dashboard() {
         html.push(row('winpodx', d.winpodx ? 'installed' : 'not installed (auto-installed by Set up Windows)'));
         html.push(row('pod', d.pod || 'unknown'));
         html.push(row('apps registered', d.apps || 0));
+        // v126.33 (the user's ask: the Windows engine gets the same update
+        // care): the CONTAINER-image marker — "true" when the pod still
+        // runs an older image than the newest pulled one (the same local
+        // method as the distrobox badge; the container is not a distrobox
+        // so it was invisible before). Recreate with winpodx's own flow to
+        // run the new image (the Windows disk is a volume — it survives).
+        if (String(d.image_update) === 'true') {
+            html.push('<div style="margin-top:4px; font-size:0.86rem; color:var(--muted); font-weight:800;">• <span style="color: rgba(250,204,21,0.95); font-weight:900;">CONTAINER IMAGE UPDATE AVAILABLE</span> — the pod runs an older image than the newest pulled one. Recreate via your winpodx flow to run it (the Windows disk is a volume — it survives a recreate).</div>');
+        }
+        // The honest line: the Windows OS itself updates INSIDE the guest.
+        html.push('<div style="margin-top:4px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight:800;">Windows OS updates install inside the guest (Windows Update, its own schedule while the VM runs) — out of reach from the host side; winpodx exposes no guest-exec verb.</div>');
         // v125.4 (W1, the edition plan): the EDITION picker — one button per
         // catalog row (label + source + size + the honest note in the title).
         // Tiny 11 first (the recommended default). Delegation (v125.2) wires
@@ -63910,7 +63921,17 @@ znh_app_worlds_images_update() {
     znh_ensure_podman_available "the container image updater" "${_awiu_yes}" || return 1
     znh_app_worlds_user_cmd
     _awiu_boxes="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman ps -a --format '{{.Names}}\t{{.Labels}}' 2>/dev/null | awk -F'\t' '$2 ~ /distrobox/ {print $1}' | paste -sd' ' - 2>/dev/null || true)"
-    [ -n "${_awiu_boxes}" ] || { log_info "[app-worlds] no distrobox containers on this machine — nothing to update."; return 0; }
+    # v126.33 (the user's ask: the WINDOWS engine gets the same care): the
+    # winpodx-windows CONTAINER is not a distrobox (no label) so the distrobox
+    # filter never saw it — include it when present so "Update all images"
+    # also pulls the dockur/windows image (QEMU/stack updates). The pull
+    # NEVER recreates the pod (same never-recreate posture; the Windows
+    # drawer shows the stale-image marker when a newer one arrived).
+    if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null \
+       && ! printf '%s' " ${_awiu_boxes} " | grep -q " winpodx-windows "; then
+        _awiu_boxes="${_awiu_boxes:+${_awiu_boxes} }winpodx-windows"
+    fi
+    [ -n "${_awiu_boxes}" ] || { log_info "[app-worlds] no helper-managed containers on this machine — nothing to update."; return 0; }
     echo ""
     echo "App Worlds — global container image update (${_awiu_boxes})"
     if [ "${_awiu_dry}" -eq 1 ]; then
@@ -68404,6 +68425,38 @@ znh_windows_ensure_rdp_user() {
     return 0
 }
 
+znh_app_worlds_windows_image_update_state() {
+    # v126.33 (the user's ask: the WINDOWS engine gets the same update
+    # care): prints the winpodx-windows CONTAINER-image staleness — "true"
+    # when the container runs an older image ID than the image's current
+    # local ID (a newer one was pulled), "false" when current, "" when
+    # there is no Windows container. The same pure-local method as the
+    # distrobox stale-image flags; the container is NOT a distrobox (no
+    # label) so it was invisible to the linux-world probe — its own probe
+    # now. The Windows OS ITSELF updates inside the guest (Windows
+    # Update's own schedule while the VM runs) — honestly out of reach
+    # from the host side (winpodx exposes no guest-exec verb).
+    local _wwiu_cimg _wwiu_limg
+    if znh_app_worlds_fixture_mode; then
+        printf '%s' ''
+        return 0
+    fi
+    command -v podman >/dev/null 2>&1 || { printf '%s' ''; return 0; }
+    znh_app_worlds_user_cmd
+    if ! ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null; then
+        printf '%s' ''
+        return 0
+    fi
+    _wwiu_cimg="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.Image}}' winpodx-windows 2>/dev/null || true)"
+    _wwiu_limg="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.ImageName}}' winpodx-windows 2>/dev/null | xargs -r podman image inspect -f '{{.Id}}' 2>/dev/null || true)"
+    if [ -n "${_wwiu_cimg}" ] && [ -n "${_wwiu_limg}" ] && [ "${_wwiu_cimg}" != "${_wwiu_limg}" ]; then
+        printf '%s' 'true'
+    else
+        printf '%s' 'false'
+    fi
+    return 0
+}
+
 znh_app_worlds_windows_caps() {
     # The Windows-world capability probe (the P4 pattern): KVM reachable,
     # CPU virt extensions, podman + a compose provider, FreeRDP 3+, winpodx.
@@ -68737,7 +68790,12 @@ znh_app_worlds_windows_status() {
         # hand-built JSON unparseable (json.loads fails -> the endpoint
         # 502s with 'windows status failed'). Tabs/newlines are flattened
         # to spaces above (raw control chars are invalid in JSON strings).
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s"}\n' \
+        # v126.33: image_update — the winpodx-windows CONTAINER-image
+        # staleness ("" = no Windows container); the Windows OS itself
+        # updates inside the guest (out of reach from the host).
+        local _ewsi_imgupd
+        _ewsi_imgupd="$(znh_app_worlds_windows_image_update_state)"
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
@@ -68752,7 +68810,8 @@ znh_app_worlds_windows_status() {
             "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_client}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_vmram}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_vmcput}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+            "$(printf '%s' "${_ews_vmcput}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')" \
+            "${_ewsi_imgupd}"
         return 0
     fi
     echo ""
