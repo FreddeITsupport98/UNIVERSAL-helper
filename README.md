@@ -38,6 +38,9 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
   - Feature highlights (v93–v107)
   - My tools (vfio — external GitHub tools)
   - App Worlds (Android + macOS + Linux + Flatpak)
+  - The Wine + Proton engines (v124–v126 — Windows programs, the fast way)
+  - The Windows worlds matured (allocation, autostart, updates, removal)
+  - Self-healing + recovery + stale care
   - The unified `app` verb + All Apps registry
   - The goal
   - Key features
@@ -65,6 +68,9 @@ If you like opinionated, **safety‑first** automation – with clear logs and a
 - [Install from ANY file manager (+ the GUI pickers)](#fm-install)
 - [The Windows World (WinPodX — real Windows on Podman)](#windows-world)
 - [App Worlds (Android via Waydroid + macOS via Darling)](#app-worlds)
+- [The Wine + Proton engines (v124–v126 — Windows programs, the fast way)](#wine-proton-engines)
+- [The Windows worlds matured (v122–v126: allocation, autostart, updates, removal)](#windows-matured)
+- [Self-healing + recovery + stale care (v126)](#self-healing-recovery)
 - [The unified `app` verb + All Apps registry (v113)](#app-verb)
 - [The goal](#goal)
 - [Key features](#key-features)
@@ -219,6 +225,87 @@ The new **`zypper-auto-app-worlds.service` + `.timer`** run **`--app-worlds chec
 ### 🧹 Uninstaller posture
 
 The uninstaller removes only the helper's own state (`/var/lib/zypper-auto/app-worlds-state.json`) + its empty-only download cache; the **deployed Waydroid/Darling installs are intentionally kept** (installed Android/macOS apps still depend on them — the same convention as vfio and the arch repos), with the removal commands printed in the dry-run list. Shell completions updated for bash/zsh/fish.
+
+-----
+
+<a id="wine-proton-engines"></a>
+## 🍷 The Wine + Proton engines (v124–v126 — Windows programs, the fast way)
+
+The newest app-world era, built live against real installers (VLC, Winamp) — every feature live-verified on a real Fedora machine before it shipped.
+
+### The Wine world (v124)
+
+- **`--app-worlds wine [status|install|run|remove|list|update]`** — the fast Windows compatibility engine: **wine-staging in a rootless arch-linux distrobox** (`appworlds-wine`), provisioned automatically on the first `.exe` install (one `ENGINEINSTALL` confirm, idempotent). Wine + winetricks + the full Vulkan userspace (RADV for your GPU) + **Wine Mono + Gecko** built in (no per-prefix download prompts).
+- **Per-app private prefixes with least privilege**: every app gets its own prefix (`~/.local/share/zypper-auto/wine-prefixes/<appid>`) — **no blanket Z: drive** (the stock-Wine footgun: your whole disk visible); instead your real Documents/Downloads/Desktop folders are linked in, plus an optional `ZNH_APP_WORLDS_WINE_FULL_FS=on` opt-in.
+- **The shared D: drive (v126.1 — the user's ask)**: every wine prefix maps **d: → `~/Wine`** — a real shared drive both sides see. It appears in the **Dolphin sidebar** as a device entry ("Wine (D:)", the KDE Places mechanism, idempotent) — drop files there in Dolphin, Windows programs read them from d:.
+- **KDE menu launchers + the user mirror (v126.8)**: every wine app gets a `.desktop` launcher; a user-readable mirror (`~/.local/share/zypper-auto/wine-apps.json`) lets the menu launch path resolve apps even though the state file is root-only.
+
+### The Proton engine (v126.0 — "you missing proton")
+
+- **`--app-worlds proton [status|install|run|remove|list]`** — Windows GAMES through **umu-run** (the unified Proton launcher used by Lutris/Heroic/Bottles): **Proton + the Steam Linux Runtime with NO Steam**, with DXVK + VKD3D-Proton + esync + the **protonfixes game-fix database** built in. Per-app prefixes (the same least-privilege pattern); the runtime + UMU-Proton (~1GB) download lazily on the first game run (logged honestly, never faked).
+
+### The engine choice — every .exe/.msi asks (v124.0 + v125.6 + v126.0)
+
+Pick any `.exe`/`.msi` (file manager double-click, `app install-pick`, or the CLI) and a **real choice dialog** appears: **1) Wine (fast)** / **2) Proton (games)** / **3) real Windows VM (guaranteed)** / **4) cancel** — the same choice in the terminal (numbered menu) and in GUI contexts (kdialog/zenity via `znh_gui_pick`). A Wine failure falls back to the Windows VM automatically. **MSI files are detected by FILE MAGIC** (the OLE compound signature — never the extension) and named in the dialog: *"an MSI installer: Windows own installer service (msiexec, the Add/Remove-Programs engine) runs it in the Wine and Proton engines"*.
+
+### MSI via msiexec (v126.35–v126.36 — the user's ask)
+
+`.msi` files run through **`wine msiexec /i`** / **`umu-run msiexec /i`** — Windows' own installer service, the same engine Add/Remove Programs is built on. A bare `wine file.msi` cannot run an OLE document at all (the old flow silently fell to extraction); MSI installers now get their real Windows wizard, register in Wine's uninstaller list, and are manageable from the **Wine — Programs Uninstaller** menu entry. The engine-choice dialog tags the Wine and Proton options with `[MSI: msiexec — Windows own installer service]` so you know the driver before you click.
+
+### Fully interactive installers — never silent (v126.21, the user's ask)
+
+**No silent switches are ever passed** — NSIS `/S`, Inno `/VERYSILENT`, `msiexec /qn` exist only as printed hints behind the opt-in `ZNH_APP_WORLDS_WORLDS_WINEXE_SILENT`. The installer's OWN window opens on your desktop (the full desktop env is passed: DISPLAY, the forced desktop XDG runtime) and the flow **waits for you — up to 2 hours** (the old 15-minute cap killed slow click-throughs mid-install). A desktop notification announces the window. Installers are staged to ASCII-safe paths (wine's loader fails on non-ASCII bytes — the Swedish Hämtningar folder caught this live).
+
+### The real "Error launching installer" fix (v126.37–v126.38)
+
+The fatal NSIS bootstrapper bug — wine's `SHGetFileInfoW` cannot build a shell pidl for a `\??\unix` staging path, so the bootstrapper aborts with the installer's own "Error launching installer" dialog — is fixed by **staging INSIDE the app's prefix** (`<pfx>/drive_c/znh-stage/`) and running from a **real DOS path** (`C:\znh-stage\…`) with the working directory on a DOS drive. Installers staged this way get their icon lookup resolved and run. The **wine-staging engine** (v126.23) is the default — with an automatic **ladder**: a plain-wine box that hits the known wine+NSIS icon bug swaps itself to wine-staging and retries once (desktop notification, ~600 MB) before the **NSIS extraction salvage** (a self-extracting 7z archive is extracted as a portable app — VLC-class apps work fully extracted) and the Windows VM fallback. Staged installers are owned by the desktop user (the root-umask permission fix, v126.38).
+
+### Wine system tools in your menu (v126.26 — the user's ask)
+
+Eight self-healing tool launchers appear in the KDE menu under X-AppWorlds: **File Explorer** (opened on the D: drive), **Task Manager**, **Notepad**, **Command Prompt** (in a terminal), **Registry Editor**, **Control Panel**, **Wine Configuration (winecfg)**, and **Programs Uninstaller** — each backed by the new `--app-worlds wine tool <name>` verb (engine ensure first, whitelisted keys only, a dedicated shared `_wine-tools` prefix that never touches app prefixes). Fish completions included.
+
+### Shortcut auto-detect (v126.28 — the user's ask: "wire the shortcut auto-detect to wine")
+
+Every **Start-Menu shortcut** (`.lnk`) a Windows installer creates inside a per-app prefix — modern wine's `AppData/Roaming/Microsoft/Windows/Start Menu` layout, the old-wine bare layout, the all-users `ProgramData` menu, and Desktop links — is **discovered, resolved to its real target exe, and registered as a first-class program entry** (`<appid>__<slug>`): its own KDE menu launcher, registry row, WebUI Windows-programs row and **Run** button (running in the owning app's prefix). Verified end-to-end with a real wine-created Start-Menu shortcut. The parser is deliberately backslash-free (immune to every shell/heredoc escaping layer — two earlier forms were caught live).
+
+### The Windows-programs WebUI section (v126.11 — the user's ask: "win should have its own section")
+
+The App Worlds drawer gained a **dedicated Windows-programs drawer**: the Wine engine card (box state, app count, the shared D: drive, **engine-package update marker**), the Proton engine card (umu-run state, app count), the installed-programs list with **per-app Run and Remove buttons** (allowlisted `app-run`/`app-remove` quick actions), the "Install a program…" picker button, and honest not-provisioned-yet states. A fast `winprog` probe feeds it from `/api/app-worlds/status` (never a container enter — the 25s endpoint budget respected).
+
+### Run detached from the WebUI (v126.13–v126.14)
+
+The WebUI Run button launches the app **detached as your desktop user in its own systemd user unit** (`znh-wine-run-<app>-*.service` — observable, ends with the app) — the job returns in ~1 second and the app keeps running. Root reaches the user session via sudo → the user's `systemd-run --user` (a root system unit cannot exec sudo under SELinux — caught live); a plain nohup child is the non-systemd fallback.
+
+### Wine engine updates (v126.31 — the user's ask: "update markers for each site")
+
+The daily `check --all` probes the engine box: a `pacman -Sy` + `pacman -Qu` count (wine-staging itself rides Arch rolling), recorded in the state, included in the dedup'd notification, its own check-all output line, and the drawer's yellow **ENGINE PACKAGE UPDATE(S) AVAILABLE** marker + the always-available **Update engine** button. The `--app-worlds wine update` verb applies it (one WINEUPDATE confirm, a plain Arch rolling upgrade, apps and prefixes untouched; a running app keeps its old binary until restart).
+
+-----
+
+<a id="windows-matured"></a>
+## 🪟 The Windows worlds matured (v122–v126: allocation, autostart, updates, removal)
+
+Everything the Windows VM + Android worlds gained after the initial v121/v112 builds:
+
+- **Windows allocation presets (v122.52 + v126.39 — the user's ask)**: one-click RAM/CPU presets (6G/4C … 32G/16C) in the WebUI drawer, recorded as the **protected baseline** (survives winpodx rewrites), with the **direct toml write** (v126.39: CLI-independent — the hangy-CLI class can never lose your click again) + the bounded CLI live re-apply (the running VM restarts with the new values, the Windows disk + every installed app kept). The drift-guard heal re-applies the baseline whenever a setup/wizard run rewrites it.
+- **Windows autostart (v122.30 + v126.34 — the user's report: "does not honor settings")**: the WebUI toggle drives winpodx's own autostart (the XDG tray entry + `[pod] auto_start`), and the drawer now reads the REAL key (the section-scoped boolean, mapped true→on — the old reader grepped a nonexistent top-level string and always showed unknown).
+- **Windows container-image update detection (v126.33 — the user's ask: "the whole FlowOS-alike update view")**: the winpodx-windows container (not a distrobox — invisible to the linux-world probe before) gets its own stale-image check (`image_update` in the windows status), a yellow CONTAINER IMAGE UPDATE AVAILABLE marker in the drawer (with the recreate hint — the Windows disk volume survives), and "Update all images" now pulls the dockur/windows image too.
+- **`windows setup` on an existing install = reprovision (v126.39 — the user's report: "it just waits")**: setup with an existing pod now routes to the reprovision flow — stop + **force-kill every winpodx process** (the tray, wait-ready watchers, app runners) + the documented `pod recreate --wipe-storage` as the new edition (WINREPROVISION consent names the destruction).
+- **Complete Windows removal (v125.0)**: `android remove`-style completeness for the Windows world — everything Windows-side is removed with the presence check that completes partial removals.
+- **Android always-on (v125.2 — the user's ask)**: the heal applies `stay_on_while_plugged_in 7` + a max screen timeout so the Android world never reads as broken; freeze is Android-driven (the idle auto-freeze), verified with a 3+ min idle run.
+- **APK sideload v2 (v125.1–v125.4)**: the staged multi-session installer for **APKMirror split bundles** (base.apk + split_*.apk nested in a zip) and ARM-only content — the **libndk bridge** auto-provisions via the stock waydroid_script tool (its own live-supremegamers ndk URL, stock-first), split selection (one dpi + x86/x86_64 ABI + locales), `pm install-create/-write/-commit`, honest 240s boot verdict, OBB push host-side. The Facebook split bundle install committed and verified live.
+- **The Windows world's own robustness round (v122.x)**: the image-updates badge (stale-image flags for every distrobox — pure local podman inspect), the KWin RemoteApp ergonomics standard (large borders), the RDP credential auto-fill (the live-caught empty-credentials errors), the winpodx CLI hang diagnosis (the honest 30s timeout + the fast podman probes that never hang), pod start/stop + autostart controls, live CPU/RAM (podman stats, the 3s poller), the edition catalog + reprovision buttons, and the doctor.
+
+-----
+
+<a id="self-healing-recovery"></a>
+## 🛡️ Self-healing + recovery + stale care (v126 — "recovery and stale at the same level of care")
+
+- **Self-healing engine (v126.16–v126.22 — the user's ask: "make it fully heal")**: **delete the wine engine box** and the next Run/install click **rebuilds it automatically** — create → start → the honest sudo-wait (probing as the desktop user, not root) → the enter-readiness wait → the stale-lock guard → the engine install — with desktop notifications at start and done. Apps and their prefixes live OUTSIDE the box and are never lost. Works from every context (the box is rootless — even a menu launch as the desktop user heals it). The live-caught fixes on the way: a fresh distrobox sits in **Created** state (explicit podman start), sudo-ready ≠ init-done (the enter-readiness wait), and the old sudo probe was a no-op (podman exec runs as root — the honest `--user` probe).
+- **The heal reports, never recreates (v126.29)**: when the state says installed + apps are registered but the box container is missing, the daily heal **reports it once per day** (a stamp file defeats the 1-minute quiet timer) — a deliberately destroyed box stays destroyed; the next Run/install rebuilds it.
+- **Stale-state care (v126.29 — the user's ask)**: the wine shortcuts sync (which runs on every registry rebuild — installs, the daily timer, the WebUI refresh, the heal) prunes: program entries whose exe is gone; **base app entries** whose prefix or recorded exe vanished (entry + launcher removed); **orphan launchers** whose Exec targets an unregistered id; and **reports orphan prefixes** (a prefix dir with no state entry — user data, KEPT, with the exact manual cleanup command logged — never auto-deleted). The app remove flow also deletes the app's staged installer copies.
+- **The user mirror never goes stale (v126.12 + v126.25)**: a non-root context whose state read fails can no longer overwrite the mirror with emptiness (the guard); the remove flows refresh the mirror (only installs did before).
+- **Unified `app remove` router (v126.15 + v126.24)**: the router learned the wine + proton worlds (the live catch: a WebUI Remove click ran the whole confirm then died as "Unknown world"); the wine/proton state setters' drop-replace logic was a fully-quoted glob that never matched — removes never dropped entries, re-installs appended duplicates (the debug-era 3x state) — fixed and regression-tested (`regressions/test_wine_state_apps_set_regression.sh`: append/replace/drop/collapse + a static lint that the pattern class can never return).
 
 -----
 
@@ -2489,6 +2576,25 @@ systemctl status zypper-autodownload.service
 - The system is working as designed - updates only run on AC power and unmetered connections
 
 ### Version History
+
+- **v124–v126 (2026-12)**: **The Wine + Proton engines + the Windows worlds matured — the FlowOS era completed**
+  - 🍷 **NEW — the Wine world (v124)**: `--app-worlds wine` — wine-staging in a rootless arch distrobox, per-app least-privilege private prefixes (no blanket Z:), the shared D: drive (`~/Wine`, in the Dolphin sidebar via KDE Places), Wine Mono + Gecko built in, KDE menu launchers + a user-readable mirror for menu launches.
+  - 🚀 **NEW — the Proton engine (v126.0)**: `--app-worlds proton` — umu-run (the Steam Linux Runtime, NO Steam) with DXVK + VKD3D + esync + the protonfixes database, per-app prefixes.
+  - 🤔 **NEW — the engine choice (v124.0/v125.6/v126.0)**: every `.exe`/`.msi` asks Wine (fast) / Proton (games) / real Windows VM (guaranteed) — a real dialog in terminal AND GUI contexts; a Wine failure falls back to the VM automatically.
+  - 📦 **NEW — MSI via msiexec (v126.35–v126.36)**: `.msi` files (OLE magic, never the extension) run through Windows' OWN installer service — `wine msiexec /i` / `umu-run msiexec /i` — the Add/Remove-Programs engine; the engine-choice dialog names it and tags the Wine/Proton options.
+  - 🖱️ **NEW — fully interactive installers (v126.21)**: no silent switches, ever — the installer's own window opens on your desktop and the flow waits (2-hour window; the old 15-minute cap killed slow click-throughs); ASCII-safe staging (wine's loader fails on non-ASCII paths — the Swedish Hämtningar folder caught it live).
+  - 🐛 **FIXED — the fatal "Error launching installer" (v126.37–v126.38)**: installers stage INSIDE the prefix (`drive_c/znh-stage/`) and run from a real DOS path (`C:\\znh-stage\\…` + the CWD on a DOS drive) — wine's SHGetFileInfoW cannot build a shell pidl for a `\\??\\unix` path, so NSIS bootstrappers aborted; wine-staging is the default engine with an automatic swap ladder (plain-wine box → staging → retry once) before the NSIS extraction salvage + the VM fallback; the staged dir is chowned recursively (root-umask 0700 caught live).
+  - 🧰 **NEW — Wine system tools in the menu (v126.26)**: File Explorer (on D:), Task Manager, Notepad, Command Prompt, Registry Editor, Control Panel, winecfg, Programs Uninstaller — each a self-healing launcher backed by the new `--app-worlds wine tool <name>` verb (whitelisted keys, a dedicated `_wine-tools` prefix).
+  - 🔍 **NEW — shortcut auto-detect (v126.28)**: every Start-Menu `.lnk` inside a per-app prefix (all four layouts: modern AppData, old-wine, ProgramData, Desktop) is discovered, resolved to its real exe and registered as a first-class program — own menu launcher, registry row, WebUI row and Run button; the parser is backslash-free (immune to shell/heredoc escaping layers — two earlier forms caught live).
+  - 🖥️ **NEW — the Windows-programs WebUI section (v126.11)**: its own drawer — the Wine + Proton engine cards (box state, apps, the D: drive, engine-update marker), per-app Run/Remove rows, the Install-a-program picker; fed by a fast `winprog` probe (never a container enter).
+  - 🚀 **NEW — Run detached from the WebUI (v126.13–v126.14)**: the Run button launches the app in its own systemd user unit (`znh-wine-run-*.service`) as the desktop user — the job returns in ~1s; a root system unit cannot exec sudo under SELinux (caught live) — sudo → the user's `systemd-run --user` is the working shape.
+  - 🔄 **NEW — wine engine updates (v126.31)**: the daily check counts upgradable packages in the engine box (wine-staging rides Arch rolling) — the drawer's ENGINE PACKAGE UPDATE(S) marker + the Update engine button + the `--app-worlds wine update` verb (one WINEUPDATE confirm; apps and prefixes untouched).
+  - 🛡️ **NEW — self-healing engine (v126.16–v126.22)**: delete the wine box and the next Run/install click rebuilds it automatically (create → start → the honest sudo-wait → the enter-readiness wait → the stale-lock guard → the engine install) with desktop notifications; your apps live in per-app prefixes OUTSIDE the box and are never lost; works from every context (the box is rootless). Live-caught on the way: fresh distroboxes sit in Created state (explicit podman start), sudo-ready ≠ init-done, and the old sudo probe was a no-op (podman exec runs as root — the honest `--user` probe).
+  - 🧹 **NEW — recovery + stale care (v126.29)**: the registry rebuild prunes program entries whose exe is gone, base entries whose prefix/exe vanished, orphan launchers targeting unregistered ids — and REPORTS orphan prefixes (user data, KEPT, with the manual command — never auto-deleted); the heal reports a missing engine box once per day (never recreates what you deliberately destroyed); removes clean their staged installers; the user mirror can no longer be wiped by a non-root empty read (the guard) and the remove flows refresh it.
+  - 🐛 **FIXED — the unified `app remove` router + the state setters (v126.15 + v126.24)**: the router learned the wine + proton worlds (a WebUI Remove click ran the whole confirm then died as "Unknown world"); the wine/proton state setters' drop-replace case pattern was fully-quoted (the glob `*` was literal — removes never dropped, re-installs appended, the debug-era 3x state) — fixed + regression-tested (`test_wine_state_apps_set_regression.sh`: append/replace/drop/collapse + a static lint).
+  - 🪟 **IMPROVED — the Windows worlds matured (v122–v126)**: one-click RAM/CPU allocation presets with the protected baseline + the CLI-independent direct toml write + the bounded live re-apply (v126.39 — "does not honor it" caught live: the old flow's only writer was the hangy winpodx CLI); autostart reads the REAL `[pod] auto_start` boolean (v126.34 — the old reader grepped a nonexistent top-level `autostart` string and always showed unknown); the winpodx-windows container gets its own stale-image check + marker (v126.33 — not a distrobox, invisible to the linux probe before) and "Update all images" pulls the dockur image too; `windows setup` on an existing install routes to reprovision with force-kill of every winpodx process (v126.39 — "it just waits" caught live).
+  - 🤖 **IMPROVED — Android matured (v125)**: APK sideload v2 (split bundles + the libndk ARM bridge, stock-first tool URL, honest 240s boot verdict, OBB push — the Facebook bundle committed and verified live); always-on (stay_on_while_plugged_in, freeze is Android-driven — 3+ min idle verified); complete Windows removal (v125.0); Waydroid image-repair healing (interrupted-upgrade residue detected, bounded background re-apply, 2-attempt cap).
+  - 🔧 **FIXED — keystore2 crash-loop (live-diagnosed on this host)**: `/data/misc/keystore/persistent.sqlite` owned by `system:system` instead of `keystore:keystore` → SQLITE_CANTOPEN(14) → the keystore2 watchdog abort-loop → system_server restarting every ~90s (the felt "hiccups") → lmkd process-group kills + the WinPodX tray SIGABRT as collateral — fixed surgically (chown, all app keys preserved, no logouts).
 
 - **Unreleased (next build):**
   - 🚀 **IMPROVED:** Distro-upgrade rocket button 🚀 now glows green for **all** fixed-cycle distros (Ubuntu, Mint, Debian, Fedora, openSUSE Leap, RHEL…) when a major version upgrade is available — not just when individual package updates are pending. The `applyLiveData()` live-polling loop and the `znhDistroUpgradeRender()` banner renderer both contribute to the glow; the rocket clears when the banner is dismissed. Clicking 🚀 when a distro upgrade is actionable and no package updates are pending now opens the distro-upgrade wizard directly instead of the regular package wizard.
