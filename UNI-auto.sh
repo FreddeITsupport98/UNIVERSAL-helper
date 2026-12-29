@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.33"
+ZNH_VERSION="126.34"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -68717,7 +68717,22 @@ znh_app_worlds_windows_status() {
             # v122.14: a set/not-set BOOLEAN only — the password VALUE never
             # reaches the API or the drawer.
             _ews_rdp_pass="$(awk '/^\[rdp\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*password[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^password=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
-            _ews_auto="$(awk '/^[[:space:]]*autostart[[:space:]]*=/{gsub(/[[:space:]"]/,""); sub(/^autostart=/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            # v126.34 (the user's report: the WebUI autostart toggle never
+            # showed as honored): winpodx writes the key as the [pod]-scoped
+            # BOOLEAN auto_start — the old reader grepped a TOP-LEVEL
+            # string key named autostart (matched nothing -> always
+            # "unknown"), and even a raw "true" would have left the drawer
+            # showing OFF (its check matches on/off strings). Read the
+            # section-scoped key and MAP it: true->on, false->off; the
+            # legacy top-level autostart string stays as a fallback.
+            _ews_auto="$(awk 'BEGIN{s=0} /^\[pod\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*auto_start[[:space:]]*=/{gsub(/[[:space:]]/,""); sub(/^auto_start=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            case "${_ews_auto}" in
+                true)  _ews_auto="on" ;;
+                false) _ews_auto="off" ;;
+            esac
+            if [ -z "${_ews_auto}" ]; then
+                _ews_auto="$(awk '/^[[:space:]]*autostart[[:space:]]*=/{gsub(/[[:space:]]/,""); gsub(/^autostart=/,""); gsub(/"/,""); print; exit}' "${_ews_toml}" 2>/dev/null || true)"
+            fi
         fi
         [ -n "${_ews_auto}" ] || _ews_auto="unknown"
         # v122.39: the client-choice keys (the RemoteApp verdict below).
