@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.42"
+ZNH_VERSION="126.43"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37459,6 +37459,14 @@ generate_dashboard() {
             if (cpuLive && cpuLive.indexOf('%') === -1) cpuLive = cpuLive + '%';
             var cpuAlloc = String(d.vm_cpu || '');
             html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">Resources: <span id="win-res-live" style="color: var(--text); font-weight:900;">' + _znhAppWorldsEscape(cpuLive || 'n/a') + (cpuAlloc ? ' of ' + _znhAppWorldsEscape(cpuAlloc) + ' cores' : '') + ' in use • ' + _znhAppWorldsEscape(String(d.mem || 'n/a')) + ' RAM in use</span> • RDP user: ' + _znhAppWorldsEscape(String(d.rdp_user || '(not set — auto-filled on the next start)')) + ' • RDP password: ' + (d.rdp_pass ? 'set' : '(not set — auto-filled on the next start)') + ' • autostart: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + '</div>');
+            // v126.43 (the user's ask): the preboot SERVICE state — a full
+            // stack indicator showing ALL three autostart mechanisms.
+            var _wsvcRaw = String(d.preboot_service || '');
+            var _wsvcParts = _wsvcRaw.split('|');
+            var _wsvc = _wsvcParts.length > 0 ? _wsvcParts[0] : '';
+            var _wsvcEnv = _wsvcParts.length > 1 ? _wsvcParts[1] : '';
+            var _wsvcOn = (_wsvc === 'enabled');
+            html.push('<div style="margin-top:4px; font-size:0.86rem; color:var(--muted); font-weight:800;">Autostart stack: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + ' (winpodx) • preboot service: ' + (_wsvc ? '<span style="color: ' + (_wsvcOn ? 'rgba(74,222,128,0.9); font-weight:900;' : 'rgba(148,163,184,0.8); font-weight:900;') + '">' + _znhAppWorldsEscape(_wsvc) + '</span>' : 'not installed') + ' • login preboot: ' + (_wsvcOn ? 'ON' : 'OFF') + (String(d.autostart || '').toLowerCase().indexOf('on') === -1 ? ' — <span style="color: rgba(148,163,184,0.9); font-weight:900;">the pod starts ONLY via the Start button or pod start.</span>' : '') + '</div>');
         }
         // v122.52 (the user's ask): the VM ALLOCATION SPECS + the change
         // presets — every click UPDATES immediately (winpodx re-applies a
@@ -68813,24 +68821,47 @@ znh_app_worlds_windows_status() {
         # v126.33: image_update — the winpodx-windows CONTAINER-image
         # staleness ("" = no Windows container); the Windows OS itself
         # updates inside the guest (out of reach from the host).
-        local _ewsi_imgupd
+        local _ewsi_imgupd _ewsi_psvc
         _ewsi_imgupd="$(znh_app_worlds_windows_image_update_state)"
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s"}\n' \
+        # v126.43: the preboot SERVICE state (the user-unit — the third
+        # autostart mechanism the toggle now manages) — "enabled" / "disabled"
+        # / "" (no unit file, i.e. a pre-v122.30 install or the user removed
+        # it) — so the WebUI shows the full stack honestly.
+        # v126.43 fix: read the unit state DIRECTLY from the file (the
+        # Environment line) + the wants-symlink — systemctl --user cannot
+        # connect to the user session bus from the root API context, so the
+        # is-enabled call returned empty (the drawer showed "not installed"
+        # for a unit that IS there and disabled).
+        _ewsi_psvc=""
+        local _ewsi_unit="${SUDO_USER_HOME:-${HOME:-}}/.config/systemd/user/zypper-auto-windows-preboot.service"
+        if [ -f "${_ewsi_unit}" ]; then
+            local _ewsi_env="$(grep -a "^Environment=ZNH_APP_WORLDS_WINDOWS_PREBOOT=" "${_ewsi_unit}" 2>/dev/null | cut -d= -f3 | tr -d '"' | tr -d "'" || true)"
+            local _ewsi_want="${SUDO_USER_HOME:-${HOME:-}}/.config/systemd/user/default.target.wants/zypper-auto-windows-preboot.service"
+            if [ -L "${_ewsi_want}" ]; then
+                _ewsi_psvc="enabled"
+            else
+                _ewsi_psvc="disabled"
+            fi
+            [ -n "${_ewsi_env}" ] || _ewsi_env="off"
+            _ewsi_psvc="${_ewsi_psvc}|${_ewsi_env}"
+        fi
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","preboot_service":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_COMPOSE}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_FREERDP}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_WINPODX}" -eq 1 ] && printf true || printf false)" \
-            "$(printf '%s' "${_ews_pod}" | sed 's/\\/\\\\/g; s/"/\\"/g')" "${_ews_n}" \
-            "$(printf '%s' "${_ews_rdp}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_pod}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" "${_ews_n}" \
+            "$(printf '%s' "${_ews_rdp}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
             "$([ -n "${_ews_rdp_pass}" ] && printf true || printf false)" \
-            "$(printf '%s' "${_ews_auto}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_cpu}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_mem}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_client}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_vmram}" | sed 's/\\/\\\\/g; s/"/\\"/g')" \
-            "$(printf '%s' "${_ews_vmcput}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')" \
+            "$(printf '%s' "${_ews_auto}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ewsi_psvc}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_cpu}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_mem}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_client}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_vmram}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
+            "$(printf '%s' "${_ews_vmcput}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
             "${_ewsi_imgupd}"
         return 0
     fi
