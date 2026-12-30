@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.52"
+ZNH_VERSION="126.53"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -2581,6 +2581,44 @@ EOF
         fi
     fi
 
+    return 0
+}
+
+__znh_install_chrome_localhost_extension_block() {
+    # v126.53 (the user's ask): block EVERY Chrome extension from injecting
+    # into / interacting with the localhost dashboard hosts. Chrome's managed
+    # ExtensionSettings policy with the "*" default + runtime_blocked_hosts
+    # stops content-script injection, cookie access and webRequest
+    # modifications on the matched hosts (verified against the Chrome
+    # Enterprise policy docs; the host patterns carry NO path). There is NO
+    # HTTP-header mechanism a page can use to opt out of extension injection
+    # — this browser-side managed policy is the only real way. Only written
+    # when google-chrome is installed (harmless to skip elsewhere); removed
+    # by the uninstaller; a full Chrome restart applies/retracts it
+    # (verify at chrome://policy).
+    local policy_dir="/etc/opt/chrome/policies/managed"
+    local policy_file="${policy_dir}/zypper-auto-localhost-extension-block.json"
+    command -v google-chrome >/dev/null 2>&1 || return 0
+    mkdir -p "${policy_dir}" 2>/dev/null || return 0
+    if write_atomic "${policy_file}" <<'EOF'
+{
+  "ExtensionSettings": {
+    "*": {
+      "runtime_blocked_hosts": [
+        "http://127.0.0.1",
+        "http://localhost",
+        "http://[::1]"
+      ]
+    }
+  }
+}
+EOF
+    then
+        chmod 644 "${policy_file}" 2>/dev/null || true
+        log_info "[browser] Chrome managed policy installed: every extension is blocked from 127.0.0.1 / localhost / [::1] (no content-script injection into the local dashboard; applies after one full Chrome restart — verify at chrome://policy)."
+    else
+        log_warn "[browser] could not write the Chrome localhost extension-block policy (${policy_file})."
+    fi
     return 0
 }
 
@@ -15877,6 +15915,21 @@ generate_dashboard() {
         </div>
       </div>
 
+      <!-- v126.53: browser-extension notice (shown when injected extension globals/DOM -->
+      <!-- are detected on this page — they add console noise and can interfere; -->
+      <!-- localhost extensions are blockable via the Chrome managed policy). -->
+      <div id="znh-ext-banner" style="display:none; margin-top: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(148,163,184,0.45); background: rgba(148,163,184,0.10); color: var(--text);">
+        <div style="display:flex; gap:12px; justify-content: space-between; flex-wrap: wrap; align-items: center;">
+          <div>
+            <div style="font-weight: 950;">🌐 Browser extensions are injecting into this dashboard</div>
+            <div id="znh-ext-text" style="margin-top:4px; font-size:0.9rem; color: var(--muted); font-weight: 800;">(checking…)</div>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap: wrap; align-items: center;">
+            <button class="pill" type="button" id="znh-ext-dismiss-btn" style="border-color: rgba(255,255,255,0.14);">Dismiss</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Dashboard update banner (shown when a newer helper/dashboard build is available) -->
       <div id="znh-dashboard-update-banner" style="display:none; margin-top: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(34,197,94,0.35); background: rgba(34,197,94,0.08); color: var(--text);">
         <div style="display:flex; gap:12px; justify-content: space-between; flex-wrap: wrap; align-items: center;">
@@ -22882,6 +22935,42 @@ generate_dashboard() {
             disBtn.addEventListener('click', function() { try { banner.style.display = 'none'; } catch (e) {} });
         }
     }
+
+    // v126.53 (the user's ask): DETECT browser-extension injection on this
+    // page and TELL the user (well-known injected globals / DOM beacons of
+    // the most common extensions; a heuristic — anything unrecognized stays
+    // silent, no false alarms). The notice is dismissible per detected set.
+    function _znhExtDetect() {
+        var found = [];
+        try { if (window.ethereum) found.push('MetaMask (or another web3 wallet)'); } catch (eE) {}
+        try { if (window.web3) found.push('web3 provider'); } catch (eW) {}
+        try { if (window.cardano) found.push('Cardano wallet'); } catch (eC) {}
+        try { if (window.solana) found.push('Solana wallet'); } catch (eS) {}
+        try { if (window.ton) found.push('TON wallet'); } catch (eT) {}
+        try { if (window.__REACT_DEVTOOLS_GLOBAL_HOOK__) found.push('React DevTools'); } catch (eR) {}
+        try { if (document.querySelector('grammarly-desktop-integration')) found.push('Grammarly'); } catch (eG) {}
+        return found;
+    }
+    function _znhExtBannerShow() {
+        var banner = document.getElementById('znh-ext-banner');
+        var txt = document.getElementById('znh-ext-text');
+        if (!banner || !txt) return;
+        var found = _znhExtDetect();
+        if (!found.length) return;
+        var sig = found.join('|');
+        try { if (localStorage.getItem('znh_ext_notice_dismissed') === sig) return; } catch (eL) {}
+        txt.textContent = 'Detected on this page: ' + found.join(', ') + '. Extensions inject into every page they match — they add console noise (message-port / connection errors) and can interfere with the UI. Fix: open this dashboard in an incognito window (extensions are off there), or block extensions on localhost — this helper installs the Chrome managed policy that blocks every extension on 127.0.0.1 / localhost (applies after one full Chrome restart; check chrome://policy). In other browsers use a private window.';
+        banner.style.display = 'block';
+        var dis = document.getElementById('znh-ext-dismiss-btn');
+        if (dis && !dis._znh_bound) {
+            dis._znh_bound = true;
+            dis.addEventListener('click', function() {
+                try { localStorage.setItem('znh_ext_notice_dismissed', sig); } catch (eD) {}
+                try { banner.style.display = 'none'; } catch (eH) {}
+            });
+        }
+    }
+    try { setTimeout(_znhExtBannerShow, 1500); } catch (eXB) {}
 
     function _cookieGet(name) {
         try {
@@ -53686,7 +53775,9 @@ run_uninstall_helper_only() {
         echo "    ${PM_RUNTIME_HELPER_PATH} (shared package-manager runtime helper)" | tee -a "${LOG_FILE}"
         echo "    /usr/bin/zypper-auto-helper (compatibility symlink when pointing to /usr/local/bin/zypper-auto-helper)" | tee -a "${LOG_FILE}"
         echo "    /usr/local/bin/zypper-auto-diag-follow (diagnostics follower helper)" | tee -a "${LOG_FILE}"
-        echo "    /usr/local/bin/zypper-auto-dashboard-perf-worker (dashboard perf worker)" | tee -a "${LOG_FILE}"
+    echo "  - /usr/local/bin/zypper-auto-dashboard-perf-worker (dashboard perf worker)" | tee -a "${LOG_FILE}"
+    echo "  - Chrome managed policy: /etc/opt/chrome/policies/managed/zypper-auto-localhost-extension-block.json" | tee -a "${LOG_FILE}"
+    echo "    (blocks every Chrome extension on 127.0.0.1 / localhost; one Chrome restart applies the removal)" | tee -a "${LOG_FILE}"
         echo "    /usr/local/bin/zypper-scrub-ghost + /usr/local/bin/scrub-ghost (boot entry scrubber)" | tee -a "${LOG_FILE}"
     echo "  - My Tools (v107/v109): the helper's state + cache (/var/lib/zypper-auto/my-tools-state.json" | tee -a "${LOG_FILE}"
     echo "    + /usr/local/lib/zypper-auto/my-tools/) — the DEPLOYED tools themselves are kept;" | tee -a "${LOG_FILE}"
@@ -54049,6 +54140,12 @@ PYUCA3
             "$SUDO_USER_HOME/.config/fish/completions/scrub-ghost.fish" \
             "$SUDO_USER_HOME/.local/share/applications/zypper-auto-dashboard.desktop" \
             "${_dash_desktop_shortcut}" || true
+
+        # v126.53: the Chrome managed policy that blocks every extension on
+        # the localhost dashboard hosts (written by the installer's
+        # __znh_install_chrome_localhost_extension_block).
+        execute_guarded "Remove the Chrome localhost extension-block policy" rm -f \
+            /etc/opt/chrome/policies/managed/zypper-auto-localhost-extension-block.json || true
 
         # Remove system-wide completions (best-effort)
         execute_guarded "Remove bash/zsh completion files" rm -f \
@@ -88902,6 +88999,8 @@ if [ "${command_install_ok}" -eq 1 ] 2>/dev/null; then
 
     # Polkit action (pkexec UX polish for desktop shortcut actions)
     __znh_install_polkit_policy || log_warn "Failed to install Polkit policy (non-fatal)"
+    # v126.53: block every Chrome extension on the localhost dashboard hosts
+    __znh_install_chrome_localhost_extension_block || true
 else
     log_error "Warning: Could not install command (non-fatal)"
 fi
