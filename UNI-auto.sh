@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.49"
+ZNH_VERSION="126.50"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -75722,6 +75722,38 @@ znh_app_worlds_heal() {
                 fi
             fi
             znh_app_worlds_waydroid_apply_prefs 0 || true
+        fi
+        # v126.50 (live-caught TWICE in one day: the keystore sqlite
+        # ownership silently REVERTS to system-owned and keystore2 then
+        # SIGABRT-loops every ~5 s, dragging system_server down with it):
+        # the cheap HOST-side watch — the LXC rbind makes Android /data =
+        # <desktop-user>/.local/share/waydroid/data, so a plain stat needs
+        # NO container exec (numeric uid compare: Android system = host
+        # uid 1000, keystore = 1017). When the file exists but is not
+        # 1017:1017 it is chowned back (the surgical fix — app keys are
+        # preserved, never a wipe) and ONE rate-limited notification keeps
+        # the revert VISIBLE instead of being silently healed forever.
+        if [ "${EUID:-$(id -u)}" -eq 0 ] && ! znh_app_worlds_fixture_mode; then
+            local _hl_ks_home _hl_ks_user _hl_ks_dir
+            _hl_ks_home="${SUDO_USER_HOME:-}"
+            if [ -z "${_hl_ks_home}" ]; then
+                # The v115 P2 lesson: a root systemd timer has no SUDO_USER —
+                # discover the desktop user from the active graphical session.
+                _hl_ks_user="$(znh_app_worlds_desktop_user | cut -d'|' -f1)"
+                [ -n "${_hl_ks_user}" ] && _hl_ks_home="$(getent passwd "${_hl_ks_user}" 2>/dev/null | cut -d: -f6 || true)"
+            fi
+            _hl_ks_dir="${_hl_ks_home:-${HOME:-}}/.local/share/waydroid/data/misc/keystore"
+            if [ -f "${_hl_ks_dir}/persistent.sqlite" ] \
+               && [ "$(stat -c '%u:%g' "${_hl_ks_dir}/persistent.sqlite" 2>/dev/null)" != "1017:1017" ]; then
+                if chown -R 1017:1017 "${_hl_ks_dir}" 2>/dev/null; then
+                    _hl_fixed="${_hl_fixed:+${_hl_fixed}; }android keystore ownership healed (was system-owned — keystore2 was crash-looping)"
+                    if [ "$(( $(date +%s) - $(cat "${ZNH_APP_WORLDS_STATE_DIR}/waydroid-keystore-heal.state" 2>/dev/null || printf '%s' '0') ))" -gt 21600 ] 2>/dev/null; then
+                        printf '%s' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-keystore-heal.state" 2>/dev/null || true
+                        znh_notify_desktop "Android keystore healed" \
+                            "The Android keystore database ownership had reverted (system instead of keystore) — keystore2 was crash-looping; it was chowned back automatically (app keys preserved)." normal >/dev/null 2>&1 || true
+                    fi
+                fi
+            fi
         fi
         # v124.2: the Android root keep-alive (the default-ON first apply /
         # the post-upgrade re-apply; the once-only state machine inside the
