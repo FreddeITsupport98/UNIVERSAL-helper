@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.41"
+ZNH_VERSION="126.42"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -69886,9 +69886,38 @@ znh_app_worlds_windows_pod() {
             if [ "${2:-status}" = "on" ] || [ "${2:-status}" = "off" ]; then
                 local _ewp_mode="off"
                 [ "${2:-status}" = "on" ] && _ewp_mode="login"
+                # v126.42 (the live coredump catch): the config file is NOT
+                # enough — the USER-LEVEL preboot systemd UNIT
+                # (~/.config/systemd/user/zypper-auto-windows-preboot.service)
+                # has its OWN Environment=ZNH_APP_WORLDS_WINDOWS_PREBOOT
+                # baked in, which OVERRIDES /etc/zypper-auto.conf (the
+                # systemd Environment takes precedence over the file the
+                # helper reads), and it was left enabled+login after an
+                # autostart-off toggle — the tray kept respawning and
+                # starting the pod. The toggle now manages the FULL stack:
+                # the unit (enable/disable + Environment), the config key,
+                # and any running tray processes.
+                local _ewp_unit="${SUDO_USER_HOME:-${HOME:-}}/.config/systemd/user/zypper-auto-windows-preboot.service"
+                local _ewp_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
                 if [ "$(id -u)" -eq 0 ] && [ -f /etc/zypper-auto.conf ]; then
                     sed -i "s/^ZNH_APP_WORLDS_WINDOWS_PREBOOT=.*/ZNH_APP_WORLDS_WINDOWS_PREBOOT=${_ewp_mode}/" /etc/zypper-auto.conf 2>/dev/null \
-                        && log_info "[windows] ZNH_APP_WORLDS_WINDOWS_PREBOOT set to ${_ewp_mode} (the login preboot ${_ewp_mode})."
+                        && log_info "[windows] ZNH_APP_WORLDS_WINDOWS_PREBOOT set to ${_ewp_mode} in /etc/zypper-auto.conf."
+                fi
+                if [ -n "${_ewp_user}" ] && [ -f "${_ewp_unit}" ]; then
+                    sed -i "s/^Environment=ZNH_APP_WORLDS_WINDOWS_PREBOOT=.*/Environment=ZNH_APP_WORLDS_WINDOWS_PREBOOT=${_ewp_mode}/" "${_ewp_unit}" 2>/dev/null || true
+                    if [ "${_ewp_mode}" = "login" ]; then
+                        LC_ALL=C sudo -u "${_ewp_user}" env XDG_RUNTIME_DIR="/run/user/$(id -u "${_ewp_user}")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "${_ewp_user}")/bus" systemctl --user enable "${_ewp_unit##*/}" >/dev/null 2>&1 || true
+                        log_info "[windows] the preboot user-unit is ENABLED with Environment=${_ewp_mode}."
+                    else
+                        LC_ALL=C sudo -u "${_ewp_user}" env XDG_RUNTIME_DIR="/run/user/$(id -u "${_ewp_user}")" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "${_ewp_user}")/bus" systemctl --user disable --now "${_ewp_unit##*/}" >/dev/null 2>&1 || true
+                        # v126.42: kill any running tray processes the preboot
+                        # spawned — they hold the pod alive and keep respawning.
+                        local _ewp_tpid
+                        for _ewp_tpid in $(pgrep -u "${_ewp_user}" -f "winpod[x] tray" 2>/dev/null); do
+                            kill -9 "${_ewp_tpid}" 2>/dev/null || true
+                        done
+                        log_info "[windows] the preboot user-unit is DISABLED and the tray processes killed."
+                    fi
                 fi
             fi
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null
