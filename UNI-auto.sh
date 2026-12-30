@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.50"
+ZNH_VERSION="126.51"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -38518,10 +38518,26 @@ generate_dashboard() {
     }
 
     // --- Live service uptime poller (Flatpak/Snap badge health) ---
-    // Pings Flathub and Snapcraft every 10s from the browser.
-    // When a service is unreachable, the badge flips to yellow (installed but unhealthy).
-    // When it comes back, badge returns to green.
+    // Pings Flathub and Snapcraft from the browser (badge flips to yellow
+    // when a store is unreachable; back to green when it returns).
+    // v126.51 (the console-spam catch): the bare browser probe of
+    // api.snapcraft.io answers 400 (its v2 API is effectively snapd-client
+    // gated), so a fetch EVERY 10s printed a 400 line into the console all
+    // day. External reachability does not change every 10 seconds: probe on
+    // the first tick, then only when the last answer FAILED (recovery
+    // detection, every 10s while unhealthy) or every 5 minutes for a slow
+    // healthy re-verify.
     var _svcUptimeState = { flatpak: null, snap: null };
+    var _svcUptimeNext = { flatpak: 0, snap: 0 };
+    function _svcUptimeDue(k) {
+        try {
+            var nowMs = Date.now();
+            if (nowMs < _svcUptimeNext[k]) return false;
+            // healthy -> re-verify in 5 min; unknown/unhealthy -> retry each tick
+            _svcUptimeNext[k] = (_svcUptimeState[k] === true) ? (nowMs + 300000) : (nowMs + 10000);
+            return true;
+        } catch (eD) { return true; }
+    }
     function _svcUptimePoll() {
         try {
             // Only check modules that are installed (dot is green or yellow, not red)
@@ -38530,7 +38546,7 @@ generate_dashboard() {
             var fpInstalled = fpDot && !fpDot.classList.contains('feat-off');
             var snInstalled = snDot && !snDot.classList.contains('feat-off');
 
-            if (fpInstalled) {
+            if (fpInstalled && _svcUptimeDue('flatpak')) {
                 fetch('https://dl.flathub.org/repo/config', { mode: 'no-cors', cache: 'no-store' }).then(function() {
                     if (_svcUptimeState.flatpak !== true) {
                         _svcUptimeState.flatpak = true;
@@ -38547,7 +38563,7 @@ generate_dashboard() {
                     }
                 });
             }
-            if (snInstalled) {
+            if (snInstalled && _svcUptimeDue('snap')) {
                 fetch('https://api.snapcraft.io/v2/snaps/info/core', { mode: 'no-cors', cache: 'no-store' }).then(function() {
                     if (_svcUptimeState.snap !== true) {
                         _svcUptimeState.snap = true;
@@ -68442,13 +68458,19 @@ print((r.stdout or "").strip())
     #    managed systemd --user oneshot ONCE (state-gated; never in the
     #    1-minute timer mode — the user manager is not touched every 60s);
     #    off/drawer → remove OUR fixed-name unit only.
-    if [ -z "${ZNH_AW_HEAL_TIMER:-}" ]; then
-        _ewe_uhome="$(getent passwd "${_ewe_user}" 2>/dev/null | cut -d: -f6 || true)"
-        if [ -n "${_ewe_uhome}" ]; then
-            _ewe_uunit="${_ewe_uhome}/.config/systemd/user/zypper-auto-windows-preboot.service"
-            _ewe_uid="$(id -u "${_ewe_user}" 2>/dev/null || echo 0)"
-            if [ "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" = "login" ] \
-               && [ "$(znh_app_worlds_state_read windows preboot_unit 2>/dev/null || true)" != "31" ]; then
+    #    v126.51 (live-caught at today's boot: an armed preboot unit only
+    #    got removed on the DAILY heal, so a reboot inside that window
+    #    booted the Windows pod at login): the REMOVAL branch now also
+    #    runs in the 1-minute timer mode — cheap + idempotent (after the
+    #    first removal the file is gone and the branch no-ops); only the
+    #    write/enable stays non-timer.
+    _ewe_uhome="$(getent passwd "${_ewe_user}" 2>/dev/null | cut -d: -f6 || true)"
+    if [ -n "${_ewe_uhome}" ]; then
+        _ewe_uunit="${_ewe_uhome}/.config/systemd/user/zypper-auto-windows-preboot.service"
+        _ewe_uid="$(id -u "${_ewe_user}" 2>/dev/null || echo 0)"
+        if [ "${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off}" = "login" ] \
+           && [ -z "${ZNH_AW_HEAL_TIMER:-}" ] \
+           && [ "$(znh_app_worlds_state_read windows preboot_unit 2>/dev/null || true)" != "31" ]; then
                 ${_ewe_runner[@]+"${_ewe_runner[@]}"} mkdir -p "${_ewe_uhome}/.config/systemd/user" 2>/dev/null || true
                 if ${_ewe_runner[@]+"${_ewe_runner[@]}"} tee "${_ewe_uunit}" >/dev/null <<'EOWPU'
 [Unit]
@@ -68486,7 +68508,6 @@ EOWPU
                 log_info "[windows] preboot unit removed (ZNH_APP_WORLDS_WINDOWS_PREBOOT=${ZNH_APP_WORLDS_WINDOWS_PREBOOT:-off})."
             fi
         fi
-    fi
     # 6) The pod-autostart STATE (Lever A, v122.30) — reported honestly,
     #    never changed silently: on = the VM boots at every login (the
     #    winpodx tray autostart) and holds its RAM; off = the one-command
