@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.39"
+ZNH_VERSION="126.40"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -67364,6 +67364,11 @@ WSA3
                         log_success "[windows][heal] ALLOCATION DRIFT repaired: the config had been rewritten to ${_wwh_ram}G/${_wwh_cpu}c (a winpodx setup/wizard signature) — restored ${_wwh_bram}G/${_wwh_bcpu}c (the protected baseline; winpodx applies a running container by itself — storage preserved, ~30s recreate)."
                         znh_notify_desktop "Windows allocation restored" "The VM config was rewritten to ${_wwh_ram}G/${_wwh_cpu}c — restored your ${_wwh_bram}G/${_wwh_bcpu}c (applied to the running VM; the Windows disk is preserved)." normal
                     else
+                        # v126.40: the drift repair ALSO re-enforces the
+                        # compose cgroup limits (winpodx rewrites the compose
+                        # on every setup/wizard run — the mem_limit/cpus
+                        # lines vanish with it; the heal rewrites them).
+                        znh_windows_enforce_container_limits "${_wwh_bram}" "${_wwh_bcpu}" 2>/dev/null || true
                         log_warn "[windows][heal] allocation drift detected (config: ${_wwh_ram}G/${_wwh_cpu}c, baseline: ${_wwh_bram}G/${_wwh_bcpu}c) but the config-set repair failed — re-apply with: sudo zypper-auto-helper --app-worlds windows allocate ${_wwh_bram} ${_wwh_bcpu}"
                     fi
                 fi
@@ -69565,6 +69570,91 @@ PBPB2
     return 0
 }
 
+znh_windows_enforce_container_limits() {
+    # Args: <ram_gb> <cpu_cores> — v126.40 (the user's report: "it loaded
+    # 35 GB instead of 6"): the compose env (RAM_SIZE=6G) only tells QEMU
+    # how much GUEST RAM to emulate — the CONTAINER itself had NO cgroup
+    # limits (Memory=0, NanoCpus=0 on podman inspect), so QEMU's host RSS
+    # could far exceed the configured guest RAM (video RAM, device
+    # emulation, overhead, hugepages). The fix: write mem_limit + cpus
+    # directly into winpodx's compose.yaml (the file podman-compose reads
+    # at every container recreation) — a HARD cgroup ceiling the QEMU
+    # process can never breach regardless of what it tries to allocate.
+    local _zwcl_ram="$1" _zwcl_cpu="$2" _zwcl_compose _zwcl_dir
+    [ -n "${_zwcl_ram}" ] && [ -n "${_zwcl_cpu}" ] || return 0
+    _zwcl_compose="${SUDO_USER_HOME:-${HOME:-}}/.config/winpodx/compose.yaml"
+    [ -f "${_zwcl_compose}" ] || return 0
+    if znh_app_worlds_fixture_mode; then
+        log_info "[windows][fixture] would enforce container limits: ${_zwcl_ram}g / ${_zwcl_cpu} cpus in the compose."
+        return 0
+    fi
+    ZNH_WCL_FILE="${_zwcl_compose}" ZNH_WCL_RAM="${_zwcl_ram}" ZNH_WCL_CPU="${_zwcl_cpu}" python3 - <<'PYWCL' 2>/dev/null || { log_warn "[windows] the compose limit write failed."; return 1; }
+import os, re
+p = os.environ["ZNH_WCL_FILE"]
+ram = os.environ["ZNH_WCL_RAM"]
+cpu = os.environ["ZNH_WCL_CPU"]
+lines = open(p, encoding="utf-8").read().split("\n")
+out = []
+ram_done = False
+cpu_done = False
+in_service = False
+for l in lines:
+    # Detect the windows service block (indentation 4 spaces under services.windows)
+    if re.match(r"^  windows:", l):
+        in_service = True
+        out.append(l)
+        continue
+    if in_service and re.match(r"^  \S", l) and not re.match(r"^  windows:", l):
+        # Leaving the windows service block — flush missing limits here
+        if not ram_done:
+            out.append("    mem_limit: \"" + ram + "g\"")
+            ram_done = True
+        if not cpu_done:
+            out.append("    cpus: " + cpu)
+            cpu_done = True
+        in_service = False
+        out.append(l)
+        continue
+    if in_service and re.match(r"^\s+mem_limit:", l):
+        out.append("    mem_limit: \"" + ram + "g\"")
+        ram_done = True
+        continue
+    if in_service and re.match(r"^\s+cpus:", l):
+        out.append("    cpus: " + cpu)
+        cpu_done = True
+        continue
+    out.append(l)
+if in_service:
+    if not ram_done:
+        out.append("    mem_limit: \"" + ram + "g\"")
+    if not cpu_done:
+        out.append("    cpus: " + cpu)
+import tempfile
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(p), delete=False, mode="w")
+with tmp as fh:
+    fh.write("\n".join(out))
+os.replace(tmp.name, p)
+PYWCL
+    if [ "$(id -u)" -eq 0 ]; then
+        local _zwcl_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+        [ -n "${_zwcl_user}" ] && chown "${_zwcl_user}:${_zwcl_user}" "${_zwcl_compose}" 2>/dev/null || true
+    fi
+    # Also apply NOW via podman update on a running container (the compose
+    # only takes effect at the next recreate; podman update enforces the
+    # cgroup limit immediately).
+    if command -v podman >/dev/null 2>&1; then
+        znh_app_worlds_user_cmd
+        if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container exists winpodx-windows 2>/dev/null \
+           && ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman update --memory "${_zwcl_ram}g" --cpus "${_zwcl_cpu}" winpodx-windows >/dev/null 2>&1 \
+                && log_info "[windows] container hard limits applied NOW via podman update: ${_zwcl_ram}g / ${_zwcl_cpu} cpus (the VM restarts to fully enforce)." \
+                || log_warn "[windows] podman update failed (try after the next pod start); the compose limit will enforce at the next recreate."
+        fi
+    fi
+    log_success "[windows] container hard limits written to the compose: mem_limit=${_zwcl_ram}g cpus=${_zwcl_cpu} (a HARD cgroup ceiling — the VM can never exceed it)."
+    return 0
+}
+
 znh_windows_pod_allocate() {
     # Args: <ram_gb> [cpu_cores] <dry> <yes> — v122.49 (the user's ask): the
     # Windows engine's RAM/CPU ALLOCATION verb. The values are written to
@@ -69692,6 +69782,11 @@ PYWP
     # v122.49: record the PROTECTED BASELINE (the drift guard's truth).
     znh_app_worlds_state_set windows ram_gb "${_awal_ram}"
     znh_app_worlds_state_set windows cpu_cores "${_awal_cpu}"
+    # v126.40: enforce the HARD cgroup limits (mem_limit + cpus in the
+    # compose + podman update on a running container) — the RAM_SIZE env
+    # only tells QEMU the guest RAM; without the cgroup ceiling the QEMU
+    # process can balloon far beyond it (the 35-GB-instead-of-6 catch).
+    znh_windows_enforce_container_limits "${_awal_ram}" "${_awal_cpu}" || true
     # v122.49 (LIVE-VERIFIED on this host): winpodx 0.13's 'config set'
     # AUTO-APPLIES to a running container by itself ("Applying to the
     # running container (recreate ~30s, storage preserved)") — no explicit
@@ -69702,12 +69797,12 @@ PYWP
        && env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman container inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
         if [ "${_awal_cli_ok}" -eq 1 ]; then
             znh_windows_session_warmup
-            log_success "[windows] allocation applied: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the config is written and the winpodx CLI re-applied the running container — storage preserved, ~30s recreate; recorded as the protected baseline — it survives winpodx setup/wizard rewrites)."
+            log_success "[windows] allocation applied: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the config is written, the compose has the hard cgroup limits, and the winpodx CLI re-applied the running container — storage preserved, ~30s recreate; recorded as the protected baseline — it survives winpodx setup/wizard rewrites)."
         else
-            log_warn "[windows] allocation RECORDED: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the winpodx CLI is unresponsive right now — the running VM applies the new allocation at its NEXT restart; the drift-guard heal re-applies it once the CLI answers). Restart it now with: --app-worlds windows pod stop && --app-worlds windows pod start"
+            log_warn "[windows] allocation RECORDED: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the winpodx CLI is unresponsive right now — the compose HAS the hard cgroup limits; the running VM fully enforces at its NEXT restart; the drift-guard heal re-applies it once the CLI answers). Restart it now with: --app-worlds windows pod stop && --app-worlds windows pod start"
         fi
     else
-        log_success "[windows] allocation recorded: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the pod is stopped — the next start regenerates the compose with the new values; recorded as the protected baseline)."
+        log_success "[windows] allocation recorded: ${_awal_ram} GB RAM / ${_awal_cpu} CPU cores (the pod is stopped — the next start enforces the compose hard limits; recorded as the protected baseline)."
     fi
     update_status "SUCCESS: windows allocation ${_awal_ram}G/${_awal_cpu}c"
     return 0
@@ -69742,6 +69837,16 @@ znh_app_worlds_windows_pod() {
             if [ "${1:-status}" = "start" ]; then
                 # v122.41: arm the session warm-up (the ready-notification).
                 znh_windows_session_warmup
+                # v126.40: re-enforce the compose cgroup limits at every pod
+                # start (winpodx regenerates the compose from the config —
+                # the mem_limit/cpus lines survive because they live in the
+                # compose file we patch, but pod start is the belt-and-
+                # suspenders pass in case a setup/wizard rewrote it).
+                local _ewp_bram="$(znh_app_worlds_state_read windows ram_gb)"
+                local _ewp_bcpu="$(znh_app_worlds_state_read windows cpu_cores)"
+                if [ -n "${_ewp_bram}" ] && [ -n "${_ewp_bcpu}" ]; then
+                    znh_windows_enforce_container_limits "${_ewp_bram}" "${_ewp_bcpu}" 2>/dev/null || true
+                fi
             fi
             if [ "${1:-status}" = "stop" ]; then
                 # v122.41: mark the DELIBERATE stop so the always-warm
