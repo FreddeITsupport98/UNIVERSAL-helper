@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.53"
+ZNH_VERSION="126.54"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -76073,6 +76073,50 @@ znh_app_worlds_heal() {
     znh_windows_world_health
     if [ "${ZNH_WINDOWS_POD_FIXED:-0}" -eq 1 ]; then
         _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows pod auto-restarted"
+    fi
+    # v126.54 (the user's live report: stacked RDP sessions — 3 active + 2
+    # disconnected — behind a blank-desktop window): the STALE RDP SESSION
+    # SWEEP. An RDP session parked at the logon/lock screen renders BLACK
+    # until clicked, and every extra session holds guest memory; an
+    # abandoned DISCONNECTED session is provably stale (no window holds
+    # it). Every 10 minutes (stamp-gated — the guest-agent round-trip is
+    # the cost), when the pod runs: qwinsta inside the guest, log off
+    # every Disc session. NEVER the services session (id 0 is excluded)
+    # and never anything Active (one Active session is your live window).
+    # The same qwinsta/logoff logic was live-proven by hand on this host
+    # (the manual sweep that cleared session 5 today).
+    if ! znh_app_worlds_fixture_mode && command -v podman >/dev/null 2>&1; then
+        local _hlss_py _hlss_out _hlss_user _hlss_ran
+        local _hlss_runner=()
+        _hlss_ran="$(cat "${ZNH_APP_WORLDS_STATE_DIR}/windows-rdp-session-sweep.state" 2>/dev/null || printf '%s' '0')"
+        if [ "$(( $(date +%s) - ${_hlss_ran:-0} ))" -gt 600 ] 2>/dev/null; then
+            printf '%s' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/windows-rdp-session-sweep.state" 2>/dev/null || true
+            znh_app_worlds_user_cmd
+            if env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
+                _hlss_py="$(znh_windows_remoteapp_python 2>/dev/null || true)"
+                if [ -n "${_hlss_py}" ]; then
+                    _hlss_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+                    if [ "$(id -u)" -eq 0 ] 2>/dev/null && [ -n "${_hlss_user}" ]; then
+                        _hlss_runner=(sudo -H -u "${_hlss_user}" --)
+                    fi
+                    _hlss_out="$(timeout 60 ${_hlss_runner[@]+"${_hlss_runner[@]}"} "${_hlss_py}" -c '
+from winpodx.core.config import Config
+from winpodx.core.agent import AgentClient
+ps = ("$r=@(); foreach($l in qwinsta){$p=($l.Trim() -split \x27\\s+\x27); "
+      "$i=[array]::IndexOf($p,\x27Disc\x27); "
+      "if($i -gt 0 -and $p[$i-1] -match \x27^\\d+$\x27 -and $p[$i-1] -ne \x270\x27)"
+      "{logoff $p[$i-1]; $r+=\x27LOGGED-OFF=\x27+$p[$i-1]}}; "
+      "if($r){$r -join \x27;\x27}else{\x27NONE\x27})"
+r = AgentClient(Config.load()).exec(ps, timeout=45)
+print("SWEEP=" + (r.stdout or "").strip())
+' </dev/null 2>/dev/null || true)"
+                    if printf '%s' "${_hlss_out}" | grep -q "LOGGED-OFF"; then
+                        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }windows stale RDP session(s) logged off"
+                        log_info "[windows] heal: stale disconnected RDP session(s) logged off inside the guest ($(printf '%s' "${_hlss_out}" | sed -n 's/^SWEEP=//p' | tr -d '\n' | head -c 120)) — Active sessions (your live windows) were never touched."
+                    fi
+                fi
+            fi
+        fi
     fi
     # v122.50 (the user's ask): the STALE SHORTCUT SWEEP — darling's hash
     # launchers whose .app bundle is gone from the prefix are removed by
