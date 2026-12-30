@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.51"
+ZNH_VERSION="126.52"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -22288,10 +22288,13 @@ generate_dashboard() {
             try { if (_znhMi.ch) _znhMi.ch.postMessage({ type: 'bye', id: _znhMi.tabId, ts: _znhMiNow() }); } catch (e3) {}
         }
 
-        // Best-effort cleanup on close (use multiple events; some browsers skip beforeunload).
+        // Best-effort cleanup on close. v126.52: the legacy 'unload'
+        // listener is GONE — Chromium flags it as a Permissions-Policy
+        // violation (unload is deprecated; the console showed it on every
+        // page load); 'pagehide' is the reliable modern event and
+        // 'beforeunload' stays as the old-browser belt.
         try { window.addEventListener('beforeunload', function() { _znhMiBye(); }); } catch (e7) {}
         try { window.addEventListener('pagehide', function() { _znhMiBye(); }); } catch (e8) {}
-        try { window.addEventListener('unload', function() { _znhMiBye(); }); } catch (e9) {}
 
         // Start loop
         try { _znhMiPreventBlankScreen(); } catch (e10) {}
@@ -38517,18 +38520,15 @@ generate_dashboard() {
         }
     }
 
-    // --- Live service uptime poller (Flatpak/Snap badge health) ---
-    // Pings Flathub and Snapcraft from the browser (badge flips to yellow
-    // when a store is unreachable; back to green when it returns).
-    // v126.51 (the console-spam catch): the bare browser probe of
-    // api.snapcraft.io answers 400 (its v2 API is effectively snapd-client
-    // gated), so a fetch EVERY 10s printed a 400 line into the console all
-    // day. External reachability does not change every 10 seconds: probe on
-    // the first tick, then only when the last answer FAILED (recovery
-    // detection, every 10s while unhealthy) or every 5 minutes for a slow
-    // healthy re-verify.
-    var _svcUptimeState = { flatpak: null, snap: null };
-    var _svcUptimeNext = { flatpak: 0, snap: 0 };
+    // --- Live service uptime poller (Flathub badge health) ---
+    // Pings Flathub from the browser (badge flips to yellow when the store
+    // is unreachable; back to green when it returns).
+    // v126.51: the external probes are GATED (first tick + 10s retries
+    // while unhealthy + a 5-minute healthy re-verify) — they used to fire
+    // every 10s. v126.52: the SNAP STORE probe is REMOVED entirely (see
+    // the comment at its old site below) — zero console noise from it.
+    var _svcUptimeState = { flatpak: null };
+    var _svcUptimeNext = { flatpak: 0 };
     function _svcUptimeDue(k) {
         try {
             var nowMs = Date.now();
@@ -38542,9 +38542,7 @@ generate_dashboard() {
         try {
             // Only check modules that are installed (dot is green or yellow, not red)
             var fpDot = document.getElementById('feat-flatpak-dot');
-            var snDot = document.getElementById('feat-snap-dot');
             var fpInstalled = fpDot && !fpDot.classList.contains('feat-off');
-            var snInstalled = snDot && !snDot.classList.contains('feat-off');
 
             if (fpInstalled && _svcUptimeDue('flatpak')) {
                 fetch('https://dl.flathub.org/repo/config', { mode: 'no-cors', cache: 'no-store' }).then(function() {
@@ -38563,23 +38561,15 @@ generate_dashboard() {
                     }
                 });
             }
-            if (snInstalled && _svcUptimeDue('snap')) {
-                fetch('https://api.snapcraft.io/v2/snaps/info/core', { mode: 'no-cors', cache: 'no-store' }).then(function() {
-                    if (_svcUptimeState.snap !== true) {
-                        _svcUptimeState.snap = true;
-                        setClass('feat-snap-dot', true, false);
-                        var b = document.getElementById('feat-snap-badge');
-                        if (b) { b.classList.remove('feat-warning'); b.classList.add('feat-installed'); }
-                    }
-                }).catch(function() {
-                    if (_svcUptimeState.snap !== false) {
-                        _svcUptimeState.snap = false;
-                        setClass('feat-snap-dot', false, true);
-                        var b = document.getElementById('feat-snap-badge');
-                        if (b) { b.classList.remove('feat-installed'); b.classList.add('feat-warning'); }
-                    }
-                });
-            }
+            // v126.52: NO browser-side Snap Store probe — REMOVED.
+            // api.snapcraft.io answers every bare browser request with 400
+            // (its v2 API is effectively snapd-client gated), and a no-cors
+            // fetch resolves on ANY http answer anyway — so this probe could
+            // never distinguish a healthy store from a broken one (only a
+            // total DNS/network failure) while printing a 400 console line
+            // on every attempt. The Snap badge keeps its generated
+            // installed/missing state; snapd refresh runs on its own
+            // schedule regardless. Flathub (a clean, silent 200) stays.
         } catch (eUptime) {}
     }
     // Initial check + repeat every 10s
