@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.54"
+ZNH_VERSION="126.55"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -76079,17 +76079,18 @@ znh_app_worlds_heal() {
     # SWEEP. An RDP session parked at the logon/lock screen renders BLACK
     # until clicked, and every extra session holds guest memory; an
     # abandoned DISCONNECTED session is provably stale (no window holds
-    # it). Every 10 minutes (stamp-gated — the guest-agent round-trip is
-    # the cost), when the pod runs: qwinsta inside the guest, log off
-    # every Disc session. NEVER the services session (id 0 is excluded)
-    # and never anything Active (one Active session is your live window).
-    # The same qwinsta/logoff logic was live-proven by hand on this host
-    # (the manual sweep that cleared session 5 today).
+    # it). EVERY heal tick (60 s; v126.55 — the user's ask, was 10 min;
+    # the stamp still dedupes intra-tick runs), when the pod runs: qwinsta
+    # inside the guest, log off every Disc session. NEVER the services
+    # session (id 0 is excluded) and never anything Active (one Active
+    # session is your live window). The same qwinsta/logoff logic was
+    # live-proven by hand on this host (the manual sweep that cleared
+    # session 5 today).
     if ! znh_app_worlds_fixture_mode && command -v podman >/dev/null 2>&1; then
         local _hlss_py _hlss_out _hlss_user _hlss_ran
         local _hlss_runner=()
         _hlss_ran="$(cat "${ZNH_APP_WORLDS_STATE_DIR}/windows-rdp-session-sweep.state" 2>/dev/null || printf '%s' '0')"
-        if [ "$(( $(date +%s) - ${_hlss_ran:-0} ))" -gt 600 ] 2>/dev/null; then
+        if [ "$(( $(date +%s) - ${_hlss_ran:-0} ))" -gt 55 ] 2>/dev/null; then
             printf '%s' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/windows-rdp-session-sweep.state" 2>/dev/null || true
             znh_app_worlds_user_cmd
             if env LC_ALL=C timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman inspect -f '{{.State.Running}}' winpodx-windows 2>/dev/null | grep -q true; then
