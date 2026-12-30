@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.40"
+ZNH_VERSION="126.41"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -69865,16 +69865,32 @@ znh_app_worlds_windows_pod() {
             # v122.30 (Lever A): the HONEST wrapper around winpodx's own
             # autostart verb (the XDG tray entry + pod.auto_start — the
             # pod boots at login).
+            # v126.41 (the user's report: "the pod starts even when
+            # autostart is off"): the toggle now ALSO drives the helper's
+            # OWN preboot key (ZNH_APP_WORLDS_WINDOWS_PREBOOT) in
+            # /etc/zypper-auto.conf — the SEPARATE warm-on-login
+            # mechanism that was left on (login) after an autostart-off
+            # toggle, silently starting the tray + pod every ~5 min from
+            # the dashboard. ON = both mechanisms on; OFF = both off.
             case "${2:-status}" in
                 on)
-                    echo "Enabling Windows pod autostart (the winpodx tray entry + pod.auto_start):"
+                    echo "Enabling Windows pod autostart (the winpodx tray entry + pod.auto_start + the login preboot):"
                     echo "  the Windows VM boots at every login and HOLDS ITS RAM while it runs"
                     echo "  (reversible: sudo zypper-auto-helper --app-worlds windows pod autostart off)"
                     ;;
                 off)
-                    echo "Disabling Windows pod autostart (the tray entry + pod.auto_start off)."
+                    echo "Disabling Windows pod autostart (the tray entry + pod.auto_start + the login preboot — ALL off)."
+                    echo "  The pod starts ONLY when you explicitly run 'pod start' or click Start in the WebUI."
                     ;;
             esac
+            if [ "${2:-status}" = "on" ] || [ "${2:-status}" = "off" ]; then
+                local _ewp_mode="off"
+                [ "${2:-status}" = "on" ] && _ewp_mode="login"
+                if [ "$(id -u)" -eq 0 ] && [ -f /etc/zypper-auto.conf ]; then
+                    sed -i "s/^ZNH_APP_WORLDS_WINDOWS_PREBOOT=.*/ZNH_APP_WORLDS_WINDOWS_PREBOOT=${_ewp_mode}/" /etc/zypper-auto.conf 2>/dev/null \
+                        && log_info "[windows] ZNH_APP_WORLDS_WINDOWS_PREBOOT set to ${_ewp_mode} (the login preboot ${_ewp_mode})."
+                fi
+            fi
             ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" autostart "${2:-status}" </dev/null
             ;;
         refresh)   ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_ewp_cmd}" app refresh </dev/null; znh_win_install_stage_prune >/dev/null; znh_app_worlds_windows_menu_hygiene; znh_app_registry_build ;;
