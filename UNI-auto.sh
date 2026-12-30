@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.43"
+ZNH_VERSION="126.48"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -3829,7 +3829,11 @@ __znh_conf_peek_value() {
     [ -r "${CONFIG_FILE}" ] || { printf '%s' ""; return 0; }
 
     local line val
-    line=$(grep -E "^[[:space:]]*${key}=" "${CONFIG_FILE}" 2>/dev/null | head -n 1 || true)
+    # v126.47: LAST match wins — the same semantics as bash sourcing the
+    # file (a later assignment overrides an earlier one). The config can
+    # legitimately carry a key twice (the template + the API's appended
+    # managed settings block); first-match would read the STALE line.
+    line=$(grep -E "^[[:space:]]*${key}=" "${CONFIG_FILE}" 2>/dev/null | tail -n 1 || true)
     if [ -z "${line:-}" ]; then
         printf '%s' ""
         return 0
@@ -4731,6 +4735,13 @@ tune_zypper_performance() {
 __znh_write_dashboard_schema_json() {
     # Writes a JSON schema file used by the Settings API (/api/schema) so the
     # dashboard UI can render predefined choices (allowed/min/max/step/presets).
+    # v126.47 (live-caught): the schema now carries ZNH_APP_WORLDS_WAYDROID_ROOT
+    # + ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON — their Settings drawer rows rendered
+    # but every save was silently DROPPED by the server-side not-in-SCHEMA skip
+    # (the writer never carried them). NOTE: the heredoc below is RAW JSON —
+    # NO bash-style '#' comments inside it (a '#' line made the file unparseable
+    # and the API lost its schema; caught live by the post-deploy verify).
+    # The ALWAYS-ON save also drives the live state (the /api/config hook).
     local out_path="$1"
     [ -z "${out_path:-}" ] && return 1
 
@@ -4787,6 +4798,8 @@ __znh_write_dashboard_schema_json() {
     "ZNH_APP_WORLDS_UPDATE_INTERVAL_HOURS": {"type": "int", "min": 0, "max": 720, "step": 1, "default": "24"},
     "ZNH_APP_WORLDS_AUTO_UPDATE": {"type": "enum", "allowed": ["notify","safe","off"], "default": "notify"},
     "ZNH_APP_WORLDS_WAYDROID_AUTO_APPLY": {"type": "bool", "default": "false"},
+    "ZNH_APP_WORLDS_WAYDROID_ROOT": {"type": "bool", "default": "false"},
+    "ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON": {"type": "bool", "default": "true"},
     "ZNH_APP_WORLDS_AUTOMATION": {"type": "enum", "allowed": ["guided","assisted","unattended"], "default": "guided"},
     "ZNH_APP_WORLDS_PREWARM": {"type": "enum", "allowed": ["off","common","all"], "default": "off"},
     "ZNH_APP_WORLDS_WINDOWS_PREBOOT": {"type": "enum", "allowed": ["off","login","drawer"], "default": "off"},
@@ -36822,7 +36835,25 @@ generate_dashboard() {
         html.push('<div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--subtle);">');
         html.push('<div style="font-weight:900; color:var(--text);">Android — Waydroid (full Android in an LXC container sharing this kernel)</div>');
         if (a.installed) {
-            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off (optional — the Root button enables it)' : 'enabled — the heal pass applies it')) + '</div>');
+            // v126.44: the always-on state comes from the android object's
+            // always_on field (the ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON config
+            // key — NOT the general automation policy d.automation).
+            var _aon = (String(a.always_on || 'true').toLowerCase() === 'true');
+            // v126.45: the LIVE container state — what Android is actually
+            // doing right now (the always-on OFF effect is visible; FROZEN
+            // gets the yellow badge color).
+            var _cst = String(a.container_state || '').toUpperCase();
+            var _cstHtml = _cst ? (_cst === 'FROZEN' ? '<span style="color: rgba(250,204,21,0.95); font-weight:900;">FROZEN</span>' : _znhAppWorldsEscape(_cst)) : 'unknown';
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • container: ' + _cstHtml + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off (optional — the Root button enables it)' : 'enabled — the heal pass applies it')) + ' • always on: ' + (_aon ? 'ON' : 'OFF') + '</div>');
+            // v126.44 (the user's ask): the Android ALWAYS-ON toggle — the
+            // same ergonomics as the Windows autostart toggle: ONE button,
+            // the label shows the current state, one click reverses it; it
+            // rides the delegated data-qa handler + the server-authoritative
+            // confirm check (no typed phrase — the API entries are
+            // needs_confirm=False). ON applies the stay-awake prefs
+            // immediately; OFF REVERTS them so Android actually idles and
+            // freezes (the heal unfreeze belt respects OFF).
+            html.push('<button class="pill" type="button" data-qa="' + (_aon ? 'app-worlds-android-always-on-off' : 'app-worlds-android-always-on-on') + '" data-qa-copy="sudo zypper-auto-helper --app-worlds android always-on ' + (_aon ? 'off' : 'on') + '" style="border-color: rgba(148,163,184,0.35); margin:2px 4px 2px 0;" title="Toggle always-on. ON: Android runs at all times — the session auto-starts at login, is kept alive + awake by the heal, and every app opens instantly (cost: the resident container holds its ~1.5-2 GB RAM + some idle CPU). OFF: the session STOPS and the login autostart is disabled — Android is not running, its RAM is released, and the heal leaves it stopped; an app click in the menu cold-boots it on demand (the first launch is a little slower). Current: ' + (_aon ? 'ON' : 'OFF') + '.">Always on: ' + (_aon ? 'ON' : 'OFF') + '</button>');
         } else {
             html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">Not installed. vanilla = plain LineageOS, no Google (default) • gapps = Play Store (register the device at google.com/android/uncertified first, 10-20 min wait).</div>');
         }
@@ -62382,6 +62413,11 @@ znh_my_tools_remove_flow() {
 #   --app-worlds android [status] [--json]
 #   --app-worlds android install [--image vanilla|gapps] [--dry-run] [--yes]
 #   --app-worlds android remove [--purge-data] [--dry-run] [--yes]
+#   --app-worlds android always-on [on|off|status]   (v126.44/v126.45; no
+#              confirm — one command reverses it; ON re-arms the login
+#              keep-alive unit + applies the stay-awake prefs, OFF reverts
+#              the prefs + disables the unit + STOPS the session — Android
+#              is not running until an app click cold-boots it on demand)
 #   --app-worlds macos [status] [--json]
 #   --app-worlds macos check [--json]      live nightly probe (read-only)
 #   --app-worlds macos install|update [--dry-run] [--yes]
@@ -62574,7 +62610,7 @@ znh_app_worlds_android_probe() {
     ZNH_AW_ANDROID_ROOT_WANTED=false
     if znh_app_worlds_android_root_wanted; then ZNH_AW_ANDROID_ROOT_WANTED=true; fi
     [ "$(znh_app_worlds_android_root_marker)" = "1" ] && ZNH_AW_ANDROID_ROOTED=1
-    local _awap_cmd _awap_apps _awap_n
+    local _awap_cmd _awap_apps _awap_n _awap_st
     _awap_cmd="$(znh_app_worlds_waydroid_cmd)"
     [ -n "${_awap_cmd}" ] && ZNH_AW_ANDROID_INSTALLED=1
     if [ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ]; then
@@ -62610,6 +62646,22 @@ znh_app_worlds_android_probe() {
         # 'unknown' when systemctl printed nothing at all.
         ZNH_AW_ANDROID_SERVICE="$(env LC_ALL=C systemctl is-active waydroid-container.service 2>/dev/null || true)"
         [ -n "${ZNH_AW_ANDROID_SERVICE}" ] || ZNH_AW_ANDROID_SERVICE="unknown"
+    fi
+    # v126.45 (the user's ask): the LIVE container state (RUNNING / FROZEN /
+    # STOPPED) so the drawer shows what Android is actually doing (the
+    # always-on OFF effect is visible). Bounded (timeout 10 — never hangs a
+    # status); empty when the CLI cannot answer; fixture mode skips it.
+    # v126.46 (live-caught: the API showed an empty state while the session
+    # was stopped): waydroid prints NO Container line when the session is
+    # stopped — the Session line is the truth then (STOPPED session =
+    # stopped container; the OFF effect stays visible in the drawer).
+    ZNH_AW_ANDROID_CONTAINER_STATE=""
+    if [ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && ! znh_app_worlds_fixture_mode; then
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        _awap_st="$(timeout 10 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "${_awap_cmd}" status 2>/dev/null || true)"
+        ZNH_AW_ANDROID_CONTAINER_STATE="$(printf '%s\n' "${_awap_st}" | sed -n 's/^Container:[[:space:]]*//p' | head -n1 || true)"
+        [ -n "${ZNH_AW_ANDROID_CONTAINER_STATE}" ] \
+            || ZNH_AW_ANDROID_CONTAINER_STATE="$(printf '%s\n' "${_awap_st}" | sed -n 's/^Session:[[:space:]]*//p' | head -n1 || true)"
     fi
     if env LC_ALL=C grep -qw binder /proc/filesystems 2>/dev/null; then
         ZNH_AW_ANDROID_BINDER=1
@@ -62725,7 +62777,15 @@ znh_app_worlds_status_json() {
     _awsj_lat_commit="${ZNH_APP_WORLDS_PROBE_COMMIT}"
     [ -n "${_awsj_lat_date}" ] || _awsj_lat_date="$(znh_app_worlds_state_read macos latest_build_date)"
     [ -n "${_awsj_lat_commit}" ] || _awsj_lat_commit="$(znh_app_worlds_state_read macos latest_commit)"
-    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s,"rooted":%s,"root_wanted":"%s","root_state":"%s"}' \
+    # v126.44: always_on — the ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON config
+    # key (the heal reads it and applies the Android stay-awake prefs).
+    # The config FILE is the truth (read through the early-peek allowlist
+    # parser — no sudo, quotes stripped, empty when absent); the env var
+    # (sourced by load_config) is the fallback; true is the shipped default.
+    local _awsj_aon
+    _awsj_aon="$(__znh_conf_peek_value ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON)"
+    [ -n "${_awsj_aon}" ] || _awsj_aon="${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}"
+    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s,"rooted":%s,"root_wanted":"%s","root_state":"%s","always_on":"%s","container_state":"%s"}' \
         "$([ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_SERVICE}")" \
         "$([ "${ZNH_AW_ANDROID_BINDER}" -eq 1 ] && printf true || printf false)" \
@@ -62737,7 +62797,9 @@ znh_app_worlds_status_json() {
         "$([ "${ZNH_AW_ANDROID_UPDATE:-0}" -eq 1 ] && printf true || printf false)" \
         "$([ "${ZNH_AW_ANDROID_ROOTED:-0}" -eq 1 ] && printf true || printf false)" \
         "${ZNH_AW_ANDROID_ROOT_WANTED:-false}" \
-        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_ROOT_STATE:-}")")"
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_ROOT_STATE:-}")" \
+        "$(__znh_distro_upgrade_json_escape "${_awsj_aon}")" \
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_CONTAINER_STATE:-}")")"
     _awsj_macos="$(printf '{"installed":%s,"build_date":"%s","commit":"%s","prefix_present":%s,"arch":"%s","glibc_ok":%s,"update_available":%s,"latest_build_date":"%s","latest_commit":"%s"}' \
         "$([ "${ZNH_AW_MACOS_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_BUILD_DATE}")" \
@@ -65949,8 +66011,10 @@ run_app_worlds_only() {
                 # the world status): a latched WORLD SUBCOMMAND with its own
                 # action target — root — keeps the latch too; the trailing
                 # 'status' is the ACTION, not a reset.
+                # v126.44: always-on joins the keep-latch set (the read-only
+                # form is 'android always-on status').
                 case "${_aw_cmd}" in
-                    heal|prewarm|elevation|root) : ;;
+                    heal|prewarm|elevation|root|always-on) : ;;
                     *) _aw_cmd="status" ;;
                 esac
                 ;;
@@ -65959,7 +66023,7 @@ run_app_worlds_only() {
                 _aw_world="$1"
                 _aw_cmd="status"
                 ;;
-            install|update|remove|list|boxes|destroy|use|new|apk|root|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update|tool)
+            install|update|remove|list|boxes|destroy|use|new|apk|root|always-on|check|addrepo|delrepo|heal|setup|reprovision|run|desktop|pod|doctor|prewarm|elevation|allocate|images-update|tool)
                 if [ "$1" = "check" ] && [ -z "${_aw_world}" ]; then
                     _aw_cmd="check-all"
                 elif [ "$1" = "check" ] && [ "${_aw_world}" != "macos" ]; then
@@ -66195,6 +66259,13 @@ run_app_worlds_only() {
                 status)  znh_app_worlds_android_root_status "${_aw_json}" ;;
                 *) log_error "android root actions: enable | disable | status"; return 1 ;;
             esac
+            return $?
+            ;;
+        android:always-on)
+            # v126.44 (the user's ask): the Waydroid ALWAYS-ON lifecycle —
+            # on | off | status (the same ergonomics as the Windows
+            # autostart toggle; no typed phrase — one command reverses it).
+            znh_app_worlds_android_always_on "${_aw_target:-status}" "${_aw_json}"
             return $?
             ;;
         macos:install|macos:update)
@@ -72999,7 +73070,152 @@ znh_app_worlds_waydroid_apply_prefs() {
         timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
         timeout 20 "$(znh_app_worlds_waydroid_cmd)" shell -- settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
     fi
-    znh_app_worlds_waydroid_write_session_unit
+    # v126.45: the login autostart unit is only (re)written/enabled when
+    # ALWAYS-ON is on — with OFF the disabled unit must stay disabled (the
+    # first-write enable inside would silently re-arm the login autostart).
+    if [ "${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}" != "false" ]; then
+        znh_app_worlds_waydroid_write_session_unit
+    fi
+    return 0
+}
+
+znh_app_worlds_android_always_on() {
+    # Args: <on|off|status> [json 0|1] — v126.44 (the user's ask): the
+    # Waydroid ALWAYS-ON toggle, the same ergonomics as the Windows
+    # autostart toggle (a plain config flip + the live prefs; no typed
+    # phrase — one command reverses it).
+    #   on  = ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=true in /etc/zypper-auto.conf
+    #         + the stay-awake prefs applied IMMEDIATELY inside Android
+    #         (stay_on_while_plugged_in=7 + the ~24-day screen timeout) so
+    #         its power manager never sends the suspend request that freezes
+    #         the container — every app opens instantly. A FROZEN container
+    #         is unfrozen first (the prefs cannot land on a frozen one).
+    #   off = the key false + the prefs REVERTED (stay_on_while_plugged_in=0
+    #         + a 30 s screen timeout — the old values are STICKY inside
+    #         Android, so OFF must actively revert them or Android stays
+    #         awake forever) + the session keep-alive unit DISABLED + the
+    #         session STOPPED (the RAM is released; an app click cold-boots
+    #         it on demand — waydroid's own maybeLaunchLater starts a
+    #         stopped session + unfreezes a frozen one, verified from the
+    #         installed waydroid source).
+    # v126.45: the toggle owns EVERY mechanism (the v126.42 Windows lesson —
+    #         a toggle that leaves a second autostart path on is dishonest):
+    #         the config key, the login keep-alive unit, the heal's
+    #         session-restart / bounce / unfreeze belts. ON cost: the
+    #         resident container holds its ~1.5-2 GB RAM + some idle CPU.
+    local _awao_act="${1:-status}" _awao_json="${2:-0}" _awao_cur _awao_cmd _awao_val
+    _awao_cur="$(__znh_conf_peek_value ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON)"
+    [ -n "${_awao_cur}" ] || _awao_cur="${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}"
+    _awao_cmd="$(znh_app_worlds_waydroid_cmd)"
+    case "${_awao_act}" in
+        status)
+            if [ "${_awao_json}" -eq 1 ]; then
+                printf '{"world":"android","always_on":"%s","waydroid":"%s"}\n' \
+                    "$(__znh_distro_upgrade_json_escape "${_awao_cur}")" \
+                    "$([ -n "${_awao_cmd}" ] && printf '%s' 'installed' || printf '%s' 'absent')"
+            else
+                echo ""
+                echo "Android (Waydroid) always-on — status"
+                echo "  always_on : ${_awao_cur} (ON = kept awake, no idle freeze; OFF = idles + freezes)"
+                echo "  verbs     : sudo zypper-auto-helper --app-worlds android always-on on|off"
+            fi
+            return 0
+            ;;
+        on|off) ;;
+        *) log_error "android always-on actions: on | off | status"; return 1 ;;
+    esac
+    # The toggle writes /etc/zypper-auto.conf — root only (the honest error
+    # beats a silent skip: the config write IS the action).
+    if [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null; then
+        log_error "[app-worlds] the always-on toggle writes /etc/zypper-auto.conf — re-run with sudo."
+        return 1
+    fi
+    echo ""
+    if [ "${_awao_act}" = "on" ]; then
+        _awao_val="true"
+        echo "App Worlds — Android (Waydroid) always-on ON"
+        echo "  Keeps Android awake (no idle freeze): every app opens instantly."
+        echo "  Cost: the resident container holds its ~1.5-2 GB RAM + some idle CPU."
+    else
+        _awao_val="false"
+        echo "App Worlds — Android (Waydroid) always-on OFF"
+        echo "  The stay-awake prefs are reverted AND the session is stopped (the login"
+        echo "  autostart is disabled) — Android is not running, its RAM is released, and"
+        echo "  the heal leaves it stopped (no auto-restart). An app click in the menu"
+        echo "  cold-boots it on demand (the first launch takes a little longer)."
+    fi
+    if znh_app_worlds_fixture_mode; then
+        log_info "[app-worlds][fixture] would set ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=${_awao_val} in /etc/zypper-auto.conf."
+        return 0
+    fi
+    # 1) The config file (append when the key is missing — a conf that
+    #    predates v125.2 never carried it).
+    if [ -f /etc/zypper-auto.conf ]; then
+        if grep -q '^ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=' /etc/zypper-auto.conf 2>/dev/null; then
+            sed -i "s/^ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=.*/ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=${_awao_val}/" /etc/zypper-auto.conf \
+                && log_info "[app-worlds] ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON set to ${_awao_val} in /etc/zypper-auto.conf."
+        else
+            printf 'ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=%s\n' "${_awao_val}" >>/etc/zypper-auto.conf \
+                && log_info "[app-worlds] ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON=${_awao_val} appended to /etc/zypper-auto.conf."
+        fi
+    else
+        log_warn "[app-worlds] /etc/zypper-auto.conf not found — the toggle applies to this run only."
+    fi
+    # 2) The live process env (the immediate apply/revert below + any heal in
+    #    the same invocation honor the new value).
+    ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON="${_awao_val}"
+    # 3) Apply/revert INSIDE Android now (best-effort: a frozen or stopped
+    #    container cannot answer waydroid shell — the timeouts no-op, the
+    #    heal re-applies ON every pass, and an OFF revert lands when the
+    #    container next runs).
+    if [ -n "${_awao_cmd}" ] && [ -f "${ZNH_APP_WORLDS_WAYDROID_DATA_DIR}/waydroid.cfg" ]; then
+        if [ "${_awao_act}" = "on" ]; then
+            # A frozen container cannot take settings — unfreeze first (the
+            # heal belt would within a minute anyway; this makes ON instant).
+            if printf '%s' "$(timeout 15 "${_awao_cmd}" status 2>/dev/null || true)" | grep -qE "Container:[[:space:]]+FROZEN"; then
+                execute_guarded "Unfreeze the waydroid container (always-on ON)" waydroid container unfreeze || true
+                sleep 3
+            fi
+            timeout 20 "${_awao_cmd}" shell -- settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
+            timeout 20 "${_awao_cmd}" shell -- settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
+            log_success "[app-worlds] Android always-on ON (config written; the stay-awake prefs applied live when the container answers — the heal re-applies them while a cold boot settles)."
+        else
+            timeout 20 "${_awao_cmd}" shell -- settings put global stay_on_while_plugged_in 0 >/dev/null 2>&1 || true
+            timeout 20 "${_awao_cmd}" shell -- settings put system screen_off_timeout 30000 >/dev/null 2>&1 || true
+            log_success "[app-worlds] Android always-on OFF (config written + the prefs reverted — Android idles and freezes)."
+        fi
+    else
+        log_info "[app-worlds] Android (Waydroid) is not installed/initialized — only the config default was set."
+    fi
+    # 4) v126.45 (the user's catch: "it autostarts when waydroid stops"):
+    #    the toggle owns EVERY autostart mechanism (the v126.42 Windows
+    #    lesson). ON  = the session keep-alive user unit is re-enabled
+    #    (login autostart) + the session is (re)started through it (the
+    #    live-proven durable form). OFF = the unit is disabled --now
+    #    (systemd's deliberate stop never triggers its Restart=on-failure)
+    #    + a clean 'waydroid session stop' belt for a manually-started
+    #    session — the container stops and its RAM is RELEASED. Android
+    #    stays installed; an app click cold-boots it on demand (verified
+    #    from the installed waydroid source), and the heal honors OFF.
+    local _awao_user _awao_uid
+    _awao_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    if [ -n "${_awao_user}" ] && command -v systemctl >/dev/null 2>&1; then
+        _awao_uid="$(id -u "${_awao_user}" 2>/dev/null || echo 1000)"
+        if [ "${_awao_act}" = "on" ]; then
+            znh_app_worlds_waydroid_write_session_unit
+            LC_ALL=C sudo -u "${_awao_user}" env XDG_RUNTIME_DIR="/run/user/${_awao_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_awao_uid}/bus" systemctl --user enable zypper-auto-waydroid-session.service >/dev/null 2>&1 || true
+            znh_app_worlds_waydroid_session_unit_start
+            log_info "[app-worlds] the session keep-alive unit is ENABLED and the session (re)started through it (the login autostart is re-armed)."
+        else
+            LC_ALL=C sudo -u "${_awao_user}" env XDG_RUNTIME_DIR="/run/user/${_awao_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_awao_uid}/bus" systemctl --user disable --now zypper-auto-waydroid-session.service >/dev/null 2>&1 || true
+            # The clean-stop belt (a manually-started session is not owned by
+            # the unit; an already-stopped one makes this a no-op).
+            znh_app_worlds_user_cmd
+            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 "$(znh_app_worlds_waydroid_cmd)" session stop >/dev/null 2>&1 || true
+            log_info "[app-worlds] the session keep-alive unit is DISABLED and the session STOPPED (no login autostart; the container RAM is released; an app click cold-boots on demand)."
+        fi
+    fi
+    update_status "SUCCESS: android always-on ${_awao_act}"
     return 0
 }
 
@@ -75384,18 +75600,36 @@ znh_app_worlds_heal() {
                 _hl_wd_bounce_ok=0
             fi
             if [ "${_hl_wd_bounce_ok}" -eq 1 ] && ! printf '%s' "${_hl_wd_st}" | grep -qE "Session:[[:space:]]+RUNNING"; then
-                log_info "[app-worlds] heal: the waydroid session is not running — starting it (the keep-alive default)."
-                # v124.7: through the keep-alive UNIT (the durable form — a
-                # bare 'timeout 30 waydroid session start' dies with its
-                # timer and takes the session with it, live-caught on this
-                # host; the unit holds it + cold-boots the container).
-                znh_app_worlds_waydroid_session_unit_start
-                printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
-                sleep 5
-                _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
+                # v126.45 (the user's catch: "it autostarts when waydroid
+                # stops"): the keep-alive must honor the ALWAYS-ON toggle —
+                # with OFF a stopped session is the USER INTENT (the old
+                # branch auto-started Android right back up, defeating the
+                # toggle). Nothing is lost: waydroid's own app launch
+                # (maybeLaunchLater — verified from the installed waydroid
+                # source) cold-boots a stopped session on demand.
+                if [ "${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}" = "false" ]; then
+                    log_info "[app-worlds] heal: the waydroid session is stopped and ALWAYS-ON is OFF — left stopped on purpose (an app click cold-boots it on demand); re-enable with: sudo zypper-auto-helper --app-worlds android always-on on"
+                else
+                    log_info "[app-worlds] heal: the waydroid session is not running — starting it (the keep-alive default)."
+                    # v124.7: through the keep-alive UNIT (the durable form — a
+                    # bare 'timeout 30 waydroid session start' dies with its
+                    # timer and takes the session with it, live-caught on this
+                    # host; the unit holds it + cold-boots the container).
+                    znh_app_worlds_waydroid_session_unit_start
+                    printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
+                    sleep 5
+                    _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
+                fi
             fi
             if printf '%s' "${_hl_wd_st}" | grep -qE "Container:[[:space:]]+FROZEN"; then
-                if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+                # v126.44 (the user's ask — the honest OFF): a frozen
+                # container is the USER INTENT when ALWAYS-ON is off (the
+                # idle mode) — the belt must NOT unfreeze it a minute after
+                # the always-on off toggle; only ALWAYS-ON=on (the default)
+                # keeps the unfreeze belt armed.
+                if [ "${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}" = "false" ]; then
+                    log_info "[app-worlds] heal: the waydroid container is frozen and ALWAYS-ON is OFF — left frozen on purpose (the idle mode); re-enable with: sudo zypper-auto-helper --app-worlds android always-on on"
+                elif [ "${EUID:-$(id -u)}" -eq 0 ]; then
                     execute_guarded "Unfreeze the waydroid container (keep-alive)" waydroid container unfreeze || true
                     log_info "[app-worlds] heal: the waydroid container was frozen (idle auto-freeze) — unfrozen (keep-alive)."
                 else
@@ -75414,7 +75648,12 @@ znh_app_worlds_heal() {
                 # bounce it through the keep-alive unit (the live-proven
                 # choreography; 'waydroid container start' alone is a no-op on
                 # this state — live-caught). v124.9: rate-limited (above).
-                if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+                # v126.45 (the user's catch): the bounce is an AUTO-START of
+                # Android — it honors ALWAYS-ON (with OFF the half state is
+                # left alone; an app click rebuilds the session on demand).
+                if [ "${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}" = "false" ]; then
+                    log_info "[app-worlds] heal: RUNNING session + STOPPED container with ALWAYS-ON OFF — left alone on purpose (no auto-bounce in the off mode)."
+                elif [ "${EUID:-$(id -u)}" -eq 0 ]; then
                     ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 waydroid session stop >/dev/null 2>&1 || true
                     znh_app_worlds_waydroid_session_unit_start
                     printf '%s\n' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR}/waydroid-bounce.state" 2>/dev/null || true
@@ -89237,8 +89476,12 @@ def _windows_preboot_kick(log=None) -> None:
                 for raw in f.read().splitlines():
                     s = str(raw or "").strip()
                     if s.startswith("ZNH_APP_WORLDS_WINDOWS_PREBOOT="):
+                        # v126.47: LAST match wins (no break) — the same
+                        # semantics as bash sourcing the file: the config can
+                        # carry the key twice (the template + the appended
+                        # managed settings block); a first-match read would
+                        # pick the STALE line.
                         mode = s.split("=", 1)[1].strip().strip('"').strip("'").lower()
-                        break
         except Exception:
             mode = ""
         if mode not in ("login", "drawer"):
@@ -93324,6 +93567,28 @@ def _quick_action_table() -> dict:
             "explain": "Run waydroid_script uninstall magisk (restores the original boot hooks), restart the container, and verify su no longer answers. Android apps and data are untouched.",
             "warning": "Apps that use root stop working until root is re-enabled.",
         },
+        # v126.44 (the user's ask): the Waydroid ALWAYS-ON toggle — the
+        # same ergonomics as the Windows autostart toggle (needs_confirm
+        # False; one click reverses it). ON applies the stay-awake prefs
+        # immediately; OFF reverts them so Android idles and freezes (and
+        # the heal unfreeze belt respects OFF — a frozen container is the
+        # intent, it stays frozen).
+        "app-worlds-android-always-on-on": {
+            "title": "App Worlds: Android always-on ON",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "always-on", "on"],
+            "timeout_s": 120,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Enable the Waydroid always-on mode: the session keep-alive unit is re-enabled (login autostart) and the session is (re)started, the stay-awake prefs are applied (stay_on_while_plugged_in + a max screen timeout) so Android never sends the suspend request that freezes the container — every app opens instantly. A frozen container is unfrozen first. Cost: the resident container holds its ~1.5-2GB RAM + some idle CPU. Reversible with one click (always-on off).",
+        },
+        "app-worlds-android-always-on-off": {
+            "title": "App Worlds: Android always-on OFF",
+            "cmd": [HELPER_BIN, "--app-worlds", "android", "always-on", "off"],
+            "timeout_s": 120,
+            "needs_confirm": False,
+            "phrase": "",
+            "explain": "Disable the Waydroid always-on mode: the stay-awake prefs are reverted, the session keep-alive unit is disabled, and the session is STOPPED — Android is not running, its RAM is released, and the heal leaves it stopped (no auto-restart, no auto-unfreeze). An app click in the menu cold-boots it on demand (the first launch takes a little longer). Reversible with one click (always-on on).",
+        },
         "app-worlds-macos-install": {
             "title": "App Worlds: Install macOS (Darling nightly)",
             "cmd": [HELPER_BIN, "--app-worlds", "macos", "install", "--yes"],
@@ -93535,14 +93800,9 @@ def _quick_action_table() -> dict:
             "explain": "Stop Darling and remove /opt/darling + the darling command link. The ~/.darling prefix (your macOS data) is KEPT. MACOSREMOVE confirmation.",
             "warning": "Removes the Darling install (your ~/.darling data kept).",
         },
-        "app-worlds-linux-boxes": {
-            "title": "App Worlds: List distroboxes (read-only)",
-            "cmd": [HELPER_BIN, "--app-worlds", "linux", "boxes"],
-            "timeout_s": 90,
-            "needs_confirm": False,
-            "phrase": "",
-            "explain": "Read-only listing of every distrobox container on this machine (user context).",
-        },
+        # v126.45: the DUPLICATE app-worlds-linux-boxes key that used to sit
+        # here was REMOVED — a python dict literal silently keeps only the
+        # last duplicate; one entry (the richer explain above) is the truth.
         "app-worlds-linux-new": {
             "title": "App Worlds: New standard linux box",
             "cmd": [HELPER_BIN, "--app-worlds", "linux", "new", "--yes"],
@@ -102003,6 +102263,17 @@ class Handler(BaseHTTPRequestHandler):
 
             eff, warnings, invalid = _read_conf(self.server.conf_path)
 
+            # v126.48 (live-caught): snapshot the ALWAYS-ON value BEFORE the
+            # patch loop mutates eff — the v126.45 hook read eff AFTER the
+            # loop, so old == new every time and the live-apply verb never
+            # spawned (the config write worked; the live state never
+            # followed).
+            _aon_pre = ""
+            try:
+                _aon_pre = str(eff.get("ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON") or "").strip().strip('"').strip("'").lower()
+            except Exception:
+                _aon_pre = ""
+
             # Apply patch to effective config (only known keys)
             applied = {}
             for k, v in patch.items():
@@ -102036,6 +102307,35 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 return _json_response(self, 500, {"error": f"write failed: {e}"}, origin)
+
+            # v126.45 (the dual-path fix): the ALWAYS-ON key saved from the
+            # Settings drawer must drive the LIVE state too (a config-only
+            # write used to leave the session + prefs untouched while the
+            # drawer button did both). Spawn the SAME verb the button runs,
+            # detached (the _windows_preboot_kick Popen pattern), when the
+            # saved value actually changed — the verb is idempotent.
+            try:
+                _aon_key = "ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON"
+                if _aon_key in applied:
+                    # v126.48: _aon_pre is the PRE-patch snapshot (eff was
+                    # already mutated by the patch loop above).
+                    _aon_old = _aon_pre
+                    _aon_new = str(applied.get(_aon_key) or "").strip().strip('"').strip("'").lower()
+                    if _aon_new in ("true", "false") and _aon_new != _aon_old:
+                        _aon_act = "on" if _aon_new == "true" else "off"
+                        subprocess.Popen(
+                            [HELPER_BIN, "--app-worlds", "android", "always-on", _aon_act],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                        try:
+                            getattr(self.server, "_znh_log", lambda *_: None)("info", f"[settings] ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON={_aon_new} — the live apply verb was spawned (always-on {_aon_act}).")
+                        except Exception:
+                            pass
+            except Exception:
+                pass
 
             eff3, warnings3, invalid3 = _read_conf(self.server.conf_path)
             return _json_response(self, 200, {"config": eff3, "warnings": warnings2 + warnings3, "invalid_keys": invalid2 + invalid3}, origin)
