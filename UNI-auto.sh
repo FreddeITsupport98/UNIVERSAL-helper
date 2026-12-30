@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.48"
+ZNH_VERSION="126.49"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -15941,6 +15941,14 @@ generate_dashboard() {
     <div class="card">
       <h2>⚙️ Features & Config</h2>
       <div class="stat-label" style="text-transform:none;">Active Modules</div>
+      <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
+        Optional modules the helper can set up for you — multimedia/codec repositories, repo signing-key care
+        (Repo Keys), the unofficial Arch repositories, and the Flatpak / Snap / Soar / Homebrew / pipx app
+        ecosystems. Each badge is CLICKABLE: green/installed opens its info or read-only view, red/missing runs
+        the setup quick action (with its own confirmation). States refresh on every data cycle. Honest rule:
+        repositories a module configures are intentionally KEPT by the uninstaller — your installed apps and
+        codecs depend on them (remove them via each module's own verbs).
+      </div>
       <div class="feat-grid">
         <div class="feat-badge feat-clickable ${feat_media_repos_install_class}" id="feat-media-repos-badge" data-module="media-repos" data-install-cmd="sudo zypper-auto-helper --media-repos" title="Click to set up multimedia/codec repositories (via --media-repos; Fedora & Arch families; idempotent)"><span class="feat-dot ${feat_media_repos_class}" id="feat-media-repos-dot">●</span> Media Repos: <strong id="feat-media-repos-val">${feat_media_repos}</strong></div>
         <div class="feat-badge feat-clickable ${feat_repo_keys_install_class}" id="feat-repo-keys-badge" data-module="repo-keys" data-install-cmd="sudo zypper-auto-helper --repo-key-doctor fix-all" title="Click for repo signing-key actions (repo-key-doctor). ${feat_repo_keys_title}"><span class="feat-dot ${feat_repo_keys_class}" id="feat-repo-keys-dot">●</span> Repo Keys: <strong id="feat-repo-keys-val">${feat_repo_keys}</strong></div>
@@ -16091,6 +16099,7 @@ generate_dashboard() {
             <div class="cmd-copy-feedback">Running…</div>
           </button>
         </div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fleet status is an on-demand read-only probe (no background polling); Reconcile / Harden run via allowlisted quick actions (SYSTEMDMESH confirmation) with output in the job overlay — nothing here restarts your services by itself.</div>
       </details>
 
       <!-- App Worlds (v112): Android via Waydroid + macOS via Darling — the -->
@@ -16154,7 +16163,7 @@ generate_dashboard() {
           route, and both use KVM, so not both at once); ~30 GB disk; the Windows license is yours;
           anti-VM apps belong in the VFIO VM. CLI: zypper-auto-helper --app-worlds windows
           [status|setup|list|run &lt;app&gt;|desktop|pod …|doctor].
-        </app></div>
+        </div>
         <div id="windows-world-status" style="margin-top: 10px; display:grid; gap: 8px;">(loading the Windows world state — the live probe can take up to a minute on a configured host…)</div>
         <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Fed by the read-only /api/app-worlds/windows endpoint (served from a short-lived server-side cache — at most one probe every ~45s, so the winpodx checks are not re-run on every data cycle); Set-up/doctor run via allowlisted quick actions (WINSETUP phrase; ~7.5 GB first download). Launch apps from your KDE menu (the X-AppWorlds-Windows category) or: --app-worlds windows run &lt;app&gt;.</div>
       </details>
@@ -16190,10 +16199,18 @@ generate_dashboard() {
           forever under /var/lib/zypper-auto/incidents/ and shown below (newest first).
         </div>
         <div id="webui-actions-log" style="margin-top: 10px; max-height: 340px; overflow-y: auto; display:grid; gap: 8px; color: var(--muted); font-size: 0.82rem; font-weight: 700;">(loading the action log…)</div>
+        <div style="margin-top:6px; font-size:0.78rem; color: rgba(148,163,184,0.88); font-weight: 800;">Refreshes from the read-only /api/actions-log endpoint (127.0.0.1:8766) every 60 seconds; the underlying files (webui-actions.log + the incidents directory) live under /var/lib/zypper-auto/ and survive restarts and reboots.</div>
       </details>
 
       <div style="margin-top: 14px;">
         <span class="stat-label" style="text-transform:none;">Self-Update Channel</span>
+        <div style="color:var(--muted); font-size:0.9rem; margin: 6px 0 10px 0;">
+          The helper updates ITSELF from your GitHub repository: stable = tagged releases (which release
+          candidates count is the Settings policy), rolling = the main branch, always latest. A safety LOCK
+          prevents channel switches or overlapping runs while an update job is in flight; the Update button
+          asks for a typed confirmation before anything is replaced. Background availability checks run on
+          the verify schedule whether the dashboard is open or not — this section only reports and triggers.
+        </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
           <div class="feat-badge"><span class="feat-dot" style="color: var(--warning);">●</span> Channel: <strong id="self-update-channel">(loading)</strong></div>
           <div class="feat-badge"><span class="feat-dot" style="color: var(--accent);">●</span> Update: <strong id="self-update-status">(checking…)</strong></div>
@@ -16214,7 +16231,14 @@ generate_dashboard() {
       <details id="settings-drawer" style="margin-top: 16px;">
         <summary style="cursor:pointer; font-weight: 900; color: var(--text);">▸ Settings (edit / apply /etc/zypper-auto.conf)</summary>
         <div style="margin-top: 12px; color: var(--muted); font-size: 0.9rem;">
-          This panel writes settings via a localhost API (<code>127.0.0.1:8766</code>). If a value is invalid, it will auto-heal back to safe defaults.
+          Every knob the helper honors, edited through the localhost Settings API (<code>127.0.0.1:8766</code>):
+          values are validated against the dashboard schema, an invalid entry auto-heals back to its safe
+          default (with a warning banner — you see it, nothing breaks), and a save writes a MARKED managed
+          settings block into /etc/zypper-auto.conf — your own lines outside the block are never touched.
+          A few keys drive LIVE state the moment you save (the Waydroid always-on toggle starts/stops the
+          Android session immediately). Factory reset backs up the config and regenerates the default
+          template (RESETCONF confirmation). The panel needs the Settings API token — it is loaded
+          automatically; if the banner says otherwise, reopen the dashboard with --dash-open.
         </div>
         <div id="settings-banner" style="margin-top: 10px; display:none; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(239,68,68,0.35); background: rgba(239,68,68,0.08); color: var(--text); font-weight: 900;"></div>
         <div id="settings-form" style="margin-top: 12px; display:grid; gap: 10px;"></div>
@@ -16235,8 +16259,13 @@ generate_dashboard() {
     <div class="card">
       <h2>⚡ Quick Actions</h2>
       <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
-        These buttons can run safe helper actions via the localhost API and show output in a small terminal-like window (minimize/close supported).
-        Interactive actions that require a real terminal will stay copy-only for safety.
+        Every button here is an ALLOWLISTED helper action executed by the localhost API — the SERVER is the
+        authority: before anything runs it decides whether a typed confirmation phrase is required, so a
+        button can never skip its own gate (the red border is only a styling hint). Output streams into the
+        terminal-like overlay (minimize/close supported; a running job is protected from being clobbered).
+        Actions that genuinely need an interactive terminal (menus, wizards, first-time setups) stay
+        COPY-ONLY — click, paste into a terminal, run it yourself. Every run lands in the WebUI action log
+        (the drawer below), failures keep a full incident record.
       </div>
       <div class="action-grid">
         <button class="cmd-btn" id="dash-refresh-run-btn" type="button" title="Regenerate the dashboard via the localhost API (requires Settings API running)">
@@ -16391,7 +16420,15 @@ generate_dashboard() {
     <div class="card znh-advanced-card" id="snapper-ghost-card">
       <h2>🧰 Snapper Manager (Root)</h2>
       <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
-        Runs Snapper menu actions (1–6) through the local Dashboard API. Requires confirmation for any change.
+        Btrfs/root snapshot care through the local Dashboard API: the three Snapper timers (timeline /
+        cleanup / boot) with their live state, the EFI/boot usage + BLS entries + installed-kernels inventory,
+        and the classic menu actions — status, list, create, ROLLBACK (danger: switches the root filesystem
+        to a previous snapshot; reboot after), cleanup (all / force-prune / empty-pre-post / timeline /
+        number — the number preview models the REAL snapper keep-counting, pre/post pairs included, so it
+        never claims deletions snapper would not do), and the AUTO timer toggles. The kernel-purge +
+        scrub-ghost badges mirror their Settings keys here. Honest limit: this card needs a btrfs root with
+        snapper configured — the capability banner says so when not. Every change requires its confirmation;
+        timer states refresh on every data cycle.
       </div>
       <div id="snapper-capability-banner" class="znh-cap-banner znh-hidden"></div>
 
@@ -16638,6 +16675,12 @@ generate_dashboard() {
 
     <div class="card">
       <h2>Service Health</h2>
+      <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
+        The maintenance fleet at a glance: downloader + verify/repair + notifier timers, and the last verify
+        pass — what it detected, what it auto-repaired, what remains. The fleet runs on its systemd timers
+        whether the dashboard is open or not; this card only reports (statuses refresh on every data cycle).
+        The downloader progress bar is live only in Live mode (--dash-open starts the live workers).
+      </div>
       <div class="grid">
         <div class="stat-box">
             <span class="stat-label">Downloader Timer</span>
@@ -16675,7 +16718,10 @@ generate_dashboard() {
     <div class="card" id="perf-card">
       <h2>📈 Performance (Helper Services)</h2>
       <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
-        Live mode reads <code>perf-data.json</code> (written by the dashboard perf worker started by <code>--dash-open</code>).
+        CPU + memory of the helper's OWN services (downloader, verify, API, notifier) — not your whole system
+        — sampled by the dashboard perf worker into <code>perf-data.json</code>. Read-only by design: nothing
+        is tuned from here; the resource budget lives in the Systemd Mesh section. Charts appear only in Live
+        mode (<code>--dash-open</code> starts the worker; a plain file-open has no samples).
       </div>
       <div class="grid">
         <div class="stat-box">
@@ -16693,6 +16739,13 @@ generate_dashboard() {
 
     <div class="card znh-advanced-card" id="recent-activity-card">
       <h2>Recent Activity Log</h2>
+      <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
+        Every log surface in one place: Live (the dashboard worker), the installer tails, verify/repair,
+        diagnostics, the API log and journalctl — plus the JS health block (browser-side errors; the first
+        error there is usually the root cause when a tab stops working). Copy buttons give the exact terminal
+        command for each view. Server-side job history — every quick action ever run, with output — lives in
+        Managers → Server (SQLite), kept for the retention window set in Settings.
+      </div>
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin: 6px 0 10px 0; ">
         <button class="pill" type="button" id="znh-open-sqlite-btn"
           title="Open Managers → Server (SQLite) tab"
@@ -16750,6 +16803,12 @@ generate_dashboard() {
 
     <div class="card">
       <h2>Flight Report (Last Run)</h2>
+      <div style="color:var(--muted); font-size:0.9rem; margin-bottom: 10px;">
+        The black box of the last --verify run: every check it performed, what was auto-repaired, and the
+        final verdict — written to disk under /var/log/zypper-auto/ and mirrored here. When verification
+        fails or something feels off, this is the first place to look (it is also what the Download UI
+        Diagnostics button bundles).
+      </div>
       <div class="stat-label" style="margin-bottom:10px; text-transform:none;">Source: <span id="flight-report-log">${flight_report_log_esc:-No Flight Report log found yet.}</span></div>
       <div class="log-container" id="flight-log-wrap">
           <button class="jump-btn" id="jump-flight-btn" type="button" title="Jump to latest lines">Latest</button>
