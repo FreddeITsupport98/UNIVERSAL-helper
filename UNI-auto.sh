@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.56"
+ZNH_VERSION="126.58"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -71240,11 +71240,120 @@ run_enter_only() {
     return $?
 }
 
+__znh_guard_fish_host_tools() {
+    # v126.57 (the user's live report — the SAME class the v124.5 box marker
+    # was built for): a bare 'eval ... brew shellenv' in the DESKTOP USER's
+    # fish config errors at EVERY shell start inside a distrobox box (the
+    # box shares the home but has no /home/linuxbrew — fish prints
+    # 'Unknown command: brew' and every enter looks broken). IDEMPOTENT
+    # writer, run at EVERY install: any unguarded linuxbrew line is
+    # commented out (kept for reference) and replaced by the guarded form
+    # — an existence check PLUS the ZNH_IN_DISTROBOX marker (set by every
+    # 'enter' into a box) — so the shellenv still runs on the host and
+    # never inside a box. The rewrite is fish -n syntax-checked BEFORE it
+    # replaces anything (a failure keeps the original file verbatim); a
+    # .znh-guard-bak copy is kept next to the config for rollback.
+    local _gft_home _gft_cfg _gft_out
+    _gft_home="${SUDO_USER_HOME:-}"
+    if [ -z "${_gft_home}" ] && [ -n "${SUDO_USER:-}" ]; then
+        _gft_home="$(getent passwd "${SUDO_USER}" 2>/dev/null | cut -d: -f6 || true)"
+    fi
+    [ -n "${_gft_home}" ] || _gft_home="${HOME:-}"
+    _gft_cfg="${_gft_home}/.config/fish/config.fish"
+    [ -f "${_gft_cfg}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    command -v fish >/dev/null 2>&1 || return 0
+    # NOTE: the heredoc-in-substitution form — the closing paren sits on
+    # its OWN line AFTER the terminator (a paren on the opening line made
+    # bash parse the python body as bash commands — the live-caught
+    # unterminated-here-document warning).
+    _gft_out="$(ZNH_GFT_CFG="${_gft_cfg}" python3 - 2>/dev/null <<'PYGFT'
+import os, re, shutil, subprocess, sys, tempfile
+path = os.environ["ZNH_GFT_CFG"]
+try:
+    src = open(path, encoding="utf-8", errors="replace").read()
+except Exception:
+    sys.exit(0)
+if "zypper-auto-helper host-tool guard" in src:
+    print("ALREADY")
+    sys.exit(0)
+lines = src.splitlines(keepends=True)
+out = []
+found = 0
+for ln in lines:
+    s = ln.strip()
+    if not (("linuxbrew/bin/brew" in s or "brew shellenv" in s) and not s.startswith("#")):
+        out.append(ln)
+        continue
+    # The captured path MUST start with a slash — the first draft's
+    # loose class also grabbed the leading "$(" of the eval line, which
+    # produced "test -x $(/home/..." (a fish command substitution) and
+    # the fish -n gate correctly rejected the rewrite (live-caught).
+    m = re.search(r'(/[^\s"\']*brew)\s+shellenv', s)
+    brew_path = m.group(1) if m else "/home/linuxbrew/.linuxbrew/bin/brew"
+    guard = (
+        "# >>> zypper-auto-helper host-tool guard >>>\n"
+        "# v126.57: the bare linuxbrew shellenv below errored at every shell\n"
+        "# start inside distrobox boxes (the box has no /home/linuxbrew) -\n"
+        "# guarded by existence + the ZNH_IN_DISTROBOX marker (set by every\n"
+        "# 'enter' into a box). Remove this block only if you never enter boxes.\n"
+        'if test -x ' + brew_path + '; and test "$ZNH_IN_DISTROBOX" != 1\n'
+        "    " + ln.rstrip("\n") + "\n"
+        "end\n"
+        "# <<< zypper-auto-helper host-tool guard <<<\n"
+    )
+    out.append("# zypper-auto-guarded (was: " + ln.rstrip("\n") + ")\n")
+    out.append(guard)
+    found += 1
+if not found:
+    print("NONE")
+    sys.exit(0)
+backup = path + ".znh-guard-bak"
+shutil.copyfile(path, backup)
+tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False, mode="w", encoding="utf-8")
+try:
+    with tmp as fh:
+        fh.write("".join(out))
+    r = subprocess.run(["fish", "-n", tmp.name], capture_output=True)
+    if r.returncode != 0:
+        os.unlink(tmp.name)
+        os.unlink(backup)
+        print("SYNTAX-FAIL: kept the original")
+        sys.exit(0)
+    os.replace(tmp.name, path)
+    print("GUARDED=" + str(found))
+except Exception:
+    try:
+        os.unlink(tmp.name)
+    except Exception:
+        pass
+PYGFT
+)" || true
+    case "${_gft_out:-}" in
+        GUARDED=*)
+            log_success "[config] fish host-tool guard applied (${_gft_out}): the linuxbrew shellenv now runs on the host only and never inside distrobox boxes (backup: ${_gft_cfg}.znh-guard-bak)."
+            ;;
+        SYNTAX-FAIL*)
+            log_warn "[config] fish host-tool guard: the rewrite failed the fish -n gate — the original config.fish was kept verbatim."
+            ;;
+        *) : ;;
+    esac
+    # The root-run install writes as root — hand the files back to the user.
+    if [ -n "${SUDO_USER:-}" ] && [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        chown "${SUDO_USER}:${SUDO_USER}" "${_gft_cfg}" "${_gft_cfg}.znh-guard-bak" 2>/dev/null || true
+    fi
+    return 0
+}
+
 znh_install_end_app_offers() {
     # v121+ (the suggestion list): at the END of a fresh install, OFFER the
     # first-run wizard + the pm-bridge enable in ONE prompt so a fresh box is
     # fully live with zero extra commands. Auto-skips when non-interactive
     # or already configured; always honest about what runs.
+    # v126.57 (the user's live report): EVERY install keeps the desktop
+    # user's fish config guarded against host-only tools (the linuxbrew
+    # shellenv that errors at every shell start inside a distrobox box).
+    __znh_guard_fish_host_tools || true
     # v122.59: the stale-dashboard SWEEP at every install tail — an
     # orphaned foreground dashboard instance (old code) must never survive
     # an install while the port file still points at it (the live-caught
