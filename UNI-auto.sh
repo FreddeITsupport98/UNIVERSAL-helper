@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.63"
+ZNH_VERSION="126.65"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -76242,6 +76242,177 @@ znh_app_worlds_menu_refresh() {
     return 0
 }
 
+znh_app_worlds_menu_cache_restore() {
+    # v126.64 (the user's ask: the script must RESTORE the flatpak menu
+    # icons by itself when they break): the live-caught failure was TWO
+    # layers — the menu-cache rebuild with a wrong env/locale wrote a file
+    # the session never reads (fixed in v126.63), AND (proven live with
+    # inode evidence) plasmashell KEEPS ITS OLD mmap: kbuildsycoca6 writes
+    # the cache by RENAME (a NEW inode) and the DBus notifyDatabaseChanged
+    # does NOT make plasmashell re-open it — Kickoff keeps serving the
+    # stale pre-flatpak list until the shell is restarted. THE TRIGGER IS
+    # SURGICAL (the user's explicit demand: it must never fire wrongly —
+    # EVERY condition must hold):
+    #   1. a KDE session: kbuildsycoca6 exists AND a plasmashell for the
+    #      desktop user is running (GNOME and other DEs read .desktop
+    #      files live — there is nothing to restore there; the pass skips).
+    #   2. plasmashell maps a ksycoca6 file — its LIVE menu cache is read
+    #      from /proc/<pid>/maps (never guessed, never assumed).
+    #   3. at least one flatpak export .desktop exists (none -> nothing to
+    #      restore).
+    #   4. the cache the shell SERVES (the MAPPED file's own mtime — read
+    #      root-side through /proc/<pid>/map_files, i.e. the mapped inode
+    #      even after the rename, never the renamed path) is OLDER than
+    #      the newest flatpak export .desktop: the menu provably predates
+    #      the flatpak entries — the icons are missing BY CONSTRUCTION.
+    #      (An old inode with fresh-enough content — the equivalent-cache
+    #      case — does NOT trigger; UNKNOWN evidence does NOT trigger.)
+    # COORDINATION WITH THE ICON AUTO-HEAL (the user's explicit demand:
+    # no conflict): this pass runs LAST in the heal, AFTER the stale-
+    # launcher sweeps (which rebuild the cache themselves when they
+    # removed launchers) — when the on-disk cache is ALREADY fresh the
+    # rebuild here is SKIPPED (no double rebuild); the pass then only
+    # ensures the SHELL serves the fresh cache. ZNH_MENU_ICONS_RESTORED
+    # is set when the pass acts and feeds the heal Outcome line (the
+    # same convention as ZNH_STALE_LAUNCHERS_SWEPT).
+    # THE RESTORE: rebuild via znh_app_worlds_menu_refresh (session XDG +
+    # locale, --noincremental), then re-check the maps. Only if plasmashell
+    # still serves the old inode: restart plasma-plasmashell.service as the
+    # desktop user (the force-reload; the panel flickers ~2s, windows are
+    # untouched), RATE-LIMITED to one restart per hour (the
+    # menu-cache-restore.state stamp — no loop can ever restart the shell
+    # repeatedly) + ONE desktop notification saying what was restored and
+    # why. A failed rebuild NEVER restarts the shell (it would serve the
+    # same stale content — the honest log says so and the next heal
+    # retries). A healthy session is a silent no-op (a few stat calls).
+    # Fixture hooks (never set in production): ZNH_MENU_RESTORE_MAPS (a
+    # fixture /proc-style maps file), ZNH_MENU_RESTORE_EXPORT_DIRS (colon
+    # list of export dirs), ZNH_MENU_RESTORE_MAPPED_MTIME (override for
+    # the served-cache mtime), ZNH_MENU_RESTORE_NO_RESTART=1 (log the
+    # restart decision, never restart — the harness shape).
+    local _mcr_user _mcr_home _mcr_uid _mcr_pid _mcr_maps _mcr_cache="" _mcr_range
+    local _mcr_mapinode _mcr_mmtime _mcr_newest=0 _mcr_dir _mcr_d _mcr_f _mcr_ts
+    local _mcr_diskino _mcr_diskmtime _mcr_servedfresh=0
+    # the Outcome flag (global by design — the repo's ZNH_*_SWEPT pattern)
+    ZNH_MENU_ICONS_RESTORED=0
+    if znh_app_worlds_fixture_mode; then
+        return 0
+    fi
+    command -v kbuildsycoca6 >/dev/null 2>&1 || return 0
+    _mcr_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    [ -n "${_mcr_user}" ] || return 0
+    _mcr_home="$(getent passwd "${_mcr_user}" 2>/dev/null | cut -d: -f6 || true)"
+    [ -n "${_mcr_home}" ] || return 0
+    _mcr_uid="$(id -u "${_mcr_user}" 2>/dev/null || echo 1000)"
+    # the LIVE menu cache plasmashell actually serves (its exact mmap; the
+    # fixture hook replaces /proc/<pid>/maps wholesale)
+    if [ -n "${ZNH_MENU_RESTORE_MAPS:-}" ]; then
+        _mcr_maps="${ZNH_MENU_RESTORE_MAPS}"
+        _mcr_pid=""
+    else
+        _mcr_pid="$(pgrep -u "${_mcr_user}" -n -x plasmashell 2>/dev/null || true)"
+        [ -n "${_mcr_pid}" ] || return 0
+        _mcr_maps="/proc/${_mcr_pid}/maps"
+    fi
+    [ -r "${_mcr_maps}" ] || return 0
+    _mcr_line="$(grep -m1 'ksycoca6' "${_mcr_maps}" 2>/dev/null || true)"
+    [ -n "${_mcr_line}" ] || return 0
+    _mcr_cache="$(printf '%s' "${_mcr_line}" | awk '{print $6}')"
+    _mcr_range="$(printf '%s' "${_mcr_line}" | awk '{print $1}')"
+    _mcr_mapinode="$(printf '%s' "${_mcr_line}" | awk '{print $5}')"
+    [ -n "${_mcr_cache}" ] || return 0
+    # the mtime of the content the shell SERVES: root-side (or the user's
+    # own session) the mapped inode is stat-able through map_files even
+    # after the cache file was renamed; the fallback only trusts the path
+    # when it still IS the mapped inode; a fixture override exists for the
+    # harness. UNKNOWN -> no action (never-fire-wrongly beats the repair).
+    if [ -n "${ZNH_MENU_RESTORE_MAPPED_MTIME:-}" ]; then
+        _mcr_mmtime="${ZNH_MENU_RESTORE_MAPPED_MTIME}"
+    elif [ -n "${_mcr_pid}" ] && [ -r "/proc/${_mcr_pid}/map_files/" ] 2>/dev/null; then
+        _mcr_mmtime="$(stat -Lc %Y "/proc/${_mcr_pid}/map_files/${_mcr_range}" 2>/dev/null || true)"
+    elif [ -e "${_mcr_cache}" ] && [ "$(stat -c %i "${_mcr_cache}" 2>/dev/null || true)" = "${_mcr_mapinode}" ]; then
+        _mcr_mmtime="$(stat -c %Y "${_mcr_cache}" 2>/dev/null || true)"
+    fi
+    case "${_mcr_mmtime:-}" in ''|*[!0-9]*) return 0 ;; esac
+    # the newest flatpak export .desktop (no exports -> nothing to restore)
+    _mcr_dir="${ZNH_MENU_RESTORE_EXPORT_DIRS:-${_mcr_home}/.local/share/flatpak/exports/share/applications:/var/lib/flatpak/exports/share/applications}"
+    local IFS=':'
+    for _mcr_d in ${_mcr_dir}; do
+        [ -d "${_mcr_d}" ] || continue
+        for _mcr_f in "${_mcr_d}"/*.desktop; do
+            [ -f "${_mcr_f}" ] || continue
+            # v126.65 (live-caught while testing the positive path): flatpak
+            # export entries are SYMLINKS into the per-app tree — stat -L
+            # follows to the real .desktop TARGET, so an UPDATED app (target
+            # rewritten, the link's own mtime frozen at install time)
+            # triggers exactly like a fresh install (new link).
+            _mcr_ts="$(stat -Lc %Y "${_mcr_f}" 2>/dev/null || true)"
+            case "${_mcr_ts}" in ''|*[!0-9]*) continue ;; esac
+            [ "${_mcr_ts}" -gt "${_mcr_newest}" ] && _mcr_newest="${_mcr_ts}"
+        done
+    done
+    unset IFS
+    [ "${_mcr_newest}" -gt 0 ] || return 0
+    # THE TRIGGER: the cache the session SERVES predates the flatpak entries
+    [ "${_mcr_mmtime}" -lt "${_mcr_newest}" ] || return 0
+    log_info "[menu] the KDE menu cache the session serves predates the flatpak entries (served=${_mcr_mmtime}, newest flatpak export=${_mcr_newest}) — restoring the icons."
+    ZNH_MENU_ICONS_RESTORED=1
+    # COORDINATION (v126.64, the user's no-conflict demand): when the
+    # on-disk cache is ALREADY fresh (an icon-heal sweep just rebuilt it —
+    # this pass runs after them) the rebuild is SKIPPED — no double
+    # rebuild, no inode churn; the pass then only makes sure the shell
+    # serves it.
+    _mcr_diskino="$(stat -c %i "${_mcr_cache}" 2>/dev/null || true)"
+    _mcr_diskmtime="$(stat -c %Y "${_mcr_cache}" 2>/dev/null || true)"
+    if [ -n "${_mcr_diskmtime}" ] && [ "${_mcr_diskmtime}" -ge "${_mcr_newest}" ] 2>/dev/null; then
+        log_info "[menu] the on-disk cache is already fresh (an icon-heal sweep rebuilt it) — no rebuild needed; ensuring the shell serves it."
+    else
+        znh_app_worlds_menu_refresh
+        _mcr_diskino="$(stat -c %i "${_mcr_cache}" 2>/dev/null || true)"
+        _mcr_diskmtime="$(stat -c %Y "${_mcr_cache}" 2>/dev/null || true)"
+    fi
+    # does the shell serve the CURRENT fresh cache? (the DBus notify makes
+    # some sessions re-open it; a failed rebuild NEVER restarts the shell —
+    # that would serve the same stale content)
+    if [ -n "${_mcr_diskino}" ] \
+       && grep -s 'ksycoca6' "${_mcr_maps}" 2>/dev/null | awk '{print $5}' | grep -qx "${_mcr_diskino}" 2>/dev/null; then
+        if [ -n "${_mcr_diskmtime}" ] && [ "${_mcr_diskmtime}" -ge "${_mcr_newest}" ]; then
+            _mcr_servedfresh=1
+        fi
+    fi
+    if [ "${_mcr_servedfresh}" -eq 1 ]; then
+        log_info "[menu] plasmashell already serves the fresh cache (the DBus notify re-opened it) — no shell restart needed; the flatpak icons are back."
+        return 0
+    fi
+    if [ -n "${_mcr_diskmtime}" ] && [ "${_mcr_diskmtime}" -lt "${_mcr_newest}" ] 2>/dev/null; then
+        log_info "[menu] the cache rebuild did not refresh the on-disk file (kbuildsycoca6 failed?) — leaving the session alone; the next heal retries."
+        return 0
+    fi
+    # the shell still serves the old inode — the force-reload, RATE-LIMITED
+    _mcr_ts="$(cat "${ZNH_APP_WORLDS_STATE_DIR:-/var/lib/zypper-auto}/menu-cache-restore.state" 2>/dev/null || printf '%s' '0')"
+    if [ "$(( $(date +%s) - ${_mcr_ts:-0} ))" -lt 3600 ] 2>/dev/null; then
+        log_info "[menu] plasmashell still serves the stale menu cache — shell restart skipped (rate-limited: the last restore was under an hour ago; the icons appear after your next re-login if this persists)."
+        return 0
+    fi
+    if [ -n "${ZNH_MENU_RESTORE_NO_RESTART:-}" ]; then
+        log_info "[menu] [test] plasmashell still serves the stale menu cache — WOULD restart plasma-plasmashell.service (suppressed: ZNH_MENU_RESTORE_NO_RESTART)."
+        return 0
+    fi
+    if [ "${EUID:-$(id -u)}" -ne 0 ] 2>/dev/null; then
+        log_info "[menu] plasmashell still serves the stale menu cache — the shell reload needs root (sudo zypper-auto-helper --app-heal)."
+        return 0
+    fi
+    sudo -u "${_mcr_user}" env XDG_RUNTIME_DIR="/run/user/${_mcr_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_mcr_uid}/bus" timeout 60 systemctl --user restart plasma-plasmashell.service >/dev/null 2>&1 || true
+    printf '%s' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR:-/var/lib/zypper-auto}/menu-cache-restore.state" 2>/dev/null || true
+    sleep 4
+    if sudo -u "${_mcr_user}" env XDG_RUNTIME_DIR="/run/user/${_mcr_uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_mcr_uid}/bus" timeout 15 systemctl --user is-active plasma-plasmashell.service >/dev/null 2>&1; then
+        log_info "[menu] plasmashell was restarted and is active — the fresh menu cache (with the flatpak icons) is now served."
+    else
+        log_warn "[menu] plasmashell was restarted but is not active yet — check with: systemctl --user status plasma-plasmashell.service"
+    fi
+    znh_notify_desktop "Flatpak menu icons restored" "The KDE menu cache was older than your flatpak apps, so their icons had vanished from the menu. The cache was rebuilt and Plasma reloaded — the flatpak icons are back." normal >/dev/null 2>&1 || true
+    return 0
+}
 znh_app_worlds_launcher_path() {
     # Args: <id> — prints the HOST launcher file for an exported app id:
     # the plain <id>.desktop first, then the distrobox-export form
@@ -76877,6 +77048,19 @@ print("SWEEP=" + (r.stdout or "").strip())
     fi
     # 3) Registry rebuild so the UI reflects reality.
     znh_app_registry_build
+    # 3b) v126.64 (the user's ask): the flatpak MENU-ICON restore — LAST
+    #     by design so it never conflicts with the icon auto-heal
+    #     mechanisms above: the sweeps already refreshed the menu cache
+    #     when they removed launchers, so this pass runs AFTER them,
+    #     SKIPS its own rebuild when the on-disk cache is already fresh
+    #     (no double rebuild, no inode churn), and only makes sure the
+    #     SHELL actually serves a cache that includes the flatpak
+    #     entries (the restart is rate-limited to 1/h and the trigger
+    #     never fires on a healthy session).
+    znh_app_worlds_menu_cache_restore
+    if [ "${ZNH_MENU_ICONS_RESTORED:-0}" -eq 1 ]; then
+        _hl_fixed="${_hl_fixed:+${_hl_fixed}; }flatpak menu icons restored (KDE cache rebuilt / shell reloaded)"
+    fi
     # 4) Report through the session-aware notifier (P1) — only when
     #    something was actually fixed.
     # v124.9 (the gap round): the outcome is ALSO echoed to stdout — the
