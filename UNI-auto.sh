@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.55"
+ZNH_VERSION="126.56"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -39238,13 +39238,12 @@ generate_dashboard() {
                 return meta;
             })
             .catch(function(err) {
-                if (!liveEnabled && _forceOnce) {
-                    if (ZNH_DEBUG) {
-                        var em0 = (err && err.message) ? err.message : 'pollDownloaderStatus(one-shot) failed';
-                        try { znhDebugWarn('pollDownloaderStatus(one-shot) failed:', em0); } catch (e0) {}
-                    }
-                    return null;
-                }
+                // v126.56 (live-caught in the browser console + the API log:
+                // "ReferenceError: _forceOnce is not defined" on every
+                // meta-fetch failure): the guard that used to sit here was a
+                // copy-paste from pollDownloaderStatus — pollDashboardMeta
+                // never declares _forceOnce. Removed; the meta poll is
+                // best-effort in BOTH modes and fails quietly.
                 if (ZNH_DEBUG) {
                     var msg = (err && err.message) ? err.message : 'dashboard meta poll failed';
                     try { znhDebugWarn('pollDashboardMeta failed:', msg); } catch (e1) {}
@@ -68940,6 +68939,13 @@ znh_app_worlds_windows_status() {
     _ews_cmd="$(znh_app_worlds_winpodx_cmd)"
     _ews_pod="(winpodx not installed)"
     _ews_apps=""
+    # v126.56 (live-caught on a host WITHOUT winpodx — the API endpoint
+    # 502'd with the helper dying mid-JSON): these six were only
+    # initialized INSIDE the winpodx-installed branch below, so the
+    # not-installed path reached the JSON printf with UNSET locals and
+    # set -u killed the whole status run ("_ews_auto: unbound variable").
+    # Defaults now unconditional, like every other local above.
+    _ews_rdp=""; _ews_rdp_pass=""; _ews_auto=""; _ews_stats=""; _ews_cpu=""; _ews_mem=""
     _ews_fsrc=""; _ews_mm=""; _ews_sdl=""; _ews_sess="unknown"; _ews_client="unknown (winpodx not installed)"; _ews_vmram=""; _ews_vmcput=""
     if [ -n "${_ews_cmd}" ]; then
         znh_app_worlds_user_cmd
@@ -70728,6 +70734,29 @@ znh_box_enter_preflight() {
             return 1
             ;;
     esac
+    # v126.56 (live-caught on the laptop: "Error: unable to find user fb: no
+    # matching entries in passwd file" entering a JUST-STARTED box): the
+    # runtime exec gate above proves the RUNTIME accepts execs — but the
+    # distrobox init that CREATES THE USER inside the box can still be
+    # finishing, and a distrobox enter landing in that window dies with
+    # the confusing user-not-found error. Wait (bounded 90 s, 2 s cadence;
+    # instant when the user is already enterable) until the DESKTOP USER
+    # can exec into the box — the exact readiness signal distrobox enter
+    # needs. A box that never gets there proceeds with the honest hint.
+    local _bep_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    if [ -n "${_bep_user}" ]; then
+        local _bep_uwait=0
+        while [ "${_bep_uwait}" -lt 90 ] 2>/dev/null; do
+            if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec --user "${_bep_user}" "${_bep_box}" true </dev/null >/dev/null 2>&1; then
+                break
+            fi
+            _bep_uwait=$((_bep_uwait + 2))
+            sleep 2
+        done
+        if [ "${_bep_uwait}" -ge 90 ] 2>/dev/null; then
+            log_warn "[enter] '${_bep_box}' is running but the user '${_bep_user}' is not enterable yet (the distrobox init may still be creating it) — the enter below will show the box's own error if it is genuinely broken. Inspect: podman logs ${_bep_box}."
+        fi
+    fi
     if ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman exec -t "${_bep_box}" true </dev/null >/dev/null 2>&1; then
         return 0
     fi
@@ -71168,8 +71197,17 @@ znh_enter_container() {
         esac
     fi
     # EXPORT-ON-EXIT: diff the .desktop lists; export the NEW ones.
-    _ent_postsnap="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ent_box}" sh -c 'ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null | sort' 2>/dev/null || true)"
-    _ent_new="$(comm -13 <(printf '%s\n' "${_ent_presnap}") <(printf '%s\n' "${_ent_postsnap}") 2>/dev/null | grep -v '^$' || true)"
+    # v126.56 (live-caught: after a FAILED enter the sweep still ran —
+    # misleading "'fish' was installed inside" lines + failing exports,
+    # because the first-boot init had not finished when the PRE-snapshot
+    # raced it): the export sweep only runs after a SUCCESSFUL session.
+    _ent_new=""
+    if [ "${_ent_rc}" -eq 0 ]; then
+        _ent_postsnap="$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} podman exec "${_ent_box}" sh -c 'ls /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop 2>/dev/null | sort' 2>/dev/null || true)"
+        _ent_new="$(comm -13 <(printf '%s\n' "${_ent_presnap}") <(printf '%s\n' "${_ent_postsnap}") 2>/dev/null | grep -v '^$' || true)"
+    else
+        log_info "[enter] the enter into '${_ent_box}' did not complete — skipping the export-on-exit sweep (no session ran inside)."
+    fi
     if [ -n "${_ent_new}" ]; then
         _ent_exp=""
         while IFS= read -r _ent_dsk; do
