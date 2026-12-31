@@ -184,6 +184,55 @@ case "${out}" in
     *"GPU memory at"*) ok ;;
     *) fail "VRAM 98% should stop android (got: ${out})" ;;
 esac
+# ================= 8b. GPU SELECTION: boot_vga beats first-readable ========
+# (v126.66 — the user's bug report: the guard watched the FIRST readable
+# card, not the desktop GPU). card0 = the WRONG GPU (idle 10%, readable —
+# the old first-read winner); card1 = the DESKTOP GPU (boot_vga=1) at 98%.
+mkdir -p "${TMP}/drm/card1/device"
+printf '100000000\n'  >"${TMP}/drm/card0/device/mem_info_vram_used"
+printf '1000000000\n' >"${TMP}/drm/card0/device/mem_info_vram_total"
+printf '0\n' >"${TMP}/drm/card0/device/mem_info_gtt_used"
+printf '0\n' >"${TMP}/drm/card0/device/mem_info_gtt_total"
+printf '980000000\n'  >"${TMP}/drm/card1/device/mem_info_vram_used"
+printf '1000000000\n' >"${TMP}/drm/card1/device/mem_info_vram_total"
+printf '0\n' >"${TMP}/drm/card1/device/mem_info_gtt_used"
+printf '0\n' >"${TMP}/drm/card1/device/mem_info_gtt_total"
+printf '1\n' >"${TMP}/drm/card1/device/boot_vga"
+check "vram: boot_vga card selected (not the first readable)" "98" "$(znh_resguard_vram_pct)"
+out="$(ZNH_RESGUARD_DRY=1 znh_resguard_run)"
+case "${out}" in
+    *"GPU memory at"*) ok ;;
+    *) fail "boot_vga-card VRAM 98% should stop android (got: ${out})" ;;
+esac
+
+# ================= 8c. GPU SELECTION: a connected connector beats first ====
+# no boot_vga anywhere; card0 idle with NO connectors; card1 has a
+# CONNECTED connector and sits at 98% — the desktop GPU by connector truth.
+rm -f "${TMP}/drm/card1/device/boot_vga"
+mkdir -p "${TMP}/drm/card1-DP-1"
+printf 'connected\n' >"${TMP}/drm/card1-DP-1/status"
+check "vram: connected-connector card selected" "98" "$(znh_resguard_vram_pct)"
+rm -rf "${TMP}/drm/card1-DP-1"
+check "vram: no selection cues -> first readable (card0, 10%)" "10" "$(znh_resguard_vram_pct)"
+
+# ================= 8d. GPU SELECTION: boot_vga beats a connected connector =
+# card0 carries a CONNECTED connector but is idle (10%); card1 has
+# boot_vga=1 at 98% — the firmware-primary card must win over the
+# connector cue (the multi-GPU desktop host shape).
+mkdir -p "${TMP}/drm/card0-DP-1"
+printf 'connected\n' >"${TMP}/drm/card0-DP-1/status"
+printf '1\n' >"${TMP}/drm/card1/device/boot_vga"
+check "vram: boot_vga beats a connected connector" "98" "$(znh_resguard_vram_pct)"
+
+# ================= 8e. GPU SELECTION: a counter-less cue card falls ========
+# through (the hybrid-laptop shape): card1 is boot_vga=1 but exposes NO
+# amdgpu counters (the Intel-iGPU shape); card0 (no cues) has counters at
+# 98% — the guard must watch the card that actually reports VRAM.
+rm -rf "${TMP}/drm/card0-DP-1"
+rm -f "${TMP}"/drm/card1/device/mem_info_*
+printf '980000000\n'  >"${TMP}/drm/card0/device/mem_info_vram_used"
+check "vram: counter-less boot_vga card falls through to the readable card" "98" "$(znh_resguard_vram_pct)"
+rm -rf "${TMP}/drm/card1" "${TMP}/drm/card1-DP-1"
 rm -f "${TMP}"/drm/card0/device/mem_info_*
 
 # ================= 9. marker fresh / stale =================

@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.65"
+ZNH_VERSION="126.66"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -67990,25 +67990,73 @@ znh_resguard_host_mem() {
 }
 
 znh_resguard_vram_pct() {
-    # Prints the GLOBAL GPU memory used pct (amdgpu: VRAM+GTT), or EMPTY
-    # when the driver exposes no readable counters (the honest skip — the
-    # RAM rules still protect the host). Harness hook: ZNH_RESGUARD_DRM_DIR
-    # points at a fixture sysfs tree.
-    local _rgd="${ZNH_RESGUARD_DRM_DIR:-/sys/class/drm}" _rgc _rgu _rgt _rgu2 _rgt2
+    # v126.66 (the user's bug report — multi-GPU hosts): prints the
+    # DESKTOP/RENDER GPU's memory used pct (amdgpu: VRAM+GTT), or EMPTY
+    # when no readable counters (the honest skip — the RAM rules still
+    # protect the host). The old loop returned the FIRST readable card —
+    # on this host class (RX 6400 = the 4 GB desktop GPU Waydroid renders
+    # on; RX 9070 = the VFIO live-attach GPU) the 9070 can enumerate first
+    # whenever it sits on amdgpu, so the guard silently watched the WRONG,
+    # idle card and a VRAM-exhaustion freeze on the real desktop GPU was
+    # never prevented. THE GPU SELECTION (priority order):
+    #   1. the card whose device/boot_vga == 1 (the firmware-selected
+    #      primary / desktop GPU)
+    #   2. else a card with a CONNECTED connector (cardN-*/status ==
+    #      "connected" — the GPU actually driving a display)
+    #   3. else the first card with a readable VRAM total (the old
+    #      behaviour — single-GPU hosts)
+    # Only THAT card's mem_info_* counters are read; a selected card whose
+    # counters are unreadable/garbage is the honest EMPTY (never another
+    # card's numbers). EVERY tier also requires the card to have readable
+    # amdgpu counters (mem_info_vram_total): a cue card WITHOUT counters
+    # (the hybrid-laptop shape — the Intel iGPU is boot_vga and drives the
+    # eDP but i915 exposes no mem_info_vram_*; only the dGPU does) falls
+    # THROUGH to the next tier instead of dead-ending the whole VRAM rule —
+    # the guard always watches a card that actually reports VRAM.
+    # Harness hook: ZNH_RESGUARD_DRM_DIR (fixture sysfs).
+    local _rgd="${ZNH_RESGUARD_DRM_DIR:-/sys/class/drm}" _rgc _rgsel="" _rgv
+    local _rgu _rgt _rgu2 _rgt2
+    # 1) the firmware-primary card (boot_vga)
     for _rgc in "${_rgd}"/card*/device; do
+        [ -e "${_rgc}" ] || continue
         [ -r "${_rgc}/mem_info_vram_total" ] || continue
-        _rgu="$(cat "${_rgc}/mem_info_vram_used" 2>/dev/null || printf '%s' 0)"
-        _rgt="$(cat "${_rgc}/mem_info_vram_total" 2>/dev/null || printf '%s' 0)"
-        _rgu2="$(cat "${_rgc}/mem_info_gtt_used" 2>/dev/null || printf '%s' 0)"
-        _rgt2="$(cat "${_rgc}/mem_info_gtt_total" 2>/dev/null || printf '%s' 0)"
-        case "${_rgu}${_rgt}${_rgu2}${_rgt2}" in
-            *[!0-9]*) continue ;;
-        esac
-        [ "$((_rgt + _rgt2))" -gt 0 ] 2>/dev/null || continue
-        printf '%s' "$(( (_rgu + _rgu2) * 100 / (_rgt + _rgt2) ))"
-        return 0
+        if [ "$(cat "${_rgc}/boot_vga" 2>/dev/null || true)" = "1" ]; then
+            _rgsel="${_rgc}"
+            break
+        fi
     done
-    printf ''
+    # 2) a card actually driving a display (a connected connector)
+    if [ -z "${_rgsel}" ]; then
+        for _rgc in "${_rgd}"/card*/device; do
+            [ -e "${_rgc}" ] || continue
+            [ -r "${_rgc}/mem_info_vram_total" ] || continue
+            for _rgv in "${_rgc%/device}"-*/status; do
+                [ -r "${_rgv}" ] || continue
+                [ "$(cat "${_rgv}" 2>/dev/null || true)" = "connected" ] || continue
+                _rgsel="${_rgc}"
+                break
+            done
+            [ -n "${_rgsel}" ] && break
+        done
+    fi
+    # 3) the old fallback: the first card with a readable VRAM total
+    if [ -z "${_rgsel}" ]; then
+        for _rgc in "${_rgd}"/card*/device; do
+            [ -r "${_rgc}/mem_info_vram_total" ] || continue
+            _rgsel="${_rgc}"
+            break
+        done
+    fi
+    [ -n "${_rgsel}" ] || { printf ''; return 0; }
+    _rgu="$(cat "${_rgsel}/mem_info_vram_used" 2>/dev/null || printf '%s' 0)"
+    _rgt="$(cat "${_rgsel}/mem_info_vram_total" 2>/dev/null || printf '%s' 0)"
+    _rgu2="$(cat "${_rgsel}/mem_info_gtt_used" 2>/dev/null || printf '%s' 0)"
+    _rgt2="$(cat "${_rgsel}/mem_info_gtt_total" 2>/dev/null || printf '%s' 0)"
+    case "${_rgu}${_rgt}${_rgu2}${_rgt2}" in
+        *[!0-9]*) printf ''; return 0 ;;
+    esac
+    [ "$((_rgt + _rgt2))" -gt 0 ] 2>/dev/null || { printf ''; return 0; }
+    printf '%s' "$(( (_rgu + _rgu2) * 100 / (_rgt + _rgt2) ))"
     return 0
 }
 
