@@ -13,7 +13,7 @@ usage() {
     cat <<'EOF'
 Usage: ./test_dashboard_shortcut_sync_regression.sh [path/to/UNI-auto.sh]
 
-Regression guard for the v92 desktop shortcut SYNC:
+Regression guard for the v93 desktop shortcut SYNC:
   - the generated .desktop embeds X-ZypperAuto-Shortcuts-Version (source of
     truth) and the Smart Update rewrites the shortcut whenever the installed
     marker differs (pre-marker files always rewrite; legacy content
@@ -68,19 +68,19 @@ fi
 source_text="$(cat -- "${TARGET_FILE}")"
 
 # --- 1) Version marker + marker-based sync (master) ---
-require_contains "${source_text}" 'local shortcuts_ver="92"' "Missing the v92 shortcut version constant"
-require_contains "${source_text}" 'X-ZypperAuto-Shortcuts-Version=${shortcuts_ver}' "Missing the v92 version marker in the generated .desktop heredoc"
-require_contains "${source_text}" 'cur_ver="$(grep -F '"'"'X-ZypperAuto-Shortcuts-Version='"'"' "${desktop_file}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"' "Missing the v92 installed-marker read"
-require_contains "${source_text}" '[ "${cur_ver}" != "${shortcuts_ver}" ]' "Missing the v92 marker-diff sync trigger (the source of truth)"
-require_contains "${source_text}" 'desktop shortcut synced to shortcuts-v' "Missing the v92 sync feedback note"
+require_contains "${source_text}" 'local shortcuts_ver="93"' "Missing the v93 shortcut version constant"
+require_contains "${source_text}" 'X-ZypperAuto-Shortcuts-Version=${shortcuts_ver}' "Missing the v93 version marker in the generated .desktop heredoc"
+require_contains "${source_text}" 'cur_ver="$(grep -F '"'"'X-ZypperAuto-Shortcuts-Version='"'"' "${desktop_file}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"' "Missing the v93 installed-marker read"
+require_contains "${source_text}" '[ "${cur_ver}" != "${shortcuts_ver}" ]' "Missing the v93 marker-diff sync trigger (the source of truth)"
+require_contains "${source_text}" 'desktop shortcut synced to shortcuts-v' "Missing the v93 sync feedback note"
 
 # --- 2) Desktop-surface copy sync ---
-require_contains "${source_text}" 'copy_ver="$(grep -F '"'"'X-ZypperAuto-Shortcuts-Version='"'"' "${desktop_copy}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"' "Missing the v92 Desktop-copy marker read"
-require_contains "${source_text}" '[ "${copy_ver}" != "${shortcuts_ver}" ]' "Missing the v92 Desktop-copy drift trigger"
+require_contains "${source_text}" 'copy_ver="$(grep -F '"'"'X-ZypperAuto-Shortcuts-Version='"'"' "${desktop_copy}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"' "Missing the v93 Desktop-copy marker read"
+require_contains "${source_text}" '[ "${copy_ver}" != "${shortcuts_ver}" ]' "Missing the v93 Desktop-copy drift trigger"
 
 # --- 3) Port-correct launch surfaces ---
 require_contains "${source_text}" 'Exec=${helper_bin} --dash-open' "The dashboard shortcut must launch --dash-open (port-aware), not a hardcoded URL"
-require_contains "${source_text}" 'dashboard-http.port" 2>/dev/null || echo 8765' "Missing the v92 port-aware fallback URL (reads the recorded port)"
+require_contains "${source_text}" 'dashboard-http.port" 2>/dev/null || echo 8767' "Missing the v93 port-aware fallback URL (reads the recorded port)"
 require_not_contains "${source_text}" 'xdg-open "http://127.0.0.1:8765/status.html?live=1"' "The old hardcoded xdg-open dashboard URL must be gone (breaks on moved/pinned ports)"
 
 # --- 4) Bash syntax sanity of the target file ---
@@ -120,7 +120,7 @@ else
     if [ ! -f "${_sc_master}" ]; then
         record_failure "RUNTIME sync: first call did not create the shortcut"
     else
-        [ "$(_sc_marker "${_sc_master}")" = "92" ] || record_failure "RUNTIME sync: created shortcut has no/bad version marker"
+        [ "$(_sc_marker "${_sc_master}")" = "93" ] || record_failure "RUNTIME sync: created shortcut has no/bad version marker"
         grep -qF 'Exec=/usr/local/bin/zypper-auto-helper --dash-open' "${_sc_master}" 2>/dev/null \
             || record_failure "RUNTIME sync: created shortcut Exec is not the port-aware --dash-open launch"
         grep -qF 'read line' "${_sc_master}" 2>/dev/null \
@@ -129,15 +129,15 @@ else
     if [ ! -f "${_sc_copy}" ]; then
         record_failure "RUNTIME sync: Desktop copy was not created"
     else
-        [ "$(_sc_marker "${_sc_copy}")" = "92" ] || record_failure "RUNTIME sync: Desktop copy has no/bad version marker"
+        [ "$(_sc_marker "${_sc_copy}")" = "93" ] || record_failure "RUNTIME sync: Desktop copy has no/bad version marker"
     fi
 
     # Call 2: drift the marker to 90 (an older helper's file) -> must resync.
     sed -i 's/^X-ZypperAuto-Shortcuts-Version=.*/X-ZypperAuto-Shortcuts-Version=90/' "${_sc_master}" 2>/dev/null || true
     _out2="$(_sc_run)"
-    [ "$(_sc_marker "${_sc_master}")" = "92" ] || record_failure "RUNTIME sync: a drifted (90) marker was NOT resynced to 92"
+    [ "$(_sc_marker "${_sc_master}")" = "93" ] || record_failure "RUNTIME sync: a drifted (90) marker was NOT resynced to 93"
     case "${_out2}" in
-        *"desktop shortcut synced to shortcuts-v92"*) ;;
+        *"desktop shortcut synced to shortcuts-v93"*) ;;
         *) record_failure "RUNTIME sync: the resync did not print the sync note (output: ${_out2:-empty})" ;;
     esac
 

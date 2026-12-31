@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.61"
+ZNH_VERSION="126.63"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -1189,7 +1189,7 @@ znh_distro_upgrade_send_notification() {
                     # Open the WebUI dashboard. Last-resort URL fallback is
                     # PORT-AWARE (v92): read the port the live server actually
                     # recorded (v91 writes it on every start) instead of a
-                    # hardcoded 8765, with 8765 as the fallback.
+                    # hardcoded port, with 8767 as the fallback.
                     if [ -x "${helper_bin}" ]; then
                         "${helper_bin}" --dash-open >/dev/null 2>&1 || true
                     elif command -v xdg-open >/dev/null 2>&1; then
@@ -2830,13 +2830,13 @@ __znh_ensure_dash_desktop_shortcut() {
     local helper_bin
     helper_bin="/usr/local/bin/zypper-auto-helper"
 
-    # v92 SYNC: version marker embedded in the generated .desktop — the
+    # v93 SYNC: version marker embedded in the generated .desktop — the
     # Smart Update check below rewrites the shortcut whenever this differs
     # from the installed copy, so the shortcuts always match the deployed
     # helper (actions, DASHBOARD_PORT behavior, translations, icons) instead
     # of relying on fragile content heuristics. Bump this whenever the
     # generated shortcut content changes.
-    local shortcuts_ver="92"
+    local shortcuts_ver="93"
 
     # Icon logic (same as before)
     local icon_name
@@ -2851,7 +2851,7 @@ __znh_ensure_dash_desktop_shortcut() {
     # --- UX COMMAND STRINGS ---
     # 1) Install: run, then wait for user input so the window doesn't vanish.
     local cmd_install
-    cmd_install="sh -lc \"\\\"\\\${HOME}/.local/bin/zypper-run-install\\\"; echo; echo 'Press Enter to close...'; read line\""
+    cmd_install="sh -lc \"${h}/.local/bin/zypper-run-install; echo; echo 'Press Enter to close...'; read line\""
 
     # 2) CheckNow: show a notification (if available), then wake the notifier.
     local cmd_check
@@ -2859,7 +2859,7 @@ __znh_ensure_dash_desktop_shortcut() {
 
     # 3) Health report: run via the install helper (nice terminal UX) and wait.
     local cmd_health
-    cmd_health="sh -lc \"\\\"\\\${HOME}/.local/bin/zypper-run-install\\\" --inner --health; echo; echo 'Press Enter to close...'; read line\""
+    cmd_health="sh -lc \"${h}/.local/bin/zypper-run-install --inner --health; echo; echo 'Press Enter to close...'; read line\""
 
     # Define the Desktop Entry with Translations and Maintenance Actions.
     local expected
@@ -2934,13 +2934,13 @@ Name=Open Log Folder
 Name[de]=Log-Ordner öffnen
 Name[fr]=Ouvrir les journaux
 Name[es]=Abrir registros
-Exec=sh -lc "xdg-open \"\${HOME}/.local/share/zypper-notify\""
+Exec=sh -lc "xdg-open ${h}/.local/share/zypper-notify"
 Icon=folder-open
 EOF
 )
 
     # Smart Update: sync whenever the installed shortcut does not match the
-    # current generator — the v92 version marker is the source of truth
+    # current generator — the v93 version marker is the source of truth
     # (pre-marker files always rewrite); the legacy content heuristics stay
     # as belt-and-braces for damaged files.
     local need=0
@@ -2994,7 +2994,7 @@ EOF
         desktop_copy="${desk_dir}/Zypper Auto Dashboard.desktop"
 
         # Copy if missing, if we just updated the master copy, or if the
-        # copy's version marker drifted (v92: the Desktop copy must always
+        # copy's version marker drifted (v93: the Desktop copy must always
         # match the master's shortcut version).
         local copy_ver
         copy_ver="$(grep -F 'X-ZypperAuto-Shortcuts-Version=' "${desktop_copy}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
@@ -67287,7 +67287,10 @@ Icon=system-software-install
 Exec=${_fmr_hook} %F
 EOF
                 chmod 644 "${_fmr_home}/.local/share/kio/servicemenus/uni-auto-pkg.desktop" 2>/dev/null || true
-                command -v kbuildsycoca6 >/dev/null 2>&1 && env LC_ALL=C kbuildsycoca6 >/dev/null 2>&1 || true
+                # v126.62: the session-env menu refresh (the flatpak icon
+                # wipe fix — the root-context kbuildsycoca rebuilt a cache
+                # WITHOUT the user's flatpak export dirs).
+                znh_app_worlds_menu_refresh
                 ;;
             nautilus|caja)
                 local _fmr_sdir="${_fmr_home}/.local/share/nautilus/scripts"
@@ -67443,7 +67446,8 @@ PYUCA2
         env LC_ALL=C xdg-mime default "" "${_fmu_mime}" 2>/dev/null || true
     done
     command -v update-desktop-database >/dev/null 2>&1 && env LC_ALL=C update-desktop-database "${_fmu_home}/.local/share/applications" >/dev/null 2>&1 || true
-    command -v kbuildsycoca6 >/dev/null 2>&1 && env LC_ALL=C kbuildsycoca6 >/dev/null 2>&1 || true
+    # v126.62: the session-env menu refresh (the flatpak icon wipe fix).
+    znh_app_worlds_menu_refresh
     log_success "[fm] unregistered (the XDG entries, the launcher, every per-FM action, the MIME defaults)."
     update_status "SUCCESS: unregister-file-handlers"
     return 0
@@ -68074,7 +68078,7 @@ znh_resguard_stop_winpodx() {
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 podman stop winpodx-windows >/dev/null 2>&1 || true
     fi
     log_warn "[resource-guard] the Windows VM was STOPPED (${1}) — the host was at the protection threshold. It stays down until YOU start it again; the heal will not fight this."
-    znh_notify_desktop "Windows VM stopped (resource guard)" "Host memory hit the protection threshold — the Windows VM was stopped to keep your desktop responsive. Start it again anytime from the dashboard." critical >/dev/null 2>&1 || true
+    znh_notify_desktop "Windows VM stopped (resource guard)" "WHY: ${1} — the host was at the protection threshold, so the Windows VM was force-stopped to keep your desktop from freezing. It stays stopped until YOU start it again (the dashboard Start button or: --app-worlds windows pod start); the heal will not fight this." critical >/dev/null 2>&1 || true
 }
 
 znh_resguard_stop_waydroid() {
@@ -68086,7 +68090,7 @@ znh_resguard_stop_waydroid() {
         ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 waydroid session stop >/dev/null 2>&1 || true
     fi
     log_warn "[resource-guard] Android (Waydroid) was STOPPED (${1}) — the host was at the protection threshold. The heal leaves it stopped for the cooldown (${ZNH_RESGUARD_COOLDOWN_S}s); re-enable anytime: --app-worlds android always-on on."
-    znh_notify_desktop "Android stopped (resource guard)" "Host memory hit the protection threshold — Waydroid was stopped to keep your desktop responsive. It can be re-enabled anytime (always-on on)." critical >/dev/null 2>&1 || true
+    znh_notify_desktop "Android stopped (resource guard)" "WHY: ${1} — the host was at the protection threshold, so Waydroid was force-stopped to keep your desktop from freezing. It stays stopped for the cooldown (${ZNH_RESGUARD_COOLDOWN_S}s) and can be re-enabled anytime: --app-worlds android always-on on." critical >/dev/null 2>&1 || true
 }
 
 znh_resguard_run() {
@@ -68118,6 +68122,24 @@ znh_resguard_run() {
     _rg_win="$(znh_resguard_winpodx_mem_mb)"; _rg_winrun="${_rg_win%%|*}"; _rg_winmem="${_rg_win##*|}"
     _rg_wd="$(znh_resguard_waydroid_mem_mb)"; _rg_wdrun="${_rg_wd%%|*}"; _rg_wdmem="${_rg_wd##*|}"
     _rg_floor_mb=$(( _rg_total * ZNH_RESGUARD_FLOOR_PCT / 100 ))
+    # 0b) v126.62 (the user's ask): the 80% EARLY WARNING — ONE
+    #     rate-limited notification while the host is in the 80-90% band
+    #     (BEFORE the force-stop line is ever crossed), naming the running
+    #     VMs and their holdings so the user can act before the guard must.
+    #     Suppressed while a guard stop marker is fresh (the stop notice
+    #     already told the story).
+    if [ "${_rg_used}" -ge 80 ] && [ "${_rg_used}" -lt "${ZNH_RESGUARD_THRESHOLD_PCT}" ] 2>/dev/null \
+       && ! znh_resguard_marker_fresh android && ! znh_resguard_marker_fresh windows; then
+        local _rgw_ts _rgw_vms=""
+        [ "${_rg_wdrun}" -eq 1 ] && _rgw_vms="Android(${_rg_wdmem}MB)"
+        [ "${_rg_winrun}" -eq 1 ] && _rgw_vms="${_rgw_vms:+ }Windows VM(${_rg_winmem}MB)"
+        _rgw_ts="$(cat "${ZNH_APP_WORLDS_STATE_DIR:-/var/lib/zypper-auto}/resource-guard-warn.state" 2>/dev/null || printf '%s' '0')"
+        if [ "$(( $(date +%s) - ${_rgw_ts:-0} ))" -gt 1800 ] 2>/dev/null; then
+            printf '%s' "$(date +%s)" >"${ZNH_APP_WORLDS_STATE_DIR:-/var/lib/zypper-auto}/resource-guard-warn.state" 2>/dev/null || true
+            znh_notify_desktop "Host memory at ${_rg_used}% (warning)" "RAM is approaching the ${ZNH_RESGUARD_THRESHOLD_PCT}% protection line${_rgw_vms:+ — running now: ${_rgw_vms}}. If it keeps climbing, the resource guard will stop the biggest VM to keep your desktop responsive." normal >/dev/null 2>&1 || true
+            log_info "[resource-guard] host RAM at ${_rg_used}% (the warning band)${_rgw_vms:+ — running: ${_rgw_vms}}."
+        fi
+    fi
     # 1a) RUNAWAY: a VM alone holding >= threshold% of host RAM (the
     #     no-cgroup-limit waydroid class — act BEFORE MemAvailable even
     #     collapses; this is the exact desktop-freeze prevention).
@@ -70125,9 +70147,9 @@ znh_app_worlds_stale_darling_launchers() {
     if [ "${_sls_n}" -gt 0 ]; then
         command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_sls_apps}" >/dev/null 2>&1 || true
         znh_app_worlds_user_cmd
-        if command -v kbuildsycoca6 >/dev/null 2>&1; then
-            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env XDG_RUNTIME_DIR="/run/user/$(id -u "${SUDO_USER:-${USER:-fb}}" 2>/dev/null || echo 0)" timeout 60 kbuildsycoca6 >/dev/null 2>&1 || true
-        fi
+        # v126.62: the session-env refresh (see znh_app_worlds_menu_refresh
+        # — the flatpak icon wipe fix).
+        znh_app_worlds_menu_refresh
         log_success "[app-worlds] stale shortcut sweep: ${_sls_n} orphaned darling launcher(s) removed (their .app bundle is gone from the prefix — darling-desktop's own regeneration preserves them because its LaunchServices DB stays stale) + the menu databases refreshed."
         znh_notify_desktop "Stale shortcuts removed" "${_sls_n} orphaned macOS app launcher(s) swept from your menu (their app is gone from the Darling prefix)." normal
     fi
@@ -70245,9 +70267,11 @@ znh_app_worlds_stale_launchers_others() {
     ZNH_STALE_LAUNCHERS_SWEPT="${_swo_n}"
     if [ "${_swo_n}" -gt 0 ]; then
         command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${_swo_apps}" >/dev/null 2>&1 || true
-        if command -v kbuildsycoca6 >/dev/null 2>&1; then
-            ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} env XDG_RUNTIME_DIR="/run/user/$(id -u "${SUDO_USER:-${USER:-fb}}" 2>/dev/null || echo 0)" timeout 60 kbuildsycoca6 >/dev/null 2>&1 || true
-        fi
+        # v126.62: the menu cache refresh goes through the SESSION-ENV
+        # refresh (the old stripped-env kbuildsycoca6 rebuilt the cache
+        # WITHOUT flatpak's export dir — every flatpak icon vanished from
+        # the KDE menu; the live casualties: Mission Center + Desktop Plus).
+        znh_app_worlds_menu_refresh
         log_success "[app-worlds] stale shortcut sweep (all worlds): ${_swo_n} orphaned launcher(s) removed${_swo_names:+ (${_swo_names# })} (a destroyed windows pod / the waydroid layer gone / a destroyed distrobox box) + the menu databases refreshed."
         znh_notify_desktop "Stale shortcuts removed" "${_swo_n} orphaned app launcher(s) swept from your menu (their windows/android/linux container is gone)." normal
     fi
@@ -76155,6 +76179,66 @@ znh_app_worlds_apps_dir() {
         fi
     fi
     printf '%s' "${HOME:-}/.local/share/applications"
+    return 0
+}
+
+znh_app_worlds_menu_refresh() {
+    # v126.62 (the user's live catch — the FLATPAK ICON WIPE) + v126.63 (the
+    # LOCALE half, live-caught on the laptop): the KDE menu cache (sycoca)
+    # must be rebuilt with the DESKTOP USER's FULL session env. TWO
+    # stripped-env failure modes, both live-verified:
+    #   1. XDG_DATA_DIRS: without it the rebuilt cache scans ONLY the default
+    #      data dirs — flatpak's export dir is invisible and every flatpak
+    #      icon vanishes from the KDE menu (Mission Center + Desktop Plus
+    #      were the live casualties; the export .desktop files were ALWAYS
+    #      present — only the cache went blind).
+    #   2. LOCALE: the sycoca FILE NAME embeds the locale (ksycoca6_<lang>_
+    #      <resource-hash>) — a rebuild with LC_ALL=C writes an en-POSIX
+    #      cache file that a sv_SE.UTF-8 session NEVER reads, so the rebuild
+    #      was a silent no-op for the real menu. The session LANG/LC_ALL is
+    #      now taken from the same graphical process environ (C.UTF-8 as the
+    #      last resort) and any inherited LC_ALL/LC_CTYPE is explicitly
+    #      unset — the LC_ALL=C rule is deliberately waived on this critical
+    #      path (a forced-C locale here BREAKS the menu instead of helping).
+    # --noincremental forces the full rescan (a stale stamp state cannot
+    # survive it) and the session-bus notifyDatabaseChanged signal makes the
+    # RUNNING session reload Kickoff without a re-login. Best-effort, never
+    # fatal; fixture mode skips.
+    local _mnr_user _mnr_home _mnr_uid _mnr_dirs="" _mnr_lang="" _mnr_lcall="" _mnr_pid _mnr_locale
+    if znh_app_worlds_fixture_mode; then
+        log_info "[menu][fixture] would refresh the KDE menu cache with the full session XDG env + locale."
+        return 0
+    fi
+    _mnr_user="${SUDO_USER:-$(znh_app_worlds_desktop_user | cut -d'|' -f1)}"
+    [ -n "${_mnr_user}" ] || return 0
+    _mnr_home="$(getent passwd "${_mnr_user}" 2>/dev/null | cut -d: -f6 || true)"
+    [ -n "${_mnr_home}" ] || return 0
+    _mnr_uid="$(id -u "${_mnr_user}" 2>/dev/null || echo 1000)"
+    # the LIVE session XDG_DATA_DIRS + locale from a graphical process (the
+    # exact env the user's menu actually sees — flatpak exports included)
+    _mnr_pid="$(pgrep -u "${_mnr_user}" -n plasmashell 2>/dev/null || true)"
+    [ -z "${_mnr_pid}" ] && _mnr_pid="$(pgrep -u "${_mnr_user}" -n kwin_wayland 2>/dev/null || true)"
+    [ -z "${_mnr_pid}" ] && _mnr_pid="$(pgrep -u "${_mnr_user}" -n gnome-shell 2>/dev/null || true)"
+    if [ -n "${_mnr_pid}" ] && [ -r "/proc/${_mnr_pid}/environ" ]; then
+        _mnr_dirs="$(cat "/proc/${_mnr_pid}/environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^XDG_DATA_DIRS=//p' | head -n1 || true)"
+        _mnr_lang="$(cat "/proc/${_mnr_pid}/environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^LANG=//p' | head -n1 || true)"
+        _mnr_lcall="$(cat "/proc/${_mnr_pid}/environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^LC_ALL=//p' | head -n1 || true)"
+    fi
+    # the fallback dirs: the standard constructed set — flatpak exports ALWAYS in
+    if [ -z "${_mnr_dirs}" ]; then
+        _mnr_dirs="${_mnr_home}/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+    fi
+    # locale: session LC_ALL > session LANG > C.UTF-8 (NEVER LC_ALL=C — an
+    # en-POSIX cache file is invisible to the real session)
+    _mnr_locale="${_mnr_lcall:-${_mnr_lang}}"
+    [ -n "${_mnr_locale}" ] || _mnr_locale="C.UTF-8"
+    if command -v kbuildsycoca6 >/dev/null 2>&1; then
+        if [ "$(id -u)" -eq 0 ] 2>/dev/null; then
+            sudo -u "${_mnr_user}" env -u LC_ALL -u LC_CTYPE HOME="${_mnr_home}" LANG="${_mnr_locale}" XDG_RUNTIME_DIR="/run/user/${_mnr_uid}" XDG_DATA_DIRS="${_mnr_dirs}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_mnr_uid}/bus" timeout 60 kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+        else
+            env -u LC_ALL -u LC_CTYPE HOME="${_mnr_home}" LANG="${_mnr_locale}" XDG_RUNTIME_DIR="/run/user/${_mnr_uid}" XDG_DATA_DIRS="${_mnr_dirs}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${_mnr_uid}/bus" timeout 60 kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+        fi
+    fi
     return 0
 }
 

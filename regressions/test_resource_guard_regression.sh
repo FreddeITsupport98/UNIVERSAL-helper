@@ -116,6 +116,11 @@ export ZNH_RESGUARD_WD_CGROUP="${TMP}/wd-cg"
 export ZNH_RESGUARD_WIN_CGROUP="${TMP}/win-cg"
 export ZNH_RESGUARD_DRM_DIR="${TMP}/drm"
 export PATH="${TMP}/bin:${PATH}"
+# v126.62: the guard writes its warning stamp directly (not through the
+# stubbed state functions) — point the state dir at a fixture so the
+# harness sees the rate limiting.
+export ZNH_APP_WORLDS_STATE_DIR="${TMP}/rgstate"
+mkdir -p "${TMP}/rgstate"
 
 # ================= 1. the meminfo parser =================
 meminfo 838861
@@ -260,6 +265,18 @@ check "alloc bounds 8G" "4|8" "$(znh_windows_alloc_bounds)"
 meminfo 3145728 2900000      # 3 GB -> min 2
 check "alloc bounds 3G min 2" "2|8" "$(znh_windows_alloc_bounds)"
 unset ZNH_WINDOWS_NPROC_OVERRIDE
+
+# ================= 14. the 80% early warning (v126.62) =================
+# One rate-limited warning notification in the 80-90% band (before the
+# force-stop line), naming the running VMs. No stop happens.
+: >"${STATE}"; : >"${TMP}/notify.log"; rm -f "${TMP}/rgstate/resource-guard-warn.state"
+meminfo_p85
+cg_set "${TMP}/wd-cg" 6442450944
+cg_set "${TMP}/win-cg" 0
+znh_resguard_run >/dev/null 2>&1
+grep -q "warning" "${TMP}/notify.log" && ok || fail "80pct warning: no notification fired"
+znh_resguard_run >/dev/null 2>&1
+check "80pct warning rate-limited (one per 30 min)" "1" "$(grep -c "warning" "${TMP}/notify.log" 2>/dev/null || printf '%s' 0)"
 
 # ================= the FAIL SUMMARY (the repo rule) =================
 echo ""
