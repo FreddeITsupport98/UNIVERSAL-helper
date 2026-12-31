@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.60"
+ZNH_VERSION="126.61"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -37657,14 +37657,32 @@ generate_dashboard() {
         // the values become the protected baseline (they survive winpodx
         // setup/wizard rewrites).
         if (d.vm_ram || d.vm_cpu) {
-            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">VM allocation: ' + _znhAppWorldsEscape(String(d.vm_ram || '?')) + ' GB RAM / ' + _znhAppWorldsEscape(String(d.vm_cpu || '?')) + ' CPU cores — change it (UPDATES immediately; the VM restarts to apply, the Windows disk + apps are KEPT):</div>');
+            // v126.61 (the user's ask): the presets are bounded by THIS
+            // host — alloc_max_ram / host_cpu_cores come from the status
+            // JSON (the same math the CLI allocate gate enforces). A preset
+            // that does not fit renders DISABLED with the honest reason, so
+            // the user can never start with a broken allocation.
+            var _allocMaxRam = parseInt(String(d.alloc_max_ram || ''), 10) || 0;
+            var _allocMaxCpu = parseInt(String(d.host_cpu_cores || ''), 10) || 0;
+            html.push('<div style="margin-top:8px; font-size:0.86rem; color:var(--muted); font-weight:800;">VM allocation: ' + _znhAppWorldsEscape(String(d.vm_ram || '?')) + ' GB RAM / ' + _znhAppWorldsEscape(String(d.vm_cpu || '?')) + ' CPU cores' + ((_allocMaxRam && _allocMaxCpu) ? ' — this host allows up to <strong>' + _allocMaxRam + ' GB RAM / ' + _allocMaxCpu + ' CPU cores</strong> for the VM (the desktop keeps its ~4 GB headroom)' : '') + '. Change it (UPDATES immediately; the VM restarts to apply, the Windows disk + apps are KEPT):</div>');
             html.push('<div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">');
             var allocs = [[6, 4], [8, 4], [8, 8], [12, 8], [16, 8], [16, 16], [24, 12], [32, 16]];
             for (var ai = 0; ai < allocs.length; ai++) {
                 var curAlloc = (String(d.vm_ram) === String(allocs[ai][0]) && String(d.vm_cpu) === String(allocs[ai][1]));
-                html.push('<button class="pill" type="button" data-qa="windows-allocate-' + allocs[ai][0] + 'g' + allocs[ai][1] + 'c"' + (curAlloc ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Set the Windows VM to ' + allocs[ai][0] + ' GB RAM / ' + allocs[ai][1] + ' CPU cores. UPDATES immediately — the VM restarts with the new allocation (the Windows disk and every installed app are KEPT); the values become the protected baseline. WINALLOCATE confirmation.">' + allocs[ai][0] + 'G/' + allocs[ai][1] + 'C' + (curAlloc ? ' ✓' : '') + '</button>');
+                var fitsHost = !(_allocMaxRam && _allocMaxCpu) || (allocs[ai][0] <= _allocMaxRam && allocs[ai][1] <= _allocMaxCpu);
+                if (fitsHost) {
+                    html.push('<button class="pill" type="button" data-qa="windows-allocate-' + allocs[ai][0] + 'g' + allocs[ai][1] + 'c"' + (curAlloc ? ' style="border-color: rgba(74,222,128,0.55);"' : '') + ' title="Set the Windows VM to ' + allocs[ai][0] + ' GB RAM / ' + allocs[ai][1] + ' CPU cores. UPDATES immediately — the VM restarts with the new allocation (the Windows disk and every installed app are KEPT); the values become the protected baseline. WINALLOCATE confirmation.">' + allocs[ai][0] + 'G/' + allocs[ai][1] + 'C' + (curAlloc ? ' ✓' : '') + '</button>');
+                } else {
+                    html.push('<button class="pill" type="button" disabled style="border-color: rgba(148,163,184,0.25); opacity:0.45; cursor:not-allowed;" title="DOES NOT FIT THIS HOST: ' + allocs[ai][0] + ' GB RAM / ' + allocs[ai][1] + ' CPU cores exceeds what this computer can give the VM (this host allows up to ' + (_allocMaxRam || '?') + ' GB RAM / ' + (_allocMaxCpu || '?') + ' CPU cores — the desktop keeps its ~4 GB headroom). The CLI refuses it with the same message.">' + allocs[ai][0] + 'G/' + allocs[ai][1] + 'C</button>');
+                }
             }
             html.push('</div>');
+            // v126.61: the honest warning when the CURRENT allocation
+            // already exceeds the host bounds (a host upgrade changed, or
+            // the config predates the gate).
+            if (_allocMaxRam && _allocMaxCpu && (parseInt(String(d.vm_ram || '0'), 10) > _allocMaxRam || parseInt(String(d.vm_cpu || '0'), 10) > _allocMaxCpu)) {
+                html.push('<div style="margin-top:6px; font-size:0.86rem; color: rgba(250,204,21,0.95); font-weight:900;">⚠ The CURRENT allocation (' + _znhAppWorldsEscape(String(d.vm_ram)) + ' GB / ' + _znhAppWorldsEscape(String(d.vm_cpu)) + ' cores) is MORE than this host can safely give (max ' + _allocMaxRam + ' GB / ' + _allocMaxCpu + ' cores) — the desktop may swap or freeze while the VM runs. Pick a smaller preset above.</div>');
+            }
         }
         var autoOn = (String(d.autostart || '').toLowerCase().indexOf('on') !== -1) && (String(d.autostart || '').toLowerCase().indexOf('off') === -1) && (String(d.autostart || '') !== 'unknown');
         html.push('<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">');
@@ -62950,10 +62968,12 @@ znh_app_worlds_status_json() {
     _awsj_aon="$(__znh_conf_peek_value ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON)"
     [ -n "${_awsj_aon}" ] || _awsj_aon="${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}"
     # v126.59: the Android host answer (the same verdict the install gate
-    # and the drawer show).
+    # and the drawer show). v126.61: host RAM converted to real GB (the
+    # raw MB value was mislabeled as GB).
     local _awsj_suit _awsj_hram
     _awsj_suit="$(znh_android_suitability)"
     _awsj_hram="${_awsj_suit#*|}"
+    _awsj_hram=$(( _awsj_hram / 1024 ))
     _awsj_suit="${_awsj_suit%%|*}"
     _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s,"rooted":%s,"root_wanted":"%s","root_state":"%s","always_on":"%s","container_state":"%s","suitability":"%s","host_ram_gb":"%s"}' \
         "$([ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && printf true || printf false)" \
@@ -68407,13 +68427,42 @@ znh_windows_autosize() {
     # (LIVE-VERIFIED via 'winpodx config show': pod.ram_gb, pod.cpu_cores —
     # NOT the ram_size/disk_size the plan sketch guessed; disk is NOT a
     # config key — dockur's default + 'pod grow-disk' cover it).
-    local _wsa_memk _wsa_memg _wsa_cores _wsa_ram _wsa_cpu
-    _wsa_memk="$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || printf '%s' 0)"
+    # v126.61 (the user's ask): (a) FIXTURE-CAPABLE — reads the guard's
+    # ZNH_RESGUARD_MEMINFO hook + the ZNH_WINDOWS_NPROC_OVERRIDE hook so
+    # the harness drives the exact math; (b) the RAM is additionally
+    # capped by the host-fit rule (total - 4 GB desktop headroom) so the
+    # default NEVER exceeds what the allocate gate would refuse — a fresh
+    # setup always lands on an allocation THIS host can actually honor.
+    local _wsa_memk _wsa_memg _wsa_cores _wsa_ram _wsa_cpu _wsa_max
+    _wsa_memk="$(awk '/MemTotal/{print $2}' "${ZNH_RESGUARD_MEMINFO:-/proc/meminfo}" 2>/dev/null || printf '%s' 0)"
     _wsa_memg=$(( _wsa_memk / 1024 / 1024 ))
-    _wsa_cores="$(nproc 2>/dev/null || printf '%s' 2)"
+    _wsa_cores="${ZNH_WINDOWS_NPROC_OVERRIDE:-$(nproc 2>/dev/null || printf '%s' 2)}"
     _wsa_ram=$(( _wsa_memg / 2 )); [ "${_wsa_ram}" -gt 8 ] && _wsa_ram=8; [ "${_wsa_ram}" -lt 4 ] && _wsa_ram=4
+    # the host-fit cap (the same rule the allocate gate enforces)
+    _wsa_max=$(( _wsa_memg - 4 )); [ "${_wsa_max}" -lt 2 ] && _wsa_max=2
+    [ "${_wsa_ram}" -gt "${_wsa_max}" ] && _wsa_ram="${_wsa_max}"
     _wsa_cpu=$(( _wsa_cores / 2 )); [ "${_wsa_cpu}" -lt 2 ] && _wsa_cpu=2
+    [ "${_wsa_cpu}" -gt "${_wsa_cores}" ] && _wsa_cpu="${_wsa_cores}"
     printf '%s %s' "${_wsa_ram}" "${_wsa_cpu}"
+    return 0
+}
+
+znh_windows_alloc_bounds() {
+    # v126.61 (the user's ask): prints "max_ram_gb|host_cores" — the
+    # host-fit ceiling for the VM (total GB - 4 GB desktop headroom,
+    # min 2) + the host core count. Feeds the status JSON so the WebUI
+    # bounds its preset buttons (a preset that exceeds it renders DISABLED
+    # with the honest reason); the CLI allocate gate enforces the same
+    # math server-side. Fixture-capable (the guard's meminfo hook +
+    # ZNH_WINDOWS_NPROC_OVERRIDE).
+    local _wab_mem _wab_total_mb _wab_total_gb _wab_max _wab_cores
+    _wab_mem="$(znh_resguard_host_mem)"
+    _wab_total_mb="${_wab_mem##*|}"
+    _wab_cores="${ZNH_WINDOWS_NPROC_OVERRIDE:-$(nproc 2>/dev/null || printf '%s' 2)}"
+    _wab_total_gb=$(( _wab_total_mb / 1024 ))
+    _wab_max=$(( _wab_total_gb - 4 ))
+    [ "${_wab_max}" -lt 2 ] && _wab_max=2
+    printf '%s|%s' "${_wab_max}" "${_wab_cores}"
     return 0
 }
 
@@ -69476,10 +69525,17 @@ znh_app_worlds_windows_status() {
         _ewsi_imgupd="$(znh_app_worlds_windows_image_update_state)"
         # v126.59 (the user's ask): the host answer travels in the status
         # JSON — the drawer shows whether THIS computer can run Windows.
-        local _ewsi_suit _ewsi_hram
+        local _ewsi_suit _ewsi_hram _ewsi_bounds _ewsi_amax _ewsi_hcores
         _ewsi_suit="$(znh_windows_suitability)"
         _ewsi_hram="${_ewsi_suit#*|}"; _ewsi_hram="${_ewsi_hram%%|*}"
         _ewsi_suit="${_ewsi_suit%%|*}"
+        # v126.61: host RAM in real GB (the raw MB value was mislabeled)
+        # + the allocation bounds (max VM RAM + host cores) so the drawer
+        # bounds its preset buttons.
+        _ewsi_hram=$(( _ewsi_hram / 1024 ))
+        _ewsi_bounds="$(znh_windows_alloc_bounds)"
+        _ewsi_amax="${_ewsi_bounds%%|*}"
+        _ewsi_hcores="${_ewsi_bounds##*|}"
         # v126.43: the preboot SERVICE state (the user-unit — the third
         # autostart mechanism the toggle now manages) — "enabled" / "disabled"
         # / "" (no unit file, i.e. a pre-v122.30 install or the user removed
@@ -69502,7 +69558,7 @@ znh_app_worlds_windows_status() {
             [ -n "${_ewsi_env}" ] || _ewsi_env="off"
             _ewsi_psvc="${_ewsi_psvc}|${_ewsi_env}"
         fi
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","preboot_service":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s","suitability":"%s","host_ram_gb":"%s"}\n' \
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","preboot_service":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s","suitability":"%s","host_ram_gb":"%s","alloc_max_ram":"%s","host_cpu_cores":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
@@ -69521,7 +69577,9 @@ znh_app_worlds_windows_status() {
             "$(printf '%s' "${_ews_vmcput}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
             "${_ewsi_imgupd}" \
             "$(__znh_distro_upgrade_json_escape "${_ewsi_suit:-unknown}")" \
-            "$(__znh_distro_upgrade_json_escape "${_ewsi_hram:-}")"
+            "$(__znh_distro_upgrade_json_escape "${_ewsi_hram:-}")" \
+            "$(__znh_distro_upgrade_json_escape "${_ewsi_amax:-}")" \
+            "$(__znh_distro_upgrade_json_escape "${_ewsi_hcores:-}")"
         return 0
     fi
     echo ""

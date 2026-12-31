@@ -79,7 +79,8 @@ EXTRACT="${TMP}/guard.sh"
 for fn in znh_resguard_host_mem znh_resguard_vram_pct znh_resguard_cgroup_mem_mb \
           znh_resguard_winpodx_mem_mb znh_resguard_waydroid_mem_mb \
           znh_resguard_marker_fresh znh_resguard_stop_winpodx znh_resguard_stop_waydroid \
-          znh_resguard_run znh_windows_suitability znh_android_suitability; do
+          znh_resguard_run znh_windows_suitability znh_android_suitability \
+          znh_windows_autosize znh_windows_alloc_bounds; do
     sed -n "/^${fn}() {/,/^}/p" "${MAIN}" >>"${EXTRACT}" || true
     printf '\n' >>"${EXTRACT}"
 done
@@ -228,6 +229,37 @@ check "android 4G verdict" "TIGHT" "${aout%%|*}"
 meminfo 3145728 2900000     # 3 GB host
 aout="$(znh_android_suitability)"
 check "android 3G verdict" "NO" "${aout%%|*}"
+
+# ================= 13. autosize + the allocation bounds (v126.61) =================
+# A fresh setup picks its DEFAULT allocation from the host — half the RAM
+# (4-8 GB), half the cores (floor 2), CAPPED by the host-fit rule (total
+# - 4 GB headroom) so the default never exceeds what the allocate gate
+# would refuse.
+export ZNH_WINDOWS_NPROC_OVERRIDE=8
+meminfo 16777216 16000000    # 16 GB host
+check "autosize 16G/8c" "8 4" "$(znh_windows_autosize)"
+meminfo 12582912 12000000    # 12 GB host
+check "autosize 12G/8c" "6 4" "$(znh_windows_autosize)"
+meminfo 8388608 8000000      # 8 GB host
+check "autosize 8G/8c" "4 4" "$(znh_windows_autosize)"
+meminfo 7602176 7000000      # 7.4 GB laptop class: half 3 -> floor 4 -> capped by max(2, 7-4)=3
+check "autosize 7.4G host-fit capped" "3 4" "$(znh_windows_autosize)"
+meminfo 4194304 3800000      # 4 GB: max(2, 4-4)=2 -> capped to 2
+check "autosize 4G capped to min 2" "2 4" "$(znh_windows_autosize)"
+export ZNH_WINDOWS_NPROC_OVERRIDE=2
+meminfo 16777216 16000000
+check "autosize 2 cores floors cpu" "8 2" "$(znh_windows_autosize)"
+unset ZNH_WINDOWS_NPROC_OVERRIDE
+
+# the bounds the status JSON carries (the drawer bounds its presets by it)
+export ZNH_WINDOWS_NPROC_OVERRIDE=8
+meminfo 16777216 16000000    # 16 GB / 8 cores -> max 12 GB / 8 cores
+check "alloc bounds 16G/8c" "12|8" "$(znh_windows_alloc_bounds)"
+meminfo 8388608 8000000      # 8 GB -> max 4
+check "alloc bounds 8G" "4|8" "$(znh_windows_alloc_bounds)"
+meminfo 3145728 2900000      # 3 GB -> min 2
+check "alloc bounds 3G min 2" "2|8" "$(znh_windows_alloc_bounds)"
+unset ZNH_WINDOWS_NPROC_OVERRIDE
 
 # ================= the FAIL SUMMARY (the repo rule) =================
 echo ""
