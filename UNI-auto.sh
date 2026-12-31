@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.58"
+ZNH_VERSION="126.59"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -1680,7 +1680,7 @@ if [[ $# -gt 0 ]]; then
             exit 2
             ;;
         --version|-v|app|install|debug|--help|-h|help|--verify|--repair|--diagnose|--check|--self-check|--self-update|--self-update-rollback|--rollback|\
-        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--fm-heal|--app-heal|--enter|\
+        --soar|--brew|--pip-package|--pipx|--setup-SF|--media-repos|--setup-media-repos|--repo-key-doctor|--set-sudo-editor|--remove-sudo-editor|--copr-search|--uninstall-zypper|--arch-repos|--setup-arch-repos|--my-tools|--app-worlds|--systemd|--pm-bridge|--notify-failure|--register-file-handlers|--unregister-file-handlers|--fm-heal|--app-heal|--enter|--resource-guard|\
         --reset-config|--reset-downloads|--reset-state|--stale-module-dirs|--stale-modules|--rm-conflict|\
         --send-webhook|--webhook|--generate-dashboard|--dashboard|--dash-install|--dash-open|--dash-stop|--dash-bg|--dash-bg-enable|--dash-bg-disable|--dash-api-on|--dash-api-off|--dash-api-status|\
         --logs|--log|--live-logs|--diag-logs-on|--diag-logs-off|\
@@ -36995,7 +36995,7 @@ generate_dashboard() {
             // gets the yellow badge color).
             var _cst = String(a.container_state || '').toUpperCase();
             var _cstHtml = _cst ? (_cst === 'FROZEN' ? '<span style="color: rgba(250,204,21,0.95); font-weight:900;">FROZEN</span>' : _znhAppWorldsEscape(_cst)) : 'unknown';
-            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • container: ' + _cstHtml + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off (optional — the Root button enables it)' : 'enabled — the heal pass applies it')) + ' • always on: ' + (_aon ? 'ON' : 'OFF') + '</div>');
+            html.push('<div style="margin-top:6px; font-size:0.86rem; color:var(--muted); font-weight:800;">installed • container service: ' + _znhAppWorldsEscape(a.service) + ' • container: ' + _cstHtml + ' • kernel binder: ' + (a.binder ? 'present' : 'MISSING — cannot run here') + ' • binderfs: ' + (a.binderfs ? 'mounted' : 'not mounted yet') + ' • initialized: ' + (a.initialized ? ('yes (image: ' + _znhAppWorldsEscape(a.image || 'unknown') + ')') : 'NO — run the install first') + ' • KDE menu entries: ' + String(a.desktop_entries || 0) + (a.waydroid_update ? ' • <span style="color: rgba(250,204,21,0.95); font-weight:900;">UPDATE AVAILABLE</span> (a newer waydroid package: sudo dnf upgrade waydroid)' : '') + ' • root: ' + (a.rooted ? 'Magisk ✓ (apps can request su)' : (a.root_wanted === 'false' ? 'off (optional — the Root button enables it)' : 'enabled — the heal pass applies it')) + ' • always on: ' + (_aon ? 'ON' : 'OFF') + ' • this host: ' + _znhAppWorldsEscape(String(a.host_ram_gb || '?')) + ' GB RAM — ' + _znhAppWorldsEscape(String(a.suitability || '?')) + ' for Android' + '</div>');
             // v126.44 (the user's ask): the Android ALWAYS-ON toggle — the
             // same ergonomics as the Windows autostart toggle: ONE button,
             // the label shows the current state, one click reverses it; it
@@ -37648,7 +37648,7 @@ generate_dashboard() {
             var _wsvc = _wsvcParts.length > 0 ? _wsvcParts[0] : '';
             var _wsvcEnv = _wsvcParts.length > 1 ? _wsvcParts[1] : '';
             var _wsvcOn = (_wsvc === 'enabled');
-            html.push('<div style="margin-top:4px; font-size:0.86rem; color:var(--muted); font-weight:800;">Autostart stack: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + ' (winpodx) • preboot service: ' + (_wsvc ? '<span style="color: ' + (_wsvcOn ? 'rgba(74,222,128,0.9); font-weight:900;' : 'rgba(148,163,184,0.8); font-weight:900;') + '">' + _znhAppWorldsEscape(_wsvc) + '</span>' : 'not installed') + ' • login preboot: ' + (_wsvcOn ? 'ON' : 'OFF') + (String(d.autostart || '').toLowerCase().indexOf('on') === -1 ? ' — <span style="color: rgba(148,163,184,0.9); font-weight:900;">the pod starts ONLY via the Start button or pod start.</span>' : '') + '</div>');
+            html.push('<div style="margin-top:4px; font-size:0.86rem; color:var(--muted); font-weight:800;">Autostart stack: ' + _znhAppWorldsEscape(String(d.autostart || 'unknown')) + ' (winpodx) • preboot service: ' + (_wsvc ? '<span style="color: ' + (_wsvcOn ? 'rgba(74,222,128,0.9); font-weight:900;' : 'rgba(148,163,184,0.8); font-weight:900;') + '">' + _znhAppWorldsEscape(_wsvc) + '</span>' : 'not installed') + ' • login preboot: ' + (_wsvcOn ? 'ON' : 'OFF') + (String(d.autostart || '').toLowerCase().indexOf('on') === -1 ? ' — <span style="color: rgba(148,163,184,0.9); font-weight:900;">the pod starts ONLY via the Start button or pod start.</span>' : '') + ' • this host: ' + _znhAppWorldsEscape(String(d.host_ram_gb || '?')) + ' GB RAM — ' + _znhAppWorldsEscape(String(d.suitability || '?')) + ' for the Windows engine' + '</div>');
         }
         // v122.52 (the user's ask): the VM ALLOCATION SPECS + the change
         // presets — every click UPDATES immediately (winpodx re-applies a
@@ -53897,6 +53897,8 @@ run_uninstall_helper_only() {
     execute_guarded "Disable file-picker heal timer" systemctl disable --now zypper-auto-fm-heal.timer || true
     # v122.22: the 1-minute App Worlds auto-fix/auto-heal timer.
     execute_guarded "Disable App Worlds auto-heal timer" systemctl disable --now zypper-auto-app-heal.timer || true
+    # v126.59: the 1-second resource-guard daemon.
+    execute_guarded "Disable + stop the resource-guard service" systemctl disable --now zypper-auto-resource-guard.service || true
 
     # 2. Stop and disable user timer/service
     if [ -n "${SUDO_USER:-}" ]; then
@@ -53938,6 +53940,7 @@ run_uninstall_helper_only() {
         /etc/systemd/system/zypper-auto-fm-heal.timer \
         /etc/systemd/system/zypper-auto-app-heal.service \
         /etc/systemd/system/zypper-auto-app-heal.timer \
+        /etc/systemd/system/zypper-auto-resource-guard.service \
         /etc/systemd/system-preset/90-zypper-auto.preset \
         /usr/local/bin/zypper-download-with-progress \
         /usr/local/bin/zypper-auto-helper \
@@ -62946,7 +62949,13 @@ znh_app_worlds_status_json() {
     local _awsj_aon
     _awsj_aon="$(__znh_conf_peek_value ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON)"
     [ -n "${_awsj_aon}" ] || _awsj_aon="${ZNH_APP_WORLDS_WAYDROID_ALWAYS_ON:-true}"
-    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s,"rooted":%s,"root_wanted":"%s","root_state":"%s","always_on":"%s","container_state":"%s"}' \
+    # v126.59: the Android host answer (the same verdict the install gate
+    # and the drawer show).
+    local _awsj_suit _awsj_hram
+    _awsj_suit="$(znh_android_suitability)"
+    _awsj_hram="${_awsj_suit#*|}"
+    _awsj_suit="${_awsj_suit%%|*}"
+    _awsj_android="$(printf '{"installed":%s,"service":"%s","binder":%s,"binderfs":%s,"initialized":%s,"image":"%s","version":"%s","desktop_entries":%s,"waydroid_update":%s,"rooted":%s,"root_wanted":"%s","root_state":"%s","always_on":"%s","container_state":"%s","suitability":"%s","host_ram_gb":"%s"}' \
         "$([ "${ZNH_AW_ANDROID_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_SERVICE}")" \
         "$([ "${ZNH_AW_ANDROID_BINDER}" -eq 1 ] && printf true || printf false)" \
@@ -62960,7 +62969,9 @@ znh_app_worlds_status_json() {
         "${ZNH_AW_ANDROID_ROOT_WANTED:-false}" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_ROOT_STATE:-}")" \
         "$(__znh_distro_upgrade_json_escape "${_awsj_aon}")" \
-        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_CONTAINER_STATE:-}")")"
+        "$(__znh_distro_upgrade_json_escape "${ZNH_AW_ANDROID_CONTAINER_STATE:-}")" \
+        "$(__znh_distro_upgrade_json_escape "${_awsj_suit}")" \
+        "$(__znh_distro_upgrade_json_escape "${_awsj_hram}")")"
     _awsj_macos="$(printf '{"installed":%s,"build_date":"%s","commit":"%s","prefix_present":%s,"arch":"%s","glibc_ok":%s,"update_available":%s,"latest_build_date":"%s","latest_commit":"%s"}' \
         "$([ "${ZNH_AW_MACOS_INSTALLED}" -eq 1 ] && printf true || printf false)" \
         "$(__znh_distro_upgrade_json_escape "${ZNH_AW_MACOS_BUILD_DATE}")" \
@@ -63225,6 +63236,13 @@ znh_app_worlds_darling_check() {
 }
 
 znh_app_worlds_android_install() {
+    # v126.59 (the user's ask): the host answer BEFORE anything downloads —
+    # a host with <4 GB RAM cannot hold Android (~1.5-2 GB resident) plus a
+    # usable desktop. The same suitability verdict the drawer shows.
+    if [ "$(znh_android_suitability | cut -d'|' -f1)" = "NO" ] && ! znh_app_worlds_fixture_mode; then
+        log_error "[app-worlds] this host has $(znh_android_suitability | cut -d'|' -f2) GB RAM — Android (Waydroid) needs at least 4 GB (recommended 8). The Android world is not installable here."
+        return 1
+    fi
     # Args: <image vanilla|gapps> <dry> <yes> — install Waydroid + init the
     # Android images. Confirm-gated (ANDROIDINSTALL); the OTA URLs are ALWAYS
     # passed because Fedora's waydroid build ships EMPTY channels.
@@ -67912,6 +67930,352 @@ EOF
     return 0
 }
 
+# --- v126.59: THE RESOURCE GUARD (the user's plan) — host RAM/VRAM ---
+# --- protection that force-stops ONLY the two VM worlds (waydroid +  ---
+# --- winpodx) when either pushes the HOST to the 90% class — with a   ---
+# --- deliberate-stop marker the heal RESPECTS (the keep-alive never   ---
+# --- restarts what the guard stopped). NOTHING else on the system is ---
+# --- ever touched: no other service, no other application.            ---
+# Thresholds (env-overridable for the harness + tuning):
+#   ZNH_RESGUARD_THRESHOLD_PCT (default 90) — the host protection line
+#   ZNH_RESGUARD_FLOOR_PCT     (default 20) — a VM only counts as the
+#                                 culprit when it holds at least this % of
+#                                 host RAM (a small VM is never blamed for
+#                                 host pressure it did not cause)
+#   ZNH_RESGUARD_COOLDOWN_S    (default 1800) — how long the heal leaves a
+#                                 guard-stopped world alone
+ZNH_RESGUARD_THRESHOLD_PCT="${ZNH_RESGUARD_THRESHOLD_PCT:-90}"
+ZNH_RESGUARD_FLOOR_PCT="${ZNH_RESGUARD_FLOOR_PCT:-20}"
+ZNH_RESGUARD_COOLDOWN_S="${ZNH_RESGUARD_COOLDOWN_S:-1800}"
+
+znh_resguard_host_mem() {
+    # Prints "used_pct|avail_mb|total_mb" from /proc/meminfo (MemAvailable —
+    # the honest pressure metric: it includes reclaimable cache, so a big
+    # page cache never false-triggers the guard). Harness hook:
+    # ZNH_RESGUARD_MEMINFO points at a fixture meminfo (never in production).
+    local _rgmi="${ZNH_RESGUARD_MEMINFO:-/proc/meminfo}" _rgt _rga
+    _rgt="$(awk '/^MemTotal:/{print $2; exit}' "${_rgmi}" 2>/dev/null || true)"
+    _rga="$(awk '/^MemAvailable:/{print $2; exit}' "${_rgmi}" 2>/dev/null || true)"
+    case "${_rgt:-x}${_rga:-x}" in
+        *[!0-9]*) printf '0|0|0'; return 0 ;;
+    esac
+    [ "${_rgt}" -gt 0 ] 2>/dev/null || { printf '0|0|0'; return 0; }
+    [ "${_rga}" -gt "${_rgt}" ] && _rga="${_rgt}"
+    printf '%s|%s|%s' "$(( 100 - (_rga * 100 / _rgt) ))" "$((_rga / 1024))" "$((_rgt / 1024))"
+    return 0
+}
+
+znh_resguard_vram_pct() {
+    # Prints the GLOBAL GPU memory used pct (amdgpu: VRAM+GTT), or EMPTY
+    # when the driver exposes no readable counters (the honest skip — the
+    # RAM rules still protect the host). Harness hook: ZNH_RESGUARD_DRM_DIR
+    # points at a fixture sysfs tree.
+    local _rgd="${ZNH_RESGUARD_DRM_DIR:-/sys/class/drm}" _rgc _rgu _rgt _rgu2 _rgt2
+    for _rgc in "${_rgd}"/card*/device; do
+        [ -r "${_rgc}/mem_info_vram_total" ] || continue
+        _rgu="$(cat "${_rgc}/mem_info_vram_used" 2>/dev/null || printf '%s' 0)"
+        _rgt="$(cat "${_rgc}/mem_info_vram_total" 2>/dev/null || printf '%s' 0)"
+        _rgu2="$(cat "${_rgc}/mem_info_gtt_used" 2>/dev/null || printf '%s' 0)"
+        _rgt2="$(cat "${_rgc}/mem_info_gtt_total" 2>/dev/null || printf '%s' 0)"
+        case "${_rgu}${_rgt}${_rgu2}${_rgt2}" in
+            *[!0-9]*) continue ;;
+        esac
+        [ "$((_rgt + _rgt2))" -gt 0 ] 2>/dev/null || continue
+        printf '%s' "$(( (_rgu + _rgu2) * 100 / (_rgt + _rgt2) ))"
+        return 0
+    done
+    printf ''
+    return 0
+}
+
+znh_resguard_cgroup_mem_mb() {
+    # Args: <cgroup_dir> — prints "running|mem_mb" from the cgroup's
+    # memory.current (0|0 when unreadable — a stopped systemd service's
+    # cgroup is removed, so 0|0 IS the stopped verdict). Shared by both
+    # VM readers.
+    local _rgcg="$1" _rgv
+    [ -n "${_rgcg}" ] && [ -r "${_rgcg}/memory.current" ] || { printf '0|0'; return 0; }
+    _rgv="$(cat "${_rgcg}/memory.current" 2>/dev/null || true)"
+    case "${_rgv}" in ''|*[!0-9]*) printf '0|0'; return 0 ;; esac
+    if [ "${_rgv}" -gt 0 ]; then printf '1|%s' "$(( _rgv / 1048576 ))"; else printf '0|0'; fi
+    return 0
+}
+
+znh_resguard_winpodx_mem_mb() {
+    # Prints "running|mem_mb" for the Windows pod — the CONTAINER cgroup's
+    # memory.current (the whole QEMU VM). Harness hook:
+    # ZNH_RESGUARD_WIN_CGROUP (a fixture dir carrying memory.current).
+    local _rgcg
+    if [ -n "${ZNH_RESGUARD_WIN_CGROUP:-}" ]; then
+        _rgcg="${ZNH_RESGUARD_WIN_CGROUP}"
+    else
+        command -v podman >/dev/null 2>&1 || { printf '0|0'; return 0; }
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        _rgcg="/sys/fs/cgroup$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman inspect -f '{{.CgroupPath}}' winpodx-windows 2>/dev/null || true)"
+    fi
+    znh_resguard_cgroup_mem_mb "${_rgcg}"
+    return 0
+}
+
+znh_resguard_waydroid_mem_mb() {
+    # Prints "running|mem_mb" for Android — the waydroid-container.service
+    # cgroup's memory.current (the LXC payload lives inside it; a stopped
+    # service has no cgroup left = the honest stopped verdict). Harness
+    # hook: ZNH_RESGUARD_WD_CGROUP.
+    local _rgcg
+    if [ -n "${ZNH_RESGUARD_WD_CGROUP:-}" ]; then
+        _rgcg="${ZNH_RESGUARD_WD_CGROUP}"
+    else
+        _rgcg="/sys/fs/cgroup/system.slice/waydroid-container.service"
+    fi
+    znh_resguard_cgroup_mem_mb "${_rgcg}"
+    return 0
+}
+
+znh_resguard_marker_fresh() {
+    # Args: <world> — true (rc 0) while the resource-guard deliberate-stop
+    # marker is inside its cooldown; the heal checks this and leaves the
+    # world alone. Auto-cleared by the guard once pressure is gone AND the
+    # cooldown passed (the heal then resumes normal keep-alive).
+    local _rgm_ts
+    _rgm_ts="$(znh_app_worlds_state_read "$1" resource_guard 2>/dev/null || true)"
+    case "${_rgm_ts}" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(( $(date +%s) - ${_rgm_ts} ))" -lt "${ZNH_RESGUARD_COOLDOWN_S}" ] 2>/dev/null
+}
+
+znh_resguard_stop_winpodx() {
+    # Args: <reason> — the deliberate force-stop: keep_stopped (the health's
+    # own never-fight marker — the always-warm health will NOT restart it)
+    # + the resource_guard stamp + the stop itself. NEVER wipes anything.
+    znh_app_worlds_state_set windows keep_stopped 1 >/dev/null 2>&1 || true
+    znh_app_worlds_state_set windows resource_guard "$(date +%s)" >/dev/null 2>&1 || true
+    if command -v podman >/dev/null 2>&1; then
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 podman stop winpodx-windows >/dev/null 2>&1 || true
+    fi
+    log_warn "[resource-guard] the Windows VM was STOPPED (${1}) — the host was at the protection threshold. It stays down until YOU start it again; the heal will not fight this."
+    znh_notify_desktop "Windows VM stopped (resource guard)" "Host memory hit the protection threshold — the Windows VM was stopped to keep your desktop responsive. Start it again anytime from the dashboard." critical >/dev/null 2>&1 || true
+}
+
+znh_resguard_stop_waydroid() {
+    # Args: <reason> — same for Android: the marker (the heal bypass) + a
+    # clean session stop (stops the LXC and releases the container RAM).
+    znh_app_worlds_state_set android resource_guard "$(date +%s)" >/dev/null 2>&1 || true
+    if command -v waydroid >/dev/null 2>&1; then
+        znh_app_worlds_user_cmd 2>/dev/null || true
+        ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 30 waydroid session stop >/dev/null 2>&1 || true
+    fi
+    log_warn "[resource-guard] Android (Waydroid) was STOPPED (${1}) — the host was at the protection threshold. The heal leaves it stopped for the cooldown (${ZNH_RESGUARD_COOLDOWN_S}s); re-enable anytime: --app-worlds android always-on on."
+    znh_notify_desktop "Android stopped (resource guard)" "Host memory hit the protection threshold — Waydroid was stopped to keep your desktop responsive. It can be re-enabled anytime (always-on on)." critical >/dev/null 2>&1 || true
+}
+
+znh_resguard_run() {
+    # ONE guard pass (the timer runs it every 30s; safe by hand;
+    # ZNH_RESGUARD_DRY=1 / --dry-run reports the decision WITHOUT acting —
+    # the harness drives the exact same code through the fixture hooks).
+    # Quiet when healthy: a no-action pass returns 0 and prints nothing at
+    # info level (a 30s timer must never spam the log).
+    local _rg_dry="${ZNH_RESGUARD_DRY:-0}" _rg_mem _rg_used _rg_total _rg_vram
+    _rg_mem="$(znh_resguard_host_mem)"
+    _rg_used="${_rg_mem%%|*}"
+    _rg_total="${_rg_mem##*|}"
+    _rg_vram="$(znh_resguard_vram_pct)"
+    [ "${_rg_total}" -gt 0 ] 2>/dev/null || return 0
+    # 0) MARKER RECOVERY: pressure gone + cooldown passed -> clear the
+    #    markers so the heal resumes its normal keep-alive.
+    if [ "${_rg_used}" -lt $(( ZNH_RESGUARD_THRESHOLD_PCT - 10 )) ] 2>/dev/null; then
+        local _rgw
+        for _rgw in android windows; do
+            if [ -n "$(znh_app_worlds_state_read "${_rgw}" resource_guard 2>/dev/null || true)" ] \
+               && ! znh_resguard_marker_fresh "${_rgw}"; then
+                znh_app_worlds_state_set "${_rgw}" resource_guard "" >/dev/null 2>&1 || true
+                log_info "[resource-guard] the ${_rgw} deliberate-stop cooldown passed and host memory recovered (${_rg_used}% used) — the heal resumes its normal keep-alive."
+            fi
+        done
+    fi
+    # 1) The per-VM decisions — ONLY these two worlds are ever touched.
+    local _rg_win _rg_winrun _rg_winmem _rg_wd _rg_wdrun _rg_wdmem _rg_floor_mb _rg_act=""
+    _rg_win="$(znh_resguard_winpodx_mem_mb)"; _rg_winrun="${_rg_win%%|*}"; _rg_winmem="${_rg_win##*|}"
+    _rg_wd="$(znh_resguard_waydroid_mem_mb)"; _rg_wdrun="${_rg_wd%%|*}"; _rg_wdmem="${_rg_wd##*|}"
+    _rg_floor_mb=$(( _rg_total * ZNH_RESGUARD_FLOOR_PCT / 100 ))
+    # 1a) RUNAWAY: a VM alone holding >= threshold% of host RAM (the
+    #     no-cgroup-limit waydroid class — act BEFORE MemAvailable even
+    #     collapses; this is the exact desktop-freeze prevention).
+    if [ "${_rg_winrun}" -eq 1 ] && [ "$(( _rg_winmem * 100 / _rg_total ))" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ]; then
+        _rg_act="windows: the VM alone holds ${_rg_winmem}MB of ${_rg_total}MB host RAM (>= ${ZNH_RESGUARD_THRESHOLD_PCT}%)"
+    elif [ "${_rg_wdrun}" -eq 1 ] && [ "$(( _rg_wdmem * 100 / _rg_total ))" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ]; then
+        _rg_act="android: the container alone holds ${_rg_wdmem}MB of ${_rg_total}MB host RAM (>= ${ZNH_RESGUARD_THRESHOLD_PCT}%)"
+    # 1b) HOST RAM pressure >= threshold + the VM is a major contributor
+    #     (the floor keeps a small VM from being blamed for pressure it
+    #     did not cause; when BOTH qualify, the BIGGER one goes first).
+    elif [ "${_rg_used}" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ]; then
+        if [ "${_rg_wdrun}" -eq 1 ] && [ "${_rg_wdmem}" -ge "${_rg_floor_mb}" ] && [ "${_rg_wdmem}" -ge "${_rg_winmem}" ]; then
+            _rg_act="android: host RAM ${_rg_used}% used, the container holds ${_rg_wdmem}MB (>= ${ZNH_RESGUARD_FLOOR_PCT}% contributor)"
+        elif [ "${_rg_winrun}" -eq 1 ] && [ "${_rg_winmem}" -ge "${_rg_floor_mb}" ]; then
+            _rg_act="windows: host RAM ${_rg_used}% used, the VM holds ${_rg_winmem}MB (>= ${ZNH_RESGUARD_FLOOR_PCT}% contributor)"
+        fi
+    # 1c) GPU MEMORY pressure >= threshold — waydroid is the only real GPU
+    #     consumer of the two (winpodx renders software-side by design),
+    #     so GPU pressure is attributed to Android only.
+    elif [ -n "${_rg_vram}" ] && [ "${_rg_vram}" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ] && [ "${_rg_wdrun}" -eq 1 ]; then
+        _rg_act="android: GPU memory at ${_rg_vram}% (VRAM+GTT) with Waydroid running"
+    fi
+    [ -n "${_rg_act}" ] || return 0
+    if [ "${_rg_dry}" -eq 1 ]; then
+        echo "[resource-guard][dry-run] WOULD STOP — ${_rg_act}"
+        return 0
+    fi
+    case "${_rg_act}" in
+        windows:*) znh_resguard_stop_winpodx "${_rg_act}" ;;
+        android:*) znh_resguard_stop_waydroid "${_rg_act}" ;;
+    esac
+    update_status "RESOURCE-GUARD: stopped ${_rg_act%%:*} (host protection)"
+    return 0
+}
+
+znh_resguard_loop() {
+    # v126.59 (the user's catch: "the crash happens fast"): the 1-SECOND
+    # loop. A timer-spawned oneshot every 1s would burn CPU on process
+    # spawns + podman lookups, so the guard runs as ONE long-lived service
+    # with an internal 1 s loop: the FAST PATH is pure math (meminfo + two
+    # cgroup file reads + the VRAM sysfs cats — microseconds, no state, no
+    # podman); the FULL pass (znh_resguard_run — markers, recovery,
+    # attribution, actions) runs every 30 s AND immediately on any fast
+    # hint, so a runaway is caught within ~1 s of crossing the line. The
+    # winpodx cgroup path is cached and re-resolved only every 30 s (one
+    # podman inspect per half-minute, never per tick).
+    local _rgl_i=0 _rgl_win_cg="" _rgl_mem _rgl_used _rgl_total _rgl_win _rgl_wd
+    local _rgl_winrun _rgl_winmem _rgl_wdrun _rgl_wdmem _rgl_hint _rgl_floor _rgl_vram
+    log_info "[resource-guard] the 1-second watch loop is running (fast path every 1s; full pass every 30s + instantly on any trigger)."
+    while :; do
+        _rgl_mem="$(znh_resguard_host_mem)"
+        _rgl_used="${_rgl_mem%%|*}"
+        _rgl_total="${_rgl_mem##*|}"
+        if [ "${_rgl_total}" -le 0 ] 2>/dev/null; then
+            sleep 5
+            continue
+        fi
+        # Re-resolve the (cached) winpodx cgroup path once per 30 ticks.
+        if [ $(( _rgl_i % 30 )) -eq 0 ]; then
+            if command -v podman >/dev/null 2>&1; then
+                znh_app_worlds_user_cmd 2>/dev/null || true
+                _rgl_win_cg="/sys/fs/cgroup$(${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} timeout 10 podman inspect -f '{{.CgroupPath}}' winpodx-windows 2>/dev/null || true)"
+            fi
+        fi
+        _rgl_win="$(znh_resguard_cgroup_mem_mb "${_rgl_win_cg}")"
+        _rgl_wd="$(znh_resguard_waydroid_mem_mb)"
+        _rgl_winrun="${_rgl_win%%|*}"; _rgl_winmem="${_rgl_win##*|}"
+        _rgl_wdrun="${_rgl_wd%%|*}"; _rgl_wdmem="${_rgl_wd##*|}"
+        _rgl_floor=$(( _rgl_total * ZNH_RESGUARD_FLOOR_PCT / 100 ))
+        _rgl_hint=0
+        if [ "${_rgl_winrun}" -eq 1 ] && [ "$(( _rgl_winmem * 100 / _rgl_total ))" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ]; then _rgl_hint=1; fi
+        if [ "${_rgl_wdrun}" -eq 1 ] && [ "$(( _rgl_wdmem * 100 / _rgl_total ))" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ]; then _rgl_hint=1; fi
+        if [ "${_rgl_used}" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ]; then
+            if [ "${_rgl_wdrun}" -eq 1 ] && [ "${_rgl_wdmem}" -ge "${_rgl_floor}" ]; then _rgl_hint=1; fi
+            if [ "${_rgl_winrun}" -eq 1 ] && [ "${_rgl_winmem}" -ge "${_rgl_floor}" ]; then _rgl_hint=1; fi
+        fi
+        _rgl_vram="$(znh_resguard_vram_pct)"
+        if [ -n "${_rgl_vram}" ] && [ "${_rgl_vram}" -ge "${ZNH_RESGUARD_THRESHOLD_PCT}" ] && [ "${_rgl_wdrun}" -eq 1 ]; then _rgl_hint=1; fi
+        if [ "${_rgl_hint}" -eq 1 ] || [ $(( _rgl_i % 30 )) -eq 0 ]; then
+            znh_resguard_run || true
+        fi
+        _rgl_i=$((_rgl_i + 1))
+        sleep 1
+    done
+}
+
+run_resource_guard_only() {
+    # v126.59: --resource-guard [--dry-run] (one pass) | --resource-guard
+    # --loop (the 1s service daemon — what the unit runs).
+    case "${1:-}" in
+        --dry-run) ZNH_RESGUARD_DRY=1 ;;
+        --loop)   znh_resguard_loop; return $? ;;
+    esac
+    znh_resguard_run
+    return $?
+}
+
+znh_windows_suitability() {
+    # v126.59 (the user's ask): the HOST ANSWER — can the Windows engine
+    # work on THIS computer? Prints "verdict|ram_gb|kvm|disk_free_gb"
+    # (verdict OK | TIGHT | NO). Gates: >=8 GB RAM + KVM (/dev/kvm) +
+    # ~35 GB free disk (a real Windows VM is the heaviest world);
+    # 8-15 GB = TIGHT (tiny11 + close everything else). Uses the guard's
+    # own meminfo reader (so the harness fixture overrides it too).
+    local _rgws_mem _rgws_total _rgws_kvm=0 _rgws_disk="" _rgws_v="NO"
+    _rgws_mem="$(znh_resguard_host_mem)"
+    _rgws_total="${_rgws_mem##*|}"
+    [ -e /dev/kvm ] && _rgws_kvm=1
+    _rgws_disk="$(df -Pm "${SUDO_USER_HOME:-${HOME:-/home}}" 2>/dev/null | awk 'NR==2{print $4}')"
+    case "${_rgws_disk}" in ''|*[!0-9]*) _rgws_disk="" ;; esac
+    # _rgws_total is in MB — the harness caught the first draft comparing
+    # MB values against GB thresholds (a 4 GB host read as "OK"). The
+    # gates: >= 16 GB (16384 MB) = OK; >= 8 GB (8192 MB) = TIGHT.
+    _rgws_v="NO"
+    if [ "${_rgws_total}" -ge 16384 ] 2>/dev/null; then _rgws_v="OK"; fi
+    if [ "${_rgws_total}" -ge 8192 ] 2>/dev/null && [ "${_rgws_total}" -lt 16384 ]; then _rgws_v="TIGHT"; fi
+    [ "${_rgws_kvm}" -eq 1 ] || _rgws_v="NO"
+    if [ -n "${_rgws_disk}" ] && [ "${_rgws_disk}" -lt 35840 ] 2>/dev/null; then _rgws_v="NO"; fi
+    printf '%s|%s|%s|%s' "${_rgws_v}" "${_rgws_total}" "${_rgws_kvm}" "$(( ${_rgws_disk:-0} / 1024 ))"
+    return 0
+}
+
+znh_android_suitability() {
+    # v126.59: the same host answer for the Android world — Waydroid holds
+    # ~1.5-2 GB resident plus the host desktop: >=8 GB = OK, 4-7 = TIGHT,
+    # <4 = NO. Prints "verdict|ram_gb".
+    local _rgas_mem _rgas_total _rgas_v="NO"
+    _rgas_mem="$(znh_resguard_host_mem)"
+    _rgas_total="${_rgas_mem##*|}"
+    # MB thresholds (the harness catch, same as the windows probe):
+    # OK >= 8 GB (8192 MB); TIGHT >= 4 GB (4096 MB).
+    if [ "${_rgas_total}" -ge 8192 ] 2>/dev/null; then _rgas_v="OK"; elif [ "${_rgas_total}" -ge 4096 ] 2>/dev/null; then _rgas_v="TIGHT"; fi
+    printf '%s|%s' "${_rgas_v}" "${_rgas_total}"
+    return 0
+}
+
+znh_resguard_write_units() {
+    # v126.59 (the user's catch: 1-SECOND reaction): the guard is ONE
+    # long-running daemon (Type=simple + the internal 1s loop), NOT a
+    # timer-spawned oneshot — per-tick process spawns + podman lookups
+    # would cost more than the watch itself. Hardened (niced + tiny
+    # weights — the guard must never add load); Restart=on-failure so a
+    # crash never silently disarms it. Idempotent; root-only;
+    # fixture-gated. The 1s loop's own cost is a meminfo read + two
+    # cgroup file reads per second (microseconds).
+    local _rgs="/etc/systemd/system/zypper-auto-resource-guard.service"
+    if znh_app_worlds_fixture_mode; then
+        log_info "[resource-guard][fixture] would write + enable the resource-guard service."
+        return 0
+    fi
+    [ "${EUID:-$(id -u)}" -eq 0 ] 2>/dev/null || { log_info "[resource-guard] the unit writer needs root (skipped)."; return 0; }
+    if [ ! -e "${_rgs}" ]; then
+        write_atomic "${_rgs}" <<EOF
+[Unit]
+Description=UNI-auto: resource guard — 1-second host RAM/VRAM protection (waydroid + winpodx ONLY; never other services)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/zypper-auto-helper --resource-guard --loop
+Restart=on-failure
+RestartSec=5s
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=5
+IOWeight=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        chmod 644 "${_rgs}" 2>/dev/null || true
+        log_success "[resource-guard] service unit written (the 1-second watch daemon)"
+    fi
+    execute_guarded "systemd daemon-reload (resource-guard unit)" systemctl daemon-reload || true
+    execute_guarded "Enable + start zypper-auto-resource-guard.service" systemctl enable --now zypper-auto-resource-guard.service || true
+    return 0
+}
+
 znh_install_ensure_timers() {
     # v122.23 (the user's ask): the install-end TIMER FLEET GUARANTEE —
     # every default-on timer is ENABLED + ACTIVE when the install
@@ -67924,7 +68288,7 @@ znh_install_ensure_timers() {
     # listed as opt-in in the summary instead. Fixture-gated; root-only.
     local _iet_t _iet_preset="/etc/systemd/system-preset/90-zypper-auto.preset"
     local _iet_on="" _iet_off="" _iet_optin="app-worlds watchdog / arch-repos health / dashboard API / prewarm (module-gated, not forced)"
-    local -a _iet_fleet=(zypper-autodownload.timer zypper-cache-cleanup.timer zypper-auto-verify.timer zypper-auto-fm-heal.timer zypper-auto-app-heal.timer)
+    local -a _iet_fleet=(zypper-autodownload.timer zypper-cache-cleanup.timer zypper-auto-verify.timer zypper-auto-fm-heal.timer zypper-auto-app-heal.timer zypper-auto-resource-guard.service)
     if znh_app_worlds_fixture_mode; then
         log_info "[timers][fixture] would write the preset file + ensure the default-on timer fleet."
         return 0
@@ -67945,6 +68309,7 @@ enable zypper-auto-fm-heal.timer
 enable zypper-auto-fm-heal.service
 enable zypper-auto-app-heal.timer
 enable zypper-auto-app-heal.service
+enable zypper-auto-resource-guard.service
 EOF
     chmod 644 "${_iet_preset}" 2>/dev/null || true
     # 2) ensure every fleet unit: existing -> enable --now (idempotent);
@@ -69067,6 +69432,12 @@ znh_app_worlds_windows_status() {
         # updates inside the guest (out of reach from the host).
         local _ewsi_imgupd _ewsi_psvc
         _ewsi_imgupd="$(znh_app_worlds_windows_image_update_state)"
+        # v126.59 (the user's ask): the host answer travels in the status
+        # JSON — the drawer shows whether THIS computer can run Windows.
+        local _ewsi_suit _ewsi_hram
+        _ewsi_suit="$(znh_windows_suitability)"
+        _ewsi_hram="${_ewsi_suit#*|}"; _ewsi_hram="${_ewsi_hram%%|*}"
+        _ewsi_suit="${_ewsi_suit%%|*}"
         # v126.43: the preboot SERVICE state (the user-unit — the third
         # autostart mechanism the toggle now manages) — "enabled" / "disabled"
         # / "" (no unit file, i.e. a pre-v122.30 install or the user removed
@@ -69089,7 +69460,7 @@ znh_app_worlds_windows_status() {
             [ -n "${_ewsi_env}" ] || _ewsi_env="off"
             _ewsi_psvc="${_ewsi_psvc}|${_ewsi_env}"
         fi
-        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","preboot_service":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s"}\n' \
+        printf '{"world":"windows","engine":"winpodx+dockur (Podman/KVM)","kvm":%s,"virt":%s,"podman":%s,"compose":%s,"freerdp":%s,"winpodx":%s,"pod":"%s","apps":%s,"rdp_user":"%s","rdp_pass":%s,"autostart":"%s","preboot_service":"%s","cpu":"%s","mem":"%s","rdp_client":"%s","vm_ram":"%s","vm_cpu":"%s","image_update":"%s","suitability":"%s","host_ram_gb":"%s"}\n' \
             "$([ "${ZNH_AW_WIN_KVM}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_VIRT}" -eq 1 ] && printf true || printf false)" \
             "$([ "${ZNH_AW_WIN_PODMAN}" -eq 1 ] && printf true || printf false)" \
@@ -69106,7 +69477,9 @@ znh_app_worlds_windows_status() {
             "$(printf '%s' "${_ews_client}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_vmram}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
             "$(printf '%s' "${_ews_vmcput}" | sed 's/\\\\/\\\\\\\\/g; s/"/\\"/g')" \
-            "${_ewsi_imgupd}"
+            "${_ewsi_imgupd}" \
+            "$(__znh_distro_upgrade_json_escape "${_ewsi_suit:-unknown}")" \
+            "$(__znh_distro_upgrade_json_escape "${_ewsi_hram:-}")"
         return 0
     fi
     echo ""
@@ -69148,6 +69521,16 @@ znh_win_progress_render() {
 }
 
 znh_app_worlds_windows_setup() {
+    # v126.59 (the user's ask): the host answer BEFORE the multi-GB download
+    # — KVM + >=8 GB RAM + ~35 GB free disk, else the honest NO (the same
+    # suitability verdict the drawer shows; a reprovision is gated too: the
+    # host answer is the host answer).
+    local _rgwsg_suit
+    _rgwsg_suit="$(znh_windows_suitability)"
+    if [ "${_rgwsg_suit%%|*}" = "NO" ] && ! znh_app_worlds_fixture_mode; then
+        log_error "[windows] this host cannot run the Windows engine: ${_rgwsg_suit} (verdict|ram_gb|kvm|disk_free_gb — needs >=8 GB RAM (recommended 16), KVM (/dev/kvm), ~35 GB free disk)."
+        return 1
+    fi
     # Args: <legacy-version> <edition> <dry> <yes> — the unattended
     # provision: engine deps auto-installed (§ensure; W0 hardened), Podman
     # forced, host-aware sizing (W2), the EDITION resolved + validated (W1),
@@ -69953,6 +70336,21 @@ znh_windows_pod_allocate() {
     if [ "${_awal_ram}" -lt 2 ] || [ "${_awal_ram}" -gt 64 ]; then
         log_error "[windows] RAM must be 2-64 GB (got ${_awal_ram})."
         return 1
+    fi
+    # v126.59 (the user's ask): the allocation must FIT THIS HOST — the VM
+    # plus a 4 GB headroom for the desktop itself (a host that swaps or
+    # freezes under the VM defeats the point). The honest refusal names
+    # the maximum this host can give the VM.
+    local _awal_hmem _awal_htotal _awal_hmax
+    _awal_hmem="$(znh_resguard_host_mem)"
+    _awal_htotal="${_awal_hmem##*|}"
+    if [ "${_awal_htotal}" -gt 0 ] 2>/dev/null; then
+        _awal_hmax=$(( _awal_htotal - 4 ))
+        if [ "${_awal_hmax}" -lt 2 ]; then _awal_hmax=2; fi
+        if [ "${_awal_ram}" -gt "${_awal_hmax}" ]; then
+            log_error "[windows] ${_awal_ram} GB does not fit this host: ${_awal_htotal} GB total RAM - 4 GB desktop headroom = ${_awal_hmax} GB max for the VM. Pick a smaller preset (the drawer buttons) or upgrade the host."
+            return 1
+        fi
     fi
     if [ -n "${_awal_cpu}" ]; then
         case "${_awal_cpu}" in
@@ -75900,7 +76298,11 @@ znh_app_worlds_heal() {
         # experienced the broken state) is UNFROZEN; (c) the app-window
         # prefs are re-applied idempotently. OFF via
         # ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE=false.
-        if [ "${ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE:-true}" = "true" ] && ! znh_app_worlds_fixture_mode; then
+        # v126.59 (the user's plan — the heal bypass): while the resource
+        # guard's deliberate-stop marker is fresh (inside the cooldown), the
+        # whole keep-alive pass is SKIPPED — a guard-stopped Android stays
+        # stopped; no session restart, no unfreeze, no bounce.
+        if [ "${ZNH_APP_WORLDS_WAYDROID_KEEP_ALIVE:-true}" = "true" ] && ! znh_app_worlds_fixture_mode && ! znh_resguard_marker_fresh android; then
             znh_app_worlds_user_cmd
             local _hl_wd_st _hl_wd_bounce_ok=1 _hl_wd_bounce_ts
             _hl_wd_st="$(timeout 15 ${_ZNH_AW_USER[@]+"${_ZNH_AW_USER[@]}"} "$(znh_app_worlds_waydroid_cmd)" status 2>/dev/null || true)"
@@ -76025,7 +76427,10 @@ znh_app_worlds_heal() {
         if [ -n "${ZNH_AW_ROOT_HEAL_NOTE}" ]; then
             _hl_fixed="${_hl_fixed:+${_hl_fixed}; }${ZNH_AW_ROOT_HEAL_NOTE}"
         fi
-        if command -v systemctl >/dev/null 2>&1; then
+        # v126.59 (the heal bypass, belt 2): the service restart below also
+        # honors the resource-guard marker (a guard-stopped container is
+        # never silently restarted by the heal).
+        if command -v systemctl >/dev/null 2>&1 && ! znh_resguard_marker_fresh android; then
             if ! env LC_ALL=C systemctl is-active waydroid-container.service >/dev/null 2>&1; then
                 if znh_app_worlds_fixture_mode; then
                     log_info "[app-worlds][fixture] would start waydroid-container.service."
@@ -79643,6 +80048,18 @@ elif [[ "${1:-}" == "--app-heal" ]]; then
     trap - ERR
     set +e
     run_app_heal_only "$@"
+    rc=$?
+    set -e
+    exit $rc
+elif [[ "${1:-}" == "--resource-guard" ]]; then
+    # v126.59 (the user's plan): the host RAM/VRAM protection pass —
+    # --resource-guard [--dry-run] for one manual pass, --resource-guard
+    # --loop for the 1-second daemon the service unit runs. Root.
+    log_info "Resource guard (host RAM/VRAM protection; waydroid + winpodx only) requested"
+    shift || true
+    trap - ERR
+    set +e
+    run_resource_guard_only "$@"
     rc=$?
     set -e
     exit $rc
@@ -103421,6 +103838,10 @@ znh_fm_heal_write_units || true
 # v122.22 (the user's ask): the 1-minute App Worlds auto-fix/auto-heal
 # timer (quiet when healthy) — written + enabled at every install.
 znh_app_heal_write_units || true
+# v126.59 (the user's plan): the 1-SECOND resource-guard daemon (host
+# RAM/VRAM protection; waydroid + winpodx only) — written + enabled at
+# every install.
+znh_resguard_write_units || true
 # v122.23 (the user's ask): the TIMER FLEET GUARANTEE — every default-on
 # timer is enabled + active right at the end of the install (plus the
 # preset file + the visible ON/OFF summary; nobody thinks it is broken).
