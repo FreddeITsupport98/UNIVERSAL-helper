@@ -14,7 +14,7 @@
 # v122 (bug-report M4): the SINGLE-SOURCE version constant — every surface
 # that prints a version reads this (the giant header history above stays as
 # the per-release changelog; --version is generated from THIS value).
-ZNH_VERSION="126.59"
+ZNH_VERSION="126.60"
 
 # --- Build identity (optional; CI can stamp this) ---
 # If you publish the script via GitHub Actions (release assets or raw downloads), you can
@@ -69089,6 +69089,45 @@ znh_app_worlds_windows_caps() {
     return 0
 }
 
+__znh_install_windows_base_deps() {
+    # v126.60 (the user's fresh-install catch: the Windows status showed
+    # "podman / compose / freerdp: yes / NO / yes" right after a fresh
+    # install — podman-compose was deferred to the first Windows-world
+    # use). The BASE engine deps (podman, podman-compose, freerdp) are
+    # plain distro packages, the same class as every other install dep —
+    # they now install at EVERY install, best-effort, non-fatal, NO
+    # consent gate. WinPodX itself (the OBS-repo app + the kvm-group
+    # relogin) STAYS provision-on-first-use behind the ENGINEINSTALL
+    # confirm — the status line "auto-installed by Set up Windows" keeps
+    # telling the truth.
+    znh_app_worlds_windows_caps
+    if [ "${ZNH_AW_WIN_PODMAN}" -ne 1 ]; then
+        if znh_app_worlds_fixture_mode; then
+            log_info "[windows][fixture] would install podman at install time."
+        else
+            znh_install_package_via_system_pm "$(znh_resolve_package_name "podman")" \
+                || log_warn "[windows] could not install podman at install time — the linux world's ensure installs it on first use."
+        fi
+    fi
+    if [ "${ZNH_AW_WIN_COMPOSE}" -ne 1 ]; then
+        if znh_app_worlds_fixture_mode; then
+            log_info "[windows][fixture] would install podman-compose at install time."
+        else
+            znh_install_package_via_system_pm "$(znh_resolve_package_name "podman-compose")" \
+                || log_warn "[windows] could not install podman-compose at install time — the engine ensure retries on first Windows use."
+        fi
+    fi
+    if [ "${ZNH_AW_WIN_FREERDP}" -ne 1 ]; then
+        if znh_app_worlds_fixture_mode; then
+            log_info "[windows][fixture] would install freerdp at install time."
+        else
+            znh_install_package_via_system_pm "$(znh_resolve_package_name "freerdp")" \
+                || log_warn "[windows] could not install freerdp at install time — the engine ensure retries on first Windows use."
+        fi
+    fi
+    return 0
+}
+
 znh_app_worlds_ensure_engine_windows() {
     # Args: <yes> — v121 provision-on-first-use for the Windows world:
     # EVERY dependency is auto-installed (ONE ENGINEINSTALL confirm,
@@ -69098,6 +69137,9 @@ znh_app_worlds_ensure_engine_windows() {
     # blind), the kvm group for the desktop user (relogin warned). Podman
     # is FORCED (backend=podman written before setup); Docker is never
     # selected even when present.
+    # v126.60: the BASE deps (podman/compose/freerdp) already installed at
+    # install time by __znh_install_windows_base_deps — this pass normally
+    # only ever needs WinPodX + the kvm group.
     local _ew_yes="$1" _ew_inter _ew_c _ew_need="" _ew_user _ew_bin _ew_tmp _ew_fv
     znh_app_worlds_windows_caps
     [ "${ZNH_AW_WIN_KVM}" -ne 1 ] && _ew_need="${_ew_need:+${_ew_need}, }KVM (/dev/kvm — enable VT-x/SVM in the BIOS)"
@@ -103842,6 +103884,11 @@ znh_app_heal_write_units || true
 # RAM/VRAM protection; waydroid + winpodx only) — written + enabled at
 # every install.
 znh_resguard_write_units || true
+# v126.60 (the user's fresh-install catch): the Windows engine BASE deps
+# (podman / podman-compose / freerdp) present right after install — the
+# status shows yes / yes / yes on a fresh box; WinPodX itself stays
+# provision-on-first-use (Set up Windows).
+__znh_install_windows_base_deps || true
 # v122.23 (the user's ask): the TIMER FLEET GUARANTEE — every default-on
 # timer is enabled + active right at the end of the install (plus the
 # preset file + the visible ON/OFF summary; nobody thinks it is broken).
